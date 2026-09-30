@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use crate::HostSkillsSnapshot;
@@ -18,6 +19,7 @@ use codex_extension_api::ExtensionMetrics;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::ExtensionWarning;
 use codex_extension_api::PromptFragment;
+use codex_extension_api::SelectedPluginSnapshot;
 use codex_extension_api::SkillInvocationContributor;
 use codex_extension_api::SkillInvocationInput;
 use codex_extension_api::SkillInvocationKind;
@@ -66,12 +68,17 @@ use crate::state::HostSkillsStepState;
 use crate::state::SkillsSessionState;
 use crate::state::SkillsThreadState;
 use crate::state::SkillsTurnState;
+use crate::telemetry::SkillTelemetry;
 use crate::tools::SkillAnalytics;
 use crate::tools::SkillToolAuthority;
 use crate::tools::skill_tools;
 use crate::warnings::bounded_warnings;
+use crate::world_state::CLOUD_SKILLS_WORLD_STATE_ID;
 use crate::world_state_catalogs::CatalogContext;
 use crate::world_state_catalogs::CatalogStatus;
+
+#[path = "cloud_skill.rs"]
+mod cloud_skill;
 
 struct SkillsExtension<C> {
     providers: SkillProviders,
@@ -142,13 +149,13 @@ where
                 mcp_resources: input.mcp_resource_client.clone(),
                 extension_metrics: input.extension_metrics.clone(),
             });
-            let orchestrator_skills_available = !input
+            let cloud_skills_available = !input
                 .environments
                 .iter()
                 .any(|environment| environment.environment_id == LOCAL_ENVIRONMENT_ID);
             input.thread_store.insert(SkillsThreadState::new(
                 (self.config_from_host)(input.config),
-                orchestrator_skills_available,
+                cloud_skills_available,
             ));
         })
     }
@@ -169,11 +176,8 @@ where
         if let Some(state) = thread_store.get::<SkillsThreadState>() {
             state.set_config(next_config);
         } else {
-            let orchestrator_skills_available = true;
-            thread_store.insert(SkillsThreadState::new(
-                next_config,
-                orchestrator_skills_available,
-            ));
+            let cloud_skills_available = true;
+            thread_store.insert(SkillsThreadState::new(next_config, cloud_skills_available));
         }
     }
 }
@@ -204,7 +208,7 @@ where
                         host_snapshot: None,
                         include_host_skills: false,
                         include_bundled_skills: config.bundled_skills_enabled,
-                        include_orchestrator_skills: false,
+                        include_cloud_skills: false,
                         mcp_resources: session_store
                             .get::<SkillsSessionState>()
                             .and_then(|state| state.mcp_resources.clone()),
@@ -235,7 +239,9 @@ where
             }
             rendered
                 .fragment
-                .map(|fragment| PromptFragment::developer_capability(fragment.render()))
+                .map(|fragment| {
+                    PromptFragment::developer_capability(fragment.render(), fragment.content_kind())
+                })
                 .into_iter()
                 .collect()
         })
@@ -261,6 +267,25 @@ where
                 .collect()
         })
     }
+
+    fn retain_world_state_after_compaction(
+        &self,
+        previous_world_state: &serde_json::Map<String, serde_json::Value>,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let mut retained = serde_json::Map::new();
+        if let Some(allocation) = previous_world_state
+            .get(CLOUD_SKILLS_WORLD_STATE_ID)
+            .and_then(|section| section.get("allocation"))
+        {
+            // Allocation survives lost history; the catalog fingerprint and budget still
+            // determine whether it can be reused after fresh discovery and policy resolution.
+            retained.insert(
+                CLOUD_SKILLS_WORLD_STATE_ID.to_string(),
+                serde_json::json!({ "allocation": allocation }),
+            );
+        }
+        retained
+    }
 }
 
 impl<C> ToolContributor for SkillsExtension<C>
@@ -271,11 +296,12 @@ where
         &self,
         session_store: &ExtensionData,
         thread_store: &ExtensionData,
-    ) -> Vec<Arc<dyn ToolExecutor<ToolCall>>> {
+    ) -> Vec<Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>> {
         self.build_skill_tools(
             session_store,
             thread_store,
             /*executor_query*/ None,
+            /*selected_plugins*/ None,
             /*sandbox_contexts*/ None,
         )
     }
@@ -285,7 +311,7 @@ where
         session_store: &ExtensionData,
         thread_store: &ExtensionData,
         step_store: &ExtensionData,
-    ) -> Vec<Arc<dyn ToolExecutor<ToolCall>>> {
+    ) -> Vec<Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>> {
         let resolved_executor_roots = step_store
             .get::<Vec<ResolvedSelectedCapabilityRoot>>()
             .map(|roots| roots.as_slice().to_vec())
@@ -300,7 +326,7 @@ where
             host_snapshot: None,
             include_host_skills: false,
             include_bundled_skills: false,
-            include_orchestrator_skills: false,
+            include_cloud_skills: false,
             mcp_resources: None,
             executor_capability_discovery: step_store
                 .get::<ExecutorCapabilityDiscoverySnapshot>()
@@ -310,6 +336,7 @@ where
             session_store,
             thread_store,
             executor_query,
+            step_store.get::<SelectedPluginSnapshot>(),
             step_store.get::<HashMap<String, FileSystemSandboxContext>>(),
         )
     }
@@ -319,6 +346,10 @@ impl<C> SkillInvocationContributor for SkillsExtension<C>
 where
     C: Send + Sync + 'static,
 {
+    fn requires_host_skill_discovery(&self) -> bool {
+        self.providers.has_host_provider()
+    }
+
     fn on_skill_invocation<'a>(
         &'a self,
         input: SkillInvocationInput<'a>,
@@ -347,7 +378,7 @@ where
 {
     fn contribute<'a>(
         &'a self,
-        input: TurnInputContext,
+        input: TurnInputContext<'a>,
         extension_metrics: Option<Arc<dyn ExtensionMetrics>>,
         session_store: &'a ExtensionData,
         thread_store: &'a ExtensionData,
@@ -373,7 +404,7 @@ where
                 host_snapshot: host_snapshot.clone(),
                 include_host_skills: host_skills.is_none() && !host_catalog_in_world_state,
                 include_bundled_skills: config.bundled_skills_enabled,
-                include_orchestrator_skills: thread_state.orchestrator_skills_enabled(),
+                include_cloud_skills: thread_state.cloud_skill_enabled(),
                 mcp_resources: mcp_resources.clone(),
                 executor_capability_discovery: None,
             };
@@ -412,7 +443,7 @@ where
                 let mut turn_catalog = catalog.clone();
                 turn_catalog.entries.retain(|entry| {
                     entry.authority.kind != SkillSourceKind::Executor
-                        && entry.authority.kind != SkillSourceKind::Orchestrator
+                        && entry.authority.kind != SkillSourceKind::Cloud
                 });
                 let model_info = thread_store.get::<ModelInfo>();
                 let include_usage = model_info
@@ -524,7 +555,7 @@ where
                         .filter(|host_skill| host_skill.name == entry.name)
                     {
                         injected_host_skill_prompts
-                            .insert_path(host_skill.path_to_skills_md.to_string_lossy());
+                            .insert_superseded_path(host_skill.path_to_skills_md.to_string_lossy());
                     }
                 }
             }
@@ -550,23 +581,15 @@ impl<C> SkillsExtension<C> {
         session_store: &ExtensionData,
         thread_store: &ExtensionData,
         executor_query: Option<SkillListQuery>,
+        selected_plugins: Option<Arc<SelectedPluginSnapshot>>,
         sandbox_contexts: Option<Arc<HashMap<String, FileSystemSandboxContext>>>,
-    ) -> Vec<Arc<dyn ToolExecutor<ToolCall>>> {
-        let Some(thread_state) = thread_store.get::<SkillsThreadState>() else {
-            return Vec::new();
-        };
-        let orchestrator_available = self.providers.has_orchestrator_provider()
-            && thread_state.orchestrator_skills_enabled();
-        if !orchestrator_available && executor_query.is_none() {
-            return Vec::new();
-        }
-
+    ) -> Vec<Arc<dyn for<'call> ToolExecutor<ToolCall<'call>>>> {
         skill_tools(
             self.providers.clone(),
             session_store,
             thread_store,
-            orchestrator_available,
             executor_query,
+            selected_plugins,
             sandbox_contexts,
             Arc::clone(&self.shadow_selection),
         )
@@ -578,16 +601,13 @@ impl<C> SkillsExtension<C> {
         mut query: SkillListQuery,
         thread_state: &SkillsThreadState,
     ) -> SkillCatalog {
-        let include_orchestrator_skills = query.include_orchestrator_skills;
-        let orchestrator_query = query.clone();
-        query.include_orchestrator_skills = false;
+        let include_cloud_skills = query.include_cloud_skills;
+        query.include_cloud_skills = false;
 
         let mut catalog = self.providers.list_for_turn(query).await;
-        if include_orchestrator_skills {
-            let orchestrator_catalog = thread_state
-                .orchestrator_catalog_snapshot(&self.providers, orchestrator_query)
-                .await;
-            catalog.extend(orchestrator_catalog);
+        if include_cloud_skills {
+            let cloud_catalog = thread_state.cloud_catalog_snapshot();
+            catalog.extend(cloud_catalog);
         }
         catalog
     }
@@ -604,6 +624,7 @@ impl<C> SkillsExtension<C> {
             .read_skill(
                 &self.providers,
                 SkillReadRequest {
+                    _lifetime: PhantomData,
                     authority: entry.authority.clone(),
                     package: entry.id.clone(),
                     resource: entry.main_prompt.clone(),
@@ -669,6 +690,8 @@ pub fn install_with_providers_and_metrics<C>(
         shadow_selection: Arc::new(ShadowSelectionExperiment::new(metrics_client)),
     });
     registry.thread_lifecycle_contributor(extension.clone());
+    registry.turn_lifecycle_contributor(Arc::new(SkillTelemetry));
+    registry.turn_lifecycle_contributor(extension.clone());
     registry.config_contributor(extension.clone());
     registry.prompt_contributor(extension.clone());
     registry.turn_input_contributor(extension.clone());
