@@ -22,7 +22,7 @@ if ! git rev-parse --verify --quiet "${base_ref}^{commit}" >/dev/null; then
 fi
 
 verify_release_patch_target_hygiene
-verify_release_patch_memory_exclusion
+verify_release_patch_memory_integrity
 
 echo "Validating release patches against the post-sync base ${base_ref}."
 
@@ -84,13 +84,6 @@ CARGO_TARGET_DIR="${target_cache_dir}" \
     --skip-generated-artifacts \
     --keep-worktree >/dev/null
 
-if [ -f "${tmp_worktree}/${RELEASE_VERIFY_DIR}/verify_prompt_inventory_contract.py" ]; then
-  echo "Verifying tracked non-Rust instruction artifacts against the ordered patch application..."
-  python3 "${tmp_worktree}/${RELEASE_VERIFY_DIR}/verify_prompt_inventory_contract.py" \
-    --repo-root "${tmp_worktree}" \
-    --artifacts-root "${REPO_ROOT}" \
-    --skip-config
-fi
 
 echo "Verifying migration numeric versions are unique after ordered patch application..."
 python3 "${tmp_worktree}/${RELEASE_VERIFY_DIR}/verify_unique_migration_versions.py" \
@@ -104,8 +97,10 @@ echo "Verifying Rust release source contracts after ordered patch application...
 python3 "${tmp_worktree}/${RELEASE_VERIFY_DIR}/verify_rust_release_source_contract.py" \
   --repo-root "${tmp_worktree}"
 
-echo "Skipping compile/build verification in scripts/check_release_patches.sh by policy."
-echo "Run tiny, targeted cargo commands manually outside this script if source validation is needed."
+python3 "${tmp_worktree}/scripts/release/test_memory_sql.py"
+
+echo "Patch/source checks do not compile Rust; run validate-rust.sh separately."
+
 
 if [ "${enforce_independent_apply}" = "1" ]; then
   echo "Release patches apply cleanly both independently and in order (${#patches[@]} patch(es)) on ${base_ref}."

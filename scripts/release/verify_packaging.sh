@@ -18,7 +18,7 @@ require_cmd git
 cd -- "${REPO_ROOT}"
 
 verify_release_patch_target_hygiene
-verify_release_patch_memory_exclusion
+verify_release_patch_memory_integrity
 
 for script_path in \
   scripts/release/common.sh \
@@ -26,6 +26,7 @@ for script_path in \
   scripts/release/check_release_patches.sh \
   scripts/release/build-codex.sh \
   scripts/release/run_in_reconciled_worktree.sh \
+  scripts/release/validate-rust.sh \
   scripts/release/refresh_release_patch_3way.sh
 do
   bash -n "${script_path}"
@@ -37,8 +38,25 @@ python3 -m py_compile \
   patches/release/verify_rust_release_source_contract.py \
   scripts/release/codex_version.py \
   scripts/release/release_contract.py \
-  scripts/release/test_release_tools.py
+  scripts/release/test_release_tools.py \
+  scripts/release/rust_toolchain.py \
+  scripts/release/test_rust_toolchain.py \
+  scripts/release/linux_linker.py \
+  scripts/release/config.py \
+  scripts/release/test_linux_linker.py \
+  scripts/release/test_instruction_inventory.py \
+  scripts/release/test_build_pipeline.py \
+  scripts/release/linux_build_deps.py \
+  scripts/release/test_linux_build_deps.py \
+  scripts/release/release_workspace.py \
+  scripts/release/test_release_workspace.py
 python3 scripts/release/test_release_tools.py
+python3 scripts/release/test_rust_toolchain.py
+python3 scripts/release/test_linux_linker.py
+python3 scripts/release/test_instruction_inventory.py
+python3 scripts/release/test_linux_build_deps.py
+python3 scripts/release/test_release_workspace.py
+python3 scripts/release/test_build_pipeline.py
 python3 scripts/release/codex_version.py validate 0.147.0
 
 dpkg-parsechangelog -SSource >/dev/null

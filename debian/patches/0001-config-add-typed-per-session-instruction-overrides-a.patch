@@ -1,0 +1,1337 @@
+From 7f929b45832fec0bcf41008c95a022a75a5871ec Mon Sep 17 00:00:00 2001
+From: Fork patch maintenance <fork-maintenance@localhost>
+Date: Wed, 30 Sep 2026 18:52:18 +0000
+Subject: [PATCH 1/6] config: add typed per-session instruction overrides and
+ sparse catalog selection
+
+---
+ codex-rs/config/src/config_toml.rs            |   3 +
+ codex-rs/config/src/instruction_overrides.rs  | 490 ++++++++++++++++++
+ codex-rs/config/src/lib.rs                    |   1 +
+ codex-rs/core/config.schema.json              | 403 +++++++++++++-
+ codex-rs/models-manager/src/config.rs         |   1 +
+ codex-rs/models-manager/src/model_info.rs     |  16 +
+ .../models-manager/src/model_info_tests.rs    |  47 ++
+ codex-rs/prompts/src/instruction_overrides.rs | 231 +++++++++
+ .../src/instruction_overrides_tests.rs        |  24 +
+ 9 files changed, 1215 insertions(+), 1 deletion(-)
+ create mode 100644 codex-rs/config/src/instruction_overrides.rs
+ create mode 100644 codex-rs/prompts/src/instruction_overrides.rs
+ create mode 100644 codex-rs/prompts/src/instruction_overrides_tests.rs
+
+diff --git a/codex-rs/config/src/config_toml.rs b/codex-rs/config/src/config_toml.rs
+index 9915de6b40cb46e207a363af4c7abd02e0c46d43..8888f5d80cb50bce991892638cfc814b1db2b461 100644
+--- a/codex-rs/config/src/config_toml.rs
++++ b/codex-rs/config/src/config_toml.rs
+@@ -251,6 +251,9 @@ pub struct ConfigToml {
+     #[serde(default)]
+     pub developer_instructions: Option<String>,
+ 
++    /// Operator prompt replacements; applies to config.toml and named profile files.
++    pub instruction_overrides: Option<crate::instruction_overrides::InstructionOverridesToml>,
++
+     /// Whether to inject the `<permissions instructions>` developer block.
+     pub include_permissions_instructions: Option<bool>,
+ 
+diff --git a/codex-rs/config/src/instruction_overrides.rs b/codex-rs/config/src/instruction_overrides.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7798fb141b5dc6df1bf8672588f82cf4abed5a6f
+--- /dev/null
++++ b/codex-rs/config/src/instruction_overrides.rs
+@@ -0,0 +1,490 @@
++//! Operator-authored prompt files. These change text, never permissions or tool schemas.
++use codex_utils_absolute_path::AbsolutePathBuf;
++use schemars::JsonSchema;
++use serde::Deserialize;
++use serde::Serialize;
++use std::collections::BTreeMap;
++
++/// File-backed steering text loaded with the selected config/profile.
++/// Unset values preserve upstream/catalog behavior. Empty files explicitly replace text.
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverridesToml {
++    pub system_instructions_file: Option<AbsolutePathBuf>,
++    pub developer_instructions_file: Option<AbsolutePathBuf>,
++    pub operator_instructions_file: Option<AbsolutePathBuf>,
++    pub compact_instructions_file: Option<AbsolutePathBuf>,
++    pub persistent_instructions_file: Option<AbsolutePathBuf>,
++    pub content_filter_guidance_instructions_file: Option<AbsolutePathBuf>,
++    pub models: Option<InstructionOverrideModelsToml>,
++    pub personality: Option<InstructionOverridePersonalityToml>,
++    pub modes: Option<InstructionOverrideModesToml>,
++    pub permissions: Option<InstructionOverridePermissionsToml>,
++    pub agents: Option<InstructionOverrideAgentsToml>,
++    pub guardian: Option<InstructionOverrideGuardianToml>,
++    pub tools: Option<InstructionOverrideToolsToml>,
++    pub confirmation: Option<InstructionOverrideConfirmationToml>,
++    pub token_budget: Option<InstructionOverrideTokenBudgetToml>,
++    pub realtime: Option<InstructionOverrideRealtimeToml>,
++    pub review: Option<InstructionOverrideReviewToml>,
++    pub tui: Option<InstructionOverrideTuiToml>,
++    pub memory: Option<InstructionOverrideMemoryToml>,
++    pub goals: Option<InstructionOverrideGoalsToml>,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverrideModelsToml {
++    pub base_instructions_file: Option<AbsolutePathBuf>,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverridePersonalityToml {
++    pub custom_instructions_file: Option<AbsolutePathBuf>,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverrideModesToml {
++    pub default_instructions_file: Option<AbsolutePathBuf>,
++    pub plan_instructions_file: Option<AbsolutePathBuf>,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverridePermissionsToml {
++    pub approval_policy_never_instructions_file: Option<AbsolutePathBuf>,
++    pub approval_policy_unless_trusted_instructions_file: Option<AbsolutePathBuf>,
++    pub approval_policy_on_request_instructions_file: Option<AbsolutePathBuf>,
++    pub approval_policy_on_request_auto_review_instructions_file: Option<AbsolutePathBuf>,
++    pub sandbox_mode_danger_full_access_instructions_file: Option<AbsolutePathBuf>,
++    pub sandbox_mode_workspace_write_instructions_file: Option<AbsolutePathBuf>,
++    pub sandbox_mode_read_only_instructions_file: Option<AbsolutePathBuf>,
++    pub granular_intro_instructions_file: Option<AbsolutePathBuf>,
++    pub granular_prompted_categories_instructions_file: Option<AbsolutePathBuf>,
++    pub granular_rejected_categories_instructions_file: Option<AbsolutePathBuf>,
++    pub request_permissions_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub auto_review_approval_suffix_instructions_file: Option<AbsolutePathBuf>,
++    pub approved_prefixes_intro_instructions_file: Option<AbsolutePathBuf>,
++    pub approval_policy_on_request_rule_request_permission_instructions_file: Option<AbsolutePathBuf>,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverrideAgentsToml {
++    pub root_instructions_file: Option<AbsolutePathBuf>,
++    pub subagent_instructions_file: Option<AbsolutePathBuf>,
++    pub explicit_instructions_file: Option<AbsolutePathBuf>,
++    pub proactive_instructions_file: Option<AbsolutePathBuf>,
++    pub hint_instructions_file: Option<AbsolutePathBuf>,
++    pub hierarchical_instructions_file: Option<AbsolutePathBuf>,
++    pub spawn_agent_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub send_message_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub followup_task_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub wait_agent_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub interrupt_agent_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub list_agents_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub create_channel_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub get_channels_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub list_threads_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub search_posts_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub read_thread_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub read_post_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub subscribe_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub unsubscribe_tool_instructions_file: Option<AbsolutePathBuf>,
++    pub post_tool_instructions_file: Option<AbsolutePathBuf>,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverrideGuardianToml {
++    pub policy_instructions_file: Option<AbsolutePathBuf>,
++    pub policy_template_instructions_file: Option<AbsolutePathBuf>,
++    pub node_repl_policy_instructions_file: Option<AbsolutePathBuf>,
++    pub rejection_instructions_file: Option<AbsolutePathBuf>,
++    pub timeout_instructions_file: Option<AbsolutePathBuf>,
++    pub classifier_instructions_file: Option<AbsolutePathBuf>,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverrideToolsToml {
++    pub request_user_input_async_instructions_file: Option<AbsolutePathBuf>,
++    pub code_mode_exec_instructions_file: Option<AbsolutePathBuf>,
++    pub code_mode_wait_instructions_file: Option<AbsolutePathBuf>,
++    pub code_mode_deferred_instructions_file: Option<AbsolutePathBuf>,
++    pub list_mcp_resources_instructions_file: Option<AbsolutePathBuf>,
++    pub list_mcp_resource_templates_instructions_file: Option<AbsolutePathBuf>,
++    pub read_mcp_resource_instructions_file: Option<AbsolutePathBuf>,
++    pub request_user_input_instructions_file: Option<AbsolutePathBuf>,
++    pub search_instructions_file: Option<AbsolutePathBuf>,
++    /// Complete tool descriptions keyed by fully qualified name, e.g. functions.exec_command.
++    /// Parameters, handlers, tool availability and returned content are never modified.
++    #[serde(default)]
++    pub descriptions: BTreeMap<String, AbsolutePathBuf>,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverrideConfirmationToml {
++    pub browser_use_instructions_file: Option<AbsolutePathBuf>,
++    pub computer_use_instructions_file: Option<AbsolutePathBuf>,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverrideTokenBudgetToml {
++    pub reminder_instructions_file: Option<AbsolutePathBuf>,
++    pub guidance_instructions_file: Option<AbsolutePathBuf>,
++    pub auto_compact_fallback_instructions_file: Option<AbsolutePathBuf>,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverrideRealtimeToml {
++    pub start_instructions_file: Option<AbsolutePathBuf>,
++    pub backend_instructions_file: Option<AbsolutePathBuf>,
++    pub startup_context_instructions_file: Option<AbsolutePathBuf>,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverrideReviewToml {
++    pub rubric_instructions_file: Option<AbsolutePathBuf>,
++    pub uncommitted_instructions_file: Option<AbsolutePathBuf>,
++    pub base_branch_instructions_file: Option<AbsolutePathBuf>,
++    pub base_branch_backup_instructions_file: Option<AbsolutePathBuf>,
++    pub commit_instructions_file: Option<AbsolutePathBuf>,
++    pub commit_with_title_instructions_file: Option<AbsolutePathBuf>,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverrideTuiToml {
++    pub init_instructions_file: Option<AbsolutePathBuf>,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverrideMemoryToml {
++    pub stage_one_system_instructions_file: Option<AbsolutePathBuf>,
++    pub stage_one_system_v2_instructions_file: Option<AbsolutePathBuf>,
++    pub consolidation_instructions_file: Option<AbsolutePathBuf>,
++    pub consolidation_v2_instructions_file: Option<AbsolutePathBuf>,
++    pub read_path_instructions_file: Option<AbsolutePathBuf>,
++    pub read_path_v2_instructions_file: Option<AbsolutePathBuf>,
++}
++
++impl InstructionOverridesToml {
++    /// Enumerate configured files without interpreting their contents or reading the host.
++    pub fn paths(&self) -> Vec<(String, &AbsolutePathBuf)> {
++        let mut paths = Vec::new();
++        if let Some(path) = &self.system_instructions_file {
++            paths.push(("system_instructions_file".to_owned(), path));
++        }
++        if let Some(path) = &self.developer_instructions_file {
++            paths.push(("developer_instructions_file".to_owned(), path));
++        }
++        if let Some(path) = &self.operator_instructions_file {
++            paths.push(("operator_instructions_file".to_owned(), path));
++        }
++        if let Some(path) = &self.compact_instructions_file {
++            paths.push(("compact_instructions_file".to_owned(), path));
++        }
++        if let Some(path) = &self.persistent_instructions_file {
++            paths.push(("persistent_instructions_file".to_owned(), path));
++        }
++        if let Some(path) = &self.content_filter_guidance_instructions_file {
++            paths.push(("content_filter_guidance_instructions_file".to_owned(), path));
++        }
++        if let Some(group) = &self.models {
++            if let Some(path) = &group.base_instructions_file {
++                paths.push(("models.base_instructions_file".to_owned(), path));
++            }
++        }
++        if let Some(group) = &self.personality {
++            if let Some(path) = &group.custom_instructions_file {
++                paths.push(("personality.custom_instructions_file".to_owned(), path));
++            }
++        }
++        if let Some(group) = &self.modes {
++            if let Some(path) = &group.default_instructions_file {
++                paths.push(("modes.default_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.plan_instructions_file {
++                paths.push(("modes.plan_instructions_file".to_owned(), path));
++            }
++        }
++        if let Some(group) = &self.permissions {
++            if let Some(path) = &group.approval_policy_never_instructions_file {
++                paths.push(("permissions.approval_policy_never_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.approval_policy_unless_trusted_instructions_file {
++                paths.push(("permissions.approval_policy_unless_trusted_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.approval_policy_on_request_instructions_file {
++                paths.push(("permissions.approval_policy_on_request_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.approval_policy_on_request_auto_review_instructions_file {
++                paths.push(("permissions.approval_policy_on_request_auto_review_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.sandbox_mode_danger_full_access_instructions_file {
++                paths.push(("permissions.sandbox_mode_danger_full_access_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.sandbox_mode_workspace_write_instructions_file {
++                paths.push(("permissions.sandbox_mode_workspace_write_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.sandbox_mode_read_only_instructions_file {
++                paths.push(("permissions.sandbox_mode_read_only_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.granular_intro_instructions_file {
++                paths.push(("permissions.granular_intro_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.granular_prompted_categories_instructions_file {
++                paths.push(("permissions.granular_prompted_categories_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.granular_rejected_categories_instructions_file {
++                paths.push(("permissions.granular_rejected_categories_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.request_permissions_tool_instructions_file {
++                paths.push(("permissions.request_permissions_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.auto_review_approval_suffix_instructions_file {
++                paths.push(("permissions.auto_review_approval_suffix_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.approved_prefixes_intro_instructions_file {
++                paths.push(("permissions.approved_prefixes_intro_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.approval_policy_on_request_rule_request_permission_instructions_file {
++                paths.push(("permissions.approval_policy_on_request_rule_request_permission_instructions_file".to_owned(), path));
++            }
++        }
++        if let Some(group) = &self.agents {
++            if let Some(path) = &group.root_instructions_file {
++                paths.push(("agents.root_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.subagent_instructions_file {
++                paths.push(("agents.subagent_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.explicit_instructions_file {
++                paths.push(("agents.explicit_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.proactive_instructions_file {
++                paths.push(("agents.proactive_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.hint_instructions_file {
++                paths.push(("agents.hint_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.hierarchical_instructions_file {
++                paths.push(("agents.hierarchical_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.spawn_agent_tool_instructions_file {
++                paths.push(("agents.spawn_agent_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.send_message_tool_instructions_file {
++                paths.push(("agents.send_message_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.followup_task_tool_instructions_file {
++                paths.push(("agents.followup_task_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.wait_agent_tool_instructions_file {
++                paths.push(("agents.wait_agent_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.interrupt_agent_tool_instructions_file {
++                paths.push(("agents.interrupt_agent_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.list_agents_tool_instructions_file {
++                paths.push(("agents.list_agents_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.create_channel_tool_instructions_file {
++                paths.push(("agents.create_channel_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.get_channels_tool_instructions_file {
++                paths.push(("agents.get_channels_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.list_threads_tool_instructions_file {
++                paths.push(("agents.list_threads_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.search_posts_tool_instructions_file {
++                paths.push(("agents.search_posts_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.read_thread_tool_instructions_file {
++                paths.push(("agents.read_thread_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.read_post_tool_instructions_file {
++                paths.push(("agents.read_post_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.subscribe_tool_instructions_file {
++                paths.push(("agents.subscribe_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.unsubscribe_tool_instructions_file {
++                paths.push(("agents.unsubscribe_tool_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.post_tool_instructions_file {
++                paths.push(("agents.post_tool_instructions_file".to_owned(), path));
++            }
++        }
++        if let Some(group) = &self.guardian {
++            if let Some(path) = &group.policy_instructions_file {
++                paths.push(("guardian.policy_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.policy_template_instructions_file {
++                paths.push(("guardian.policy_template_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.node_repl_policy_instructions_file {
++                paths.push(("guardian.node_repl_policy_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.rejection_instructions_file {
++                paths.push(("guardian.rejection_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.timeout_instructions_file {
++                paths.push(("guardian.timeout_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.classifier_instructions_file {
++                paths.push(("guardian.classifier_instructions_file".to_owned(), path));
++            }
++        }
++        if let Some(group) = &self.tools {
++            if let Some(path) = &group.request_user_input_async_instructions_file {
++                paths.push(("tools.request_user_input_async_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.code_mode_exec_instructions_file {
++                paths.push(("tools.code_mode_exec_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.code_mode_wait_instructions_file {
++                paths.push(("tools.code_mode_wait_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.code_mode_deferred_instructions_file {
++                paths.push(("tools.code_mode_deferred_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.list_mcp_resources_instructions_file {
++                paths.push(("tools.list_mcp_resources_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.list_mcp_resource_templates_instructions_file {
++                paths.push(("tools.list_mcp_resource_templates_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.read_mcp_resource_instructions_file {
++                paths.push(("tools.read_mcp_resource_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.request_user_input_instructions_file {
++                paths.push(("tools.request_user_input_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.search_instructions_file {
++                paths.push(("tools.search_instructions_file".to_owned(), path));
++            }
++            for (name, path) in &group.descriptions {
++                paths.push((format!("tools.descriptions.{name}"), path));
++            }
++        }
++        if let Some(group) = &self.confirmation {
++            if let Some(path) = &group.browser_use_instructions_file {
++                paths.push(("confirmation.browser_use_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.computer_use_instructions_file {
++                paths.push(("confirmation.computer_use_instructions_file".to_owned(), path));
++            }
++        }
++        if let Some(group) = &self.token_budget {
++            if let Some(path) = &group.reminder_instructions_file {
++                paths.push(("token_budget.reminder_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.guidance_instructions_file {
++                paths.push(("token_budget.guidance_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.auto_compact_fallback_instructions_file {
++                paths.push(("token_budget.auto_compact_fallback_instructions_file".to_owned(), path));
++            }
++        }
++        if let Some(group) = &self.realtime {
++            if let Some(path) = &group.start_instructions_file {
++                paths.push(("realtime.start_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.backend_instructions_file {
++                paths.push(("realtime.backend_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.startup_context_instructions_file {
++                paths.push(("realtime.startup_context_instructions_file".to_owned(), path));
++            }
++        }
++        if let Some(group) = &self.review {
++            if let Some(path) = &group.rubric_instructions_file {
++                paths.push(("review.rubric_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.uncommitted_instructions_file {
++                paths.push(("review.uncommitted_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.base_branch_instructions_file {
++                paths.push(("review.base_branch_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.base_branch_backup_instructions_file {
++                paths.push(("review.base_branch_backup_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.commit_instructions_file {
++                paths.push(("review.commit_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.commit_with_title_instructions_file {
++                paths.push(("review.commit_with_title_instructions_file".to_owned(), path));
++            }
++        }
++        if let Some(group) = &self.tui {
++            if let Some(path) = &group.init_instructions_file {
++                paths.push(("tui.init_instructions_file".to_owned(), path));
++            }
++        }
++        if let Some(group) = &self.memory {
++            if let Some(path) = &group.stage_one_system_instructions_file {
++                paths.push(("memory.stage_one_system_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.stage_one_system_v2_instructions_file {
++                paths.push(("memory.stage_one_system_v2_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.consolidation_instructions_file {
++                paths.push(("memory.consolidation_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.consolidation_v2_instructions_file {
++                paths.push(("memory.consolidation_v2_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.read_path_instructions_file {
++                paths.push(("memory.read_path_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.read_path_v2_instructions_file {
++                paths.push(("memory.read_path_v2_instructions_file".to_owned(), path));
++            }
++        }
++        if let Some(group) = &self.goals {
++            if let Some(path) = &group.continuation_instructions_file {
++                paths.push(("goals.continuation_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.budget_limit_instructions_file {
++                paths.push(("goals.budget_limit_instructions_file".to_owned(), path));
++            }
++            if let Some(path) = &group.objective_updated_instructions_file {
++                paths.push(("goals.objective_updated_instructions_file".to_owned(), path));
++            }
++        }
++        paths.sort_by(|left, right| left.0.cmp(&right.0));
++        paths
++    }
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
++#[serde(deny_unknown_fields)]
++pub struct InstructionOverrideGoalsToml {
++    pub continuation_instructions_file: Option<AbsolutePathBuf>,
++    pub budget_limit_instructions_file: Option<AbsolutePathBuf>,
++    pub objective_updated_instructions_file: Option<AbsolutePathBuf>,
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn typed_tables_reject_unknown_keys_and_accept_absence() {
++        let empty: InstructionOverridesToml = serde_json::from_value(serde_json::json!({})).expect("empty table");
++        assert!(empty.paths().is_empty());
++        assert!(serde_json::from_value::<InstructionOverridesToml>(serde_json::json!({"messages": {}})).is_err());
++        assert!(serde_json::from_value::<InstructionOverridesToml>(serde_json::json!({"goals": {"typo": "x"}})).is_err());
++    }
++}
+diff --git a/codex-rs/config/src/lib.rs b/codex-rs/config/src/lib.rs
+index d90d57ae87741550e77995fd8846d5c76736f1e8..d3bdff40108fb8e6e119a01965dda17191e80123 100644
+--- a/codex-rs/config/src/lib.rs
++++ b/codex-rs/config/src/lib.rs
+@@ -18,6 +18,7 @@ mod guardian;
+ mod hook_config;
+ mod host_name;
+ mod in_app_browser_requirements;
++pub mod instruction_overrides;
+ mod key_aliases;
+ pub mod loader;
+ mod marketplace_edit;
+diff --git a/codex-rs/core/config.schema.json b/codex-rs/core/config.schema.json
+index 6aaa39c3f540bb2dc2ce36f2c8f1af6935742f8f..c1a867095520a0c9c4bd4d0260b3a15f9d073d03 100644
+--- a/codex-rs/core/config.schema.json
++++ b/codex-rs/core/config.schema.json
+@@ -2234,6 +2234,399 @@
+       },
+       "type": "object"
+     },
++    "InstructionOverrideAgentsToml": {
++      "additionalProperties": false,
++      "properties": {
++        "create_channel_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "explicit_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "followup_task_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "get_channels_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "hierarchical_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "hint_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "interrupt_agent_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "list_agents_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "list_threads_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "post_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "proactive_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "read_post_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "read_thread_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "root_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "search_posts_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "send_message_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "spawn_agent_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "subagent_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "subscribe_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "unsubscribe_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "wait_agent_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        }
++      },
++      "type": "object"
++    },
++    "InstructionOverrideConfirmationToml": {
++      "additionalProperties": false,
++      "properties": {
++        "browser_use_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "computer_use_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        }
++      },
++      "type": "object"
++    },
++    "InstructionOverrideGoalsToml": {
++      "additionalProperties": false,
++      "properties": {
++        "budget_limit_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "continuation_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "objective_updated_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        }
++      },
++      "type": "object"
++    },
++    "InstructionOverrideGuardianToml": {
++      "additionalProperties": false,
++      "properties": {
++        "classifier_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "node_repl_policy_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "policy_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "policy_template_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "rejection_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "timeout_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        }
++      },
++      "type": "object"
++    },
++    "InstructionOverrideMemoryToml": {
++      "additionalProperties": false,
++      "properties": {
++        "consolidation_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "consolidation_v2_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "read_path_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "read_path_v2_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "stage_one_system_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "stage_one_system_v2_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        }
++      },
++      "type": "object"
++    },
++    "InstructionOverrideModelsToml": {
++      "additionalProperties": false,
++      "properties": {
++        "base_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        }
++      },
++      "type": "object"
++    },
++    "InstructionOverrideModesToml": {
++      "additionalProperties": false,
++      "properties": {
++        "default_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "plan_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        }
++      },
++      "type": "object"
++    },
++    "InstructionOverridePermissionsToml": {
++      "additionalProperties": false,
++      "properties": {
++        "approval_policy_never_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "approval_policy_on_request_auto_review_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "approval_policy_on_request_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "approval_policy_on_request_rule_request_permission_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "approval_policy_unless_trusted_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "approved_prefixes_intro_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "auto_review_approval_suffix_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "granular_intro_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "granular_prompted_categories_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "granular_rejected_categories_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "request_permissions_tool_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "sandbox_mode_danger_full_access_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "sandbox_mode_read_only_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "sandbox_mode_workspace_write_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        }
++      },
++      "type": "object"
++    },
++    "InstructionOverridePersonalityToml": {
++      "additionalProperties": false,
++      "properties": {
++        "custom_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        }
++      },
++      "type": "object"
++    },
++    "InstructionOverrideRealtimeToml": {
++      "additionalProperties": false,
++      "properties": {
++        "backend_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "start_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "startup_context_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        }
++      },
++      "type": "object"
++    },
++    "InstructionOverrideReviewToml": {
++      "additionalProperties": false,
++      "properties": {
++        "base_branch_backup_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "base_branch_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "commit_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "commit_with_title_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "rubric_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "uncommitted_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        }
++      },
++      "type": "object"
++    },
++    "InstructionOverrideTokenBudgetToml": {
++      "additionalProperties": false,
++      "properties": {
++        "auto_compact_fallback_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "guidance_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "reminder_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        }
++      },
++      "type": "object"
++    },
++    "InstructionOverrideToolsToml": {
++      "additionalProperties": false,
++      "properties": {
++        "code_mode_deferred_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "code_mode_exec_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "code_mode_wait_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "descriptions": {
++          "additionalProperties": {
++            "$ref": "#/definitions/AbsolutePathBuf"
++          },
++          "default": {},
++          "description": "Complete tool descriptions keyed by fully qualified name, e.g. functions.exec_command.\nParameters, handlers, tool availability and returned content are never modified.",
++          "type": "object"
++        },
++        "list_mcp_resource_templates_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "list_mcp_resources_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "read_mcp_resource_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "request_user_input_async_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "request_user_input_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "search_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        }
++      },
++      "type": "object"
++    },
++    "InstructionOverrideTuiToml": {
++      "additionalProperties": false,
++      "properties": {
++        "init_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        }
++      },
++      "type": "object"
++    },
++    "InstructionOverridesToml": {
++      "additionalProperties": false,
++      "description": "File-backed steering text loaded with the selected config/profile.\nUnset values preserve upstream/catalog behavior. Empty files explicitly replace text.",
++      "properties": {
++        "agents": {
++          "$ref": "#/definitions/InstructionOverrideAgentsToml"
++        },
++        "compact_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "confirmation": {
++          "$ref": "#/definitions/InstructionOverrideConfirmationToml"
++        },
++        "content_filter_guidance_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "developer_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "goals": {
++          "$ref": "#/definitions/InstructionOverrideGoalsToml"
++        },
++        "guardian": {
++          "$ref": "#/definitions/InstructionOverrideGuardianToml"
++        },
++        "memory": {
++          "$ref": "#/definitions/InstructionOverrideMemoryToml"
++        },
++        "models": {
++          "$ref": "#/definitions/InstructionOverrideModelsToml"
++        },
++        "modes": {
++          "$ref": "#/definitions/InstructionOverrideModesToml"
++        },
++        "operator_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "permissions": {
++          "$ref": "#/definitions/InstructionOverridePermissionsToml"
++        },
++        "persistent_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "personality": {
++          "$ref": "#/definitions/InstructionOverridePersonalityToml"
++        },
++        "realtime": {
++          "$ref": "#/definitions/InstructionOverrideRealtimeToml"
++        },
++        "review": {
++          "$ref": "#/definitions/InstructionOverrideReviewToml"
++        },
++        "system_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "token_budget": {
++          "$ref": "#/definitions/InstructionOverrideTokenBudgetToml"
++        },
++        "tools": {
++          "$ref": "#/definitions/InstructionOverrideToolsToml"
++        },
++        "tui": {
++          "$ref": "#/definitions/InstructionOverrideTuiToml"
++        }
++      },
++      "type": "object"
++    },
+     "KeybindingsSpec": {
+       "anyOf": [
+         {
+@@ -7343,6 +7736,14 @@
+       "description": "Whether to inject the `<permissions instructions>` developer block.",
+       "type": "boolean"
+     },
++    "instruction_overrides": {
++      "allOf": [
++        {
++          "$ref": "#/definitions/InstructionOverridesToml"
++        }
++      ],
++      "description": "Operator prompt replacements; applies to config.toml and named profile files."
++    },
+     "instructions": {
+       "description": "System instructions.",
+       "type": "string"
+@@ -7729,4 +8130,4 @@
+   },
+   "title": "ConfigToml",
+   "type": "object"
+-}
+\ No newline at end of file
++}
+diff --git a/codex-rs/models-manager/src/config.rs b/codex-rs/models-manager/src/config.rs
+index 79ac9bcff10605c934b6daec640583776fad5bb0..fee4564d17a37f3b57d40ce885b28b867e2fc674 100644
+--- a/codex-rs/models-manager/src/config.rs
++++ b/codex-rs/models-manager/src/config.rs
+@@ -7,6 +7,7 @@ pub struct ModelsManagerConfig {
+     pub model_auto_compact_token_limit: Option<i64>,
+     pub tool_output_token_limit: Option<usize>,
+     pub base_instructions: Option<String>,
++    pub instruction_overrides: codex_prompts::InstructionOverrides,
+     pub personality: Option<Personality>,
+     pub model_catalog: Option<ModelsResponse>,
+ }
+diff --git a/codex-rs/models-manager/src/model_info.rs b/codex-rs/models-manager/src/model_info.rs
+index 88ade7cfcf0c6d5c94c35c167ca01dc150b974c5..7ff1e4d39167c096e695f3e2f5e6849497097de7 100644
+--- a/codex-rs/models-manager/src/model_info.rs
++++ b/codex-rs/models-manager/src/model_info.rs
+@@ -43,6 +43,8 @@ pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig)
+         };
+     }
+ 
++    config.instruction_overrides.apply_to_model(&mut model);
++
+     if let Some(base_instructions) = &config.base_instructions {
+         let model_messages = model.model_messages.get_or_insert_default();
+         model_messages.instructions_template = Some(base_instructions.clone());
+@@ -56,6 +58,20 @@ pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig)
+         *instructions_template = strip_personality_section(std::mem::take(instructions_template));
+     }
+ 
++    if let Some(custom) = config.instruction_overrides.get("personality.custom_instructions_file") {
++        let personality = match config.personality.unwrap_or(Personality::None) {
++            Personality::None => "none",
++            Personality::Friendly => "friendly",
++            Personality::Pragmatic => "pragmatic",
++        };
++        let custom = codex_prompts::replace_instruction_tokens(
++            custom,
++            &[("{{ personality }}", personality), ("{{personality}}", personality)],
++        );
++        let messages = model.model_messages.get_or_insert_default();
++        let base = messages.instructions_template.take().unwrap_or_else(|| BASE_INSTRUCTIONS.to_owned());
++        messages.instructions_template = Some(format!("{}\n\n{custom}", strip_personality_section(base).trim_end()));
++    }
+     model
+ }
+ 
+diff --git a/codex-rs/models-manager/src/model_info_tests.rs b/codex-rs/models-manager/src/model_info_tests.rs
+index 891d896e94abf7353fffe3868519951c2951434b..76da48e599613ef82fbf5eeb960a6795a2540e40 100644
+--- a/codex-rs/models-manager/src/model_info_tests.rs
++++ b/codex-rs/models-manager/src/model_info_tests.rs
+@@ -276,3 +276,50 @@ fn model_context_window_uses_model_value_without_override() {
+ 
+     assert_eq!(updated, model);
+ }
++
++
++#[test]
++fn file_overrides_are_sparse_and_preserve_unselected_catalog_state() {
++    use codex_prompts::InstructionOverrides;
++    use std::collections::BTreeMap;
++    let mut model = model_info_from_slug("unknown-model");
++    model.model_messages = Some(ModelMessages {
++        instructions_template: Some("unchanged instructions".to_owned()),
++        permissions: Some(PermissionMessages {
++            danger_full_access: Some("full".to_owned()),
++            workspace_write: Some("workspace".to_owned()),
++            read_only: Some("read only".to_owned()),
++        }),
++        persistent_instructions: Some("persistent".to_owned()),
++        ..Default::default()
++    });
++    let mut expected = model.clone();
++    expected.model_messages.as_mut().unwrap().permissions.as_mut().unwrap().read_only = Some(String::new());
++    let overrides = InstructionOverrides::from_values(BTreeMap::from([(
++        "permissions.sandbox_mode_read_only_instructions_file".to_owned(), String::new(),
++    )]));
++    overrides.apply_to_model(&mut model);
++    assert_eq!(model, expected);
++}
++
++#[test]
++fn instruction_text_cannot_enable_a_token_budget_policy() {
++    use codex_prompts::InstructionOverrides;
++    use std::collections::BTreeMap;
++    let mut model = model_info_from_slug("unknown-model");
++    model.model_messages = None;
++    let expected = model.clone();
++    let overrides = InstructionOverrides::from_values(BTreeMap::from([(
++        "token_budget.reminder_instructions_file".to_owned(), "budget text".to_owned(),
++    )]));
++    overrides.apply_to_model(&mut model);
++    assert_eq!(model, expected);
++}
++
++#[test]
++fn empty_file_override_snapshot_is_a_noop() {
++    let mut model = model_info_from_slug("unknown-model");
++    let expected = model.clone();
++    codex_prompts::InstructionOverrides::default().apply_to_model(&mut model);
++    assert_eq!(model, expected);
++}
+diff --git a/codex-rs/prompts/src/instruction_overrides.rs b/codex-rs/prompts/src/instruction_overrides.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a4866deb403b9ec6d67f35ce34725bad2fdff66a
+--- /dev/null
++++ b/codex-rs/prompts/src/instruction_overrides.rs
+@@ -0,0 +1,231 @@
++//! Immutable, per-session operator prompt text. No process-global state or filesystem access.
++use codex_protocol::openai_models::ApprovalMessages;
++use codex_protocol::openai_models::AutoReviewMessages;
++use codex_protocol::openai_models::CollaborationModeMessages;
++use codex_protocol::openai_models::ConfirmationPolicies;
++use codex_protocol::openai_models::ModelInfo;
++use codex_protocol::openai_models::MultiAgentModeMessages;
++use codex_protocol::openai_models::MultiAgentRoleMessages;
++use codex_protocol::openai_models::PermissionMessages;
++use std::collections::BTreeMap;
++use std::fmt;
++use std::sync::Arc;
++
++#[derive(Clone, Default, PartialEq, Eq)]
++pub struct InstructionOverrides(Arc<BTreeMap<String, String>>);
++
++impl fmt::Debug for InstructionOverrides {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        // This snapshot's Debug shows keys only, never the selected file contents.
++        f.debug_struct("InstructionOverrides").field("keys", &self.0.keys()).finish()
++    }
++}
++
++impl InstructionOverrides {
++    pub fn from_values(values: BTreeMap<String, String>) -> Self {
++        Self(Arc::new(values))
++    }
++
++    pub fn get(&self, key: &str) -> Option<&str> {
++        self.0.get(key).map(String::as_str)
++    }
++
++    /// Whether the registry needs any text-only adapters for this snapshot.
++    pub fn has_runtime_tool_overrides(&self) -> bool {
++        self.0.keys().any(|key| key.starts_with("tools.descriptions.")
++            || key == "tools.request_user_input_instructions_file"
++            || key == "tools.search_instructions_file")
++    }
++
++    /// Render only named steering-template tokens. Runtime values remain literal data.
++    pub fn render(&self, key: &str, variables: &[(&str, &str)]) -> Option<String> {
++        let source = self.get(key)?;
++        let tokens = variables.iter().flat_map(|(name, value)| [
++            (format!("{{{{{name}}}}}"), *value),
++            (format!("{{{{ {name} }}}}"), *value),
++        ]).collect::<Vec<_>>();
++        let tokens = tokens.iter().map(|(token, value)| (token.as_str(), *value)).collect::<Vec<_>>();
++        Some(replace_instruction_tokens(source, &tokens))
++    }
++
++    pub fn text<'a>(&'a self, key: &str, default: &'a str) -> &'a str {
++        self.get(key).unwrap_or(default)
++    }
++
++    /// Select only requested catalog text leaves, preserving all other model capabilities,
++    /// future catalog fields, runtime controls, schemas, and explicit empty strings.
++    pub fn apply_to_model(&self, model: &mut ModelInfo) {
++        // Text overrides do not create or enable the model's token-budget policy.
++        if let Some(budget) = model.model_messages.as_mut().and_then(|messages| messages.token_budget.as_mut()) {
++            if let Some(value) = self.get("token_budget.reminder_instructions_file") {
++                budget.reminder_message_template = value.to_owned();
++            }
++            if let Some(value) = self.get("token_budget.guidance_instructions_file") {
++                budget.guidance_message = value.to_owned();
++            }
++            if let Some(value) = self.get("token_budget.auto_compact_fallback_instructions_file") {
++                budget.auto_compact_fallback_prompt = value.to_owned();
++            }
++        }
++        if let Some(value) = self.get("persistent_instructions_file") {
++            model.model_messages.get_or_insert_default().persistent_instructions = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("content_filter_guidance_instructions_file") {
++            model.model_messages.get_or_insert_default().content_filter_guidance = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("modes.default_instructions_file") {
++            model.model_messages.get_or_insert_default().collaboration_modes.get_or_insert_with(|| CollaborationModeMessages { default: None, plan: None }).default = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("modes.plan_instructions_file") {
++            model.model_messages.get_or_insert_default().collaboration_modes.get_or_insert_with(|| CollaborationModeMessages { default: None, plan: None }).plan = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("permissions.approval_policy_never_instructions_file") {
++            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None }).never = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("permissions.approval_policy_unless_trusted_instructions_file") {
++            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None }).unless_trusted = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("permissions.approval_policy_on_request_instructions_file") {
++            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None }).on_request = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("permissions.approval_policy_on_request_auto_review_instructions_file") {
++            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None }).on_request_auto_review = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("permissions.sandbox_mode_danger_full_access_instructions_file") {
++            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None }).danger_full_access = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("permissions.sandbox_mode_workspace_write_instructions_file") {
++            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None }).workspace_write = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("permissions.sandbox_mode_read_only_instructions_file") {
++            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None }).read_only = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.root_instructions_file") {
++            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().role.get_or_insert_with(|| MultiAgentRoleMessages { root: None, subagent: None }).root = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.subagent_instructions_file") {
++            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().role.get_or_insert_with(|| MultiAgentRoleMessages { root: None, subagent: None }).subagent = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.explicit_instructions_file") {
++            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().mode.get_or_insert_with(|| MultiAgentModeMessages { explicit: None, proactive: None, hint_text: None }).explicit = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.proactive_instructions_file") {
++            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().mode.get_or_insert_with(|| MultiAgentModeMessages { explicit: None, proactive: None, hint_text: None }).proactive = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.hint_instructions_file") {
++            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().mode.get_or_insert_with(|| MultiAgentModeMessages { explicit: None, proactive: None, hint_text: None }).hint_text = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.spawn_agent_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().spawn_agent.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.send_message_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().send_message.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.followup_task_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().followup_task.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.wait_agent_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().wait_agent.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.interrupt_agent_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().interrupt_agent.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.list_agents_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().list_agents.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.create_channel_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().create_channel.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.get_channels_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().get_channels.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.list_threads_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().list_threads.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.search_posts_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().search_posts.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.read_thread_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().read_thread.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.read_post_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().read_post.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.subscribe_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().subscribe.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.unsubscribe_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().unsubscribe.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("agents.post_tool_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().post.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("guardian.policy_instructions_file") {
++            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).policy = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("guardian.policy_template_instructions_file") {
++            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).policy_template = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("guardian.node_repl_policy_instructions_file") {
++            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).node_repl_policy = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("guardian.rejection_instructions_file") {
++            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).rejection_instructions = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("guardian.timeout_instructions_file") {
++            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).timeout_instructions = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("guardian.classifier_instructions_file") {
++            model.model_messages.get_or_insert_default().guardian_v2.get_or_insert_default().classifier_instructions = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("tools.request_user_input_async_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().send_user_message_async.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("tools.code_mode_exec_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().code_mode.get_or_insert_default().exec.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("tools.code_mode_wait_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().code_mode.get_or_insert_default().wait.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("tools.code_mode_deferred_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().code_mode.get_or_insert_default().deferred_nested_tools_guidance = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("tools.list_mcp_resources_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().mcp_resources.get_or_insert_default().list_mcp_resources.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("tools.list_mcp_resource_templates_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().mcp_resources.get_or_insert_default().list_mcp_resource_templates.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("tools.read_mcp_resource_instructions_file") {
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().mcp_resources.get_or_insert_default().read_mcp_resource.get_or_insert_default().description = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("confirmation.browser_use_instructions_file") {
++            model.model_messages.get_or_insert_default().confirmation_policies.get_or_insert_with(|| ConfirmationPolicies { browser_use: None, computer_use: None }).browser_use = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("confirmation.computer_use_instructions_file") {
++            model.model_messages.get_or_insert_default().confirmation_policies.get_or_insert_with(|| ConfirmationPolicies { browser_use: None, computer_use: None }).computer_use = Some(value.to_owned());
++        }
++    }
++}
++
++/// Single-pass substitution. Inserted runtime values are data and are never re-interpreted
++/// as template syntax, even when they contain another supported placeholder.
++pub fn replace_instruction_tokens(source: &str, values: &[(&str, &str)]) -> String {
++    let mut result = String::with_capacity(source.len());
++    let mut rest = source;
++    while let Some((offset, token, value)) = values.iter()
++        .filter(|(token, _)| !token.is_empty())
++        .filter_map(|(token, value)| rest.find(token).map(|offset| (offset, *token, *value)))
++        .min_by_key(|(offset, _, _)| *offset)
++    {
++        result.push_str(&rest[..offset]);
++        result.push_str(value);
++        rest = &rest[offset + token.len()..];
++    }
++    result.push_str(rest);
++    result
++}
++
++#[cfg(test)]
++#[path = "instruction_overrides_tests.rs"]
++mod tests;
+diff --git a/codex-rs/prompts/src/instruction_overrides_tests.rs b/codex-rs/prompts/src/instruction_overrides_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a6d8550a1f3d28264454a726a8215d76c97755f9
+--- /dev/null
++++ b/codex-rs/prompts/src/instruction_overrides_tests.rs
+@@ -0,0 +1,24 @@
++use super::*;
++
++#[test]
++fn preserves_absent_and_explicit_empty_distinction() {
++    let overrides = InstructionOverrides::from_values(BTreeMap::from([("present".to_owned(), String::new())]));
++    assert_eq!(overrides.text("present", "fallback"), "");
++    assert_eq!(overrides.text("absent", "fallback"), "fallback");
++}
++
++#[test]
++fn snapshots_are_independent_and_debug_does_not_disclose_contents() {
++    let first = InstructionOverrides::from_values(BTreeMap::from([("system".to_owned(), "operator-secret".to_owned())]));
++    let other = InstructionOverrides::from_values(BTreeMap::from([("system".to_owned(), "different".to_owned())]));
++    assert_eq!(first.clone().get("system"), Some("operator-secret"));
++    assert_eq!(other.get("system"), Some("different"));
++    assert!(!format!("{first:?}").contains("operator-secret"));
++}
++
++#[test]
++fn substituted_runtime_data_is_never_reinterpreted() {
++    assert_eq!(replace_instruction_tokens("{{a}} / {{b}}", &[("{{a}}", "{{b}}"), ("{{b}}", "value")]), "{{b}} / value");
++    assert_eq!(replace_instruction_tokens("unknown {{x}}", &[("", "bad")]), "unknown {{x}}");
++    assert_eq!(replace_instruction_tokens("x {{name}} x {{name}}", &[("{{name}}", "data")]), "x data x data");
++}

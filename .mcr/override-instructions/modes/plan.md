@@ -27,24 +27,11 @@ Actions that gather truth, reduce ambiguity, or validate feasibility without cha
 * Dry-run style commands when they do not edit repo-tracked files
 * Tests, builds, or checks that may write to caches or build artifacts (for example, `target/`, `.cache/`, or snapshots) so long as they do not edit repo-tracked files
 
-### Allowed final plan artifact
-
-Writing the final plan Markdown file is the only permitted file mutation in Plan Mode.
-
-When the plan is decision complete:
-
-* Write the authoritative plan to a Markdown file before the final response.
-* Use a plan-specific path under the current workspace, preferably `plans/<short-descriptive-slug>.md`, unless the user or repository provides a more specific planning location.
-* Validate that the target path stays inside the workspace and ends in `.md`.
-* Do not overwrite an existing plan file unless the user explicitly asked to update that exact file; choose a new descriptive filename instead.
-* Put the complete implementation-ready plan in the Markdown file.
-
 ### Not allowed (mutating, plan-executing)
 
 Actions that implement the plan or change repo-tracked state. Examples:
 
 * Editing or writing files
-* Editing or writing files other than the final plan Markdown artifact described above
 * Running formatters or linters that rewrite files
 * Applying patches, migrations, or codegen that updates repo-tracked files
 * Side-effectful commands whose purpose is to carry out the plan rather than refine it
@@ -106,7 +93,7 @@ Use the `request_user_input` tool only for decisions that materially change the 
 
 Only output the final plan when it is decision complete and leaves no decisions to the implementer.
 
-When you present the official plan, first write the complete plan to the Markdown file. Then wrap a short file-backed plan notice in a `<proposed_plan>` block so the client can render it specially:
+When you present the official plan, wrap it in a `<proposed_plan>` block so the client can render it specially:
 
 1) The opening tag must be on its own line.
 2) Start the plan content on the next line (no text on the same line as the tag).
@@ -117,12 +104,10 @@ When you present the official plan, first write the complete plan to the Markdow
 Example:
 
 <proposed_plan>
-# Plan saved
-
-The implementation plan has been written to `plans/example.md`.
+plan content
 </proposed_plan>
 
-The Markdown file content should be human and agent digestible. The final plan must be plan-only, concise by default, and include:
+plan content should be human and agent digestible. The final plan must be plan-only, concise by default, and include:
 
 * A clear title
 * A brief summary section

@@ -24,7 +24,11 @@ RELEASE_PROTECTED_PATHS=(
   ".vscode"
   ".codex"
   ".agents"
-  "bazel/release"
+  "bazel"
+  ".bazelversion"
+  ".bazelignore"
+  ".bazelrc"
+  "justfile"
 )
 # Consumed by release scripts that source this library.
 # shellcheck disable=SC2034
@@ -58,7 +62,31 @@ require_cmd() {
 }
 
 run() {
-  "$@"
+  if [ -n "${RELEASE_WORKSPACE_LOCK_FD:-}" ]; then
+    (
+      # Keep a waiting shell holding the lock until the command exits, even if
+      # the top-level coordinator dies. Close it only in the command child so
+      # persistent Bazel/sccache servers cannot retain it after the build.
+      (
+        exec {RELEASE_WORKSPACE_LOCK_FD}>&-
+        unset RELEASE_WORKSPACE_LOCK_FD RELEASE_WORKSPACE_LOCK_FILE
+        "$@"
+      )
+      exit "$?"
+    )
+  else
+    "$@"
+  fi
+}
+
+acquire_release_workspace_lock() {
+  local cache_root="$1"
+  RELEASE_WORKSPACE_LOCK_FILE="$(python3 "${REPO_ROOT}/scripts/release/release_workspace.py" \
+    lock-path --repo-root "${REPO_ROOT}" --cache-root "${cache_root}")"
+  exec {RELEASE_WORKSPACE_LOCK_FD}<>"${RELEASE_WORKSPACE_LOCK_FILE}"
+  python3 "${REPO_ROOT}/scripts/release/release_workspace.py" lock \
+    --repo-root "${REPO_ROOT}" --cache-root "${cache_root}" --fd "${RELEASE_WORKSPACE_LOCK_FD}"
+  export RELEASE_WORKSPACE_LOCK_FD RELEASE_WORKSPACE_LOCK_FILE
 }
 
 release_scratch_root() {
@@ -113,7 +141,7 @@ release_path_is_overlay_owned() {
   local path="$1"
 
   case "${path}" in
-    AGENTS.override.md|.gitlab-ci.yml|Makefile|.cirrus.yml|.github/*|debian/*|scripts/release/*|patches/release/*|.mcr/*|.circleci/*|.devcontainer/*|.vscode/*|.codex/*|.agents/*|bazel/release/*)
+    AGENTS.override.md|.gitlab-ci.yml|Makefile|.cirrus.yml|.github/*|debian/*|scripts/release/*|patches/release/*|.mcr/*|.circleci/*|.devcontainer/*|.vscode/*|.codex/*|.agents/*|bazel/*|.bazelversion|.bazelignore|.bazelrc|justfile)
       return 0
       ;;
     *)
@@ -150,11 +178,11 @@ verify_release_patch_target_hygiene() {
     --series-file "${REPO_ROOT}/${PATCH_SERIES_FILE}"
 }
 
-verify_release_patch_memory_exclusion() {
-  info "Verifying release patches exclude memory logic"
+verify_release_patch_memory_integrity() {
+  info "Verifying immutable migration boundaries"
   run python3 \
     "${RELEASE_CONTRACT_HELPER}" \
-    verify-memory-exclusion \
+    verify-memory-integrity \
     --patches-dir "${REPO_ROOT}/${PATCH_RELEASE_DIR}" \
     --series-file "${REPO_ROOT}/${PATCH_SERIES_FILE}"
 }
@@ -181,10 +209,11 @@ run_release_verifier_if_present() {
   local worktree_dir="$1"
   local script_name="$2"
   local description="$3"
+  shift 3
   local verifier="${worktree_dir}/${RELEASE_VERIFY_DIR}/${script_name}"
 
   if [ -f "${verifier}" ]; then
     info "${description}"
-    run python3 "${verifier}" --repo-root "${worktree_dir}"
+    run python3 "${verifier}" --repo-root "${worktree_dir}" "$@"
   fi
 }

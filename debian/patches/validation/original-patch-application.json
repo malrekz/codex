@@ -1,0 +1,37 @@
+[
+  {
+    "patch": "0001-release-add-instruction-override-surfaces.patch",
+    "returncode": 1,
+    "stderr": "error: patch failed: codex-rs/app-server/src/request_processors/catalog_processor.rs:1\nerror: codex-rs/app-server/src/request_processors/catalog_processor.rs: patch does not apply\nerror: patch failed: codex-rs/collaboration-mode-templates/templates/default.md:6\nerror: codex-rs/collaboration-mode-templates/templates/default.md: patch does not apply\nerror: patch failed: codex-rs/config/src/config_toml.rs:14\nerror: codex-rs/config/src/config_toml.rs: patch does not apply\nerror: patch failed: codex-rs/config/src/types.rs:284\nerror: codex-rs/config/src/types.rs: patch does not apply\nerror: patch failed: codex-rs/core/src/config/mod.rs:1\nerror: codex-rs/core/src/config/mod.rs: patch does not apply\nerror: patch failed: codex-rs/core/src/context/world_state/permissions.rs:6\nerror: codex-rs/core/src/context/world_state/permissions.rs: patch does not apply\nerror: patch failed: codex-rs/core/src/context/world_state/permissions_tests.rs:233\nerror: codex-rs/core/src/context/world_state/permissions_tests.rs: patch does not apply\nerror: patch failed: codex-rs/core/src/session/tests.rs:6665\nerror: codex-rs/core/src/session/tests.rs: patch does not apply\nerror: patch failed: codex-rs/core/src/session/world_state.rs:78\nerror: codex-rs/core/src/session/world_state.rs: patch does not apply\nerror: patch failed: codex-rs/core/src/tools/handlers/request_permissions.rs:17\nerror: codex-rs/core/src/tools/handlers/request_permissions.rs: patch does not apply\nerror: patch failed: codex-rs/core/src/tools/handlers/request_user_input.rs:27\nerror: codex-rs/core/src/tools/handlers/request_user_input.rs: patch does not apply\nerror: patch failed: codex-rs/core/src/tools/spec_plan.rs:1056\nerror: codex-rs/core/src/tools/spec_plan.rs: patch does not apply\nerror: patch failed: codex-rs/models-manager/src/collaboration_mode_presets.rs:14\nerror: codex-rs/models-manager/src/collaboration_mode_presets.rs: patch does not apply\nerror: patch failed: codex-rs/models-manager/src/collaboration_mode_presets_tests.rs:3\nerror: codex-rs/models-manager/src/collaboration_mode_presets_tests.rs: patch does not apply\nerror: patch failed: codex-rs/thread-manager-sample/src/main.rs:210\nerror: codex-rs/thread-manager-sample/src/main.rs: patch does not apply\n"
+  },
+  {
+    "patch": "0002-release-wire-instruction-override-plumbing.patch",
+    "returncode": 1,
+    "stderr": "error: patch failed: codex-rs/prompts/src/lib.rs:1\nerror: codex-rs/prompts/src/lib.rs: patch does not apply\nerror: patch failed: codex-rs/prompts/src/permissions_instructions.rs:84\nerror: codex-rs/prompts/src/permissions_instructions.rs: patch does not apply\nerror: patch failed: codex-rs/prompts/src/permissions_instructions_tests.rs:750\nerror: codex-rs/prompts/src/permissions_instructions_tests.rs: patch does not apply\n"
+  },
+  {
+    "patch": "0003-release-add-composer-prompt-picker.patch",
+    "returncode": 1,
+    "stderr": "error: patch failed: codex-rs/tui/src/app/startup.rs:163\nerror: codex-rs/tui/src/app/startup.rs: patch does not apply\nerror: patch failed: codex-rs/tui/src/chatwidget/slash_dispatch.rs:258\nerror: codex-rs/tui/src/chatwidget/slash_dispatch.rs: patch does not apply\nerror: patch failed: codex-rs/tui/src/collaboration_modes.rs:1\nerror: codex-rs/tui/src/collaboration_modes.rs: patch does not apply\nerror: patch failed: codex-rs/tui/src/lib.rs:160\nerror: codex-rs/tui/src/lib.rs: patch does not apply\nerror: patch failed: codex-rs/tui/src/model_catalog.rs:1\nerror: codex-rs/tui/src/model_catalog.rs: patch does not apply\nerror: patch failed: codex-rs/tui/src/slash_command.rs:91\nerror: codex-rs/tui/src/slash_command.rs: patch does not apply\n"
+  },
+  {
+    "patch": "0004-release-fold-in-compatibility-cleanups.patch",
+    "returncode": 1,
+    "stderr": "error: patch failed: codex-rs/app-server/src/main.rs:3\nerror: codex-rs/app-server/src/main.rs: patch does not apply\nerror: patch failed: codex-rs/app-server/src/message_processor.rs:1407\nerror: codex-rs/app-server/src/message_processor.rs: patch does not apply\nerror: patch failed: codex-rs/response-debug-context/src/lib.rs:19\nerror: codex-rs/response-debug-context/src/lib.rs: patch does not apply\nerror: patch failed: codex-rs/utils/stream-parser/src/inline_hidden_tag.rs:92\nerror: codex-rs/utils/stream-parser/src/inline_hidden_tag.rs: patch does not apply\n"
+  },
+  {
+    "patch": "0010-release-raise-rust-recursion-limits.patch",
+    "returncode": 0,
+    "stderr": ""
+  },
+  {
+    "patch": "0011-release-wire-hierarchical-agent-instructions.patch",
+    "returncode": 1,
+    "stderr": "error: patch failed: codex-rs/core/src/session/multi_agents.rs:8\nerror: codex-rs/core/src/session/multi_agents.rs: patch does not apply\n"
+  },
+  {
+    "patch": "0012-release-restore-bazel-rule-and-align-deps.patch",
+    "returncode": 1,
+    "stderr": "error: patch failed: MODULE.bazel:1\nerror: MODULE.bazel: patch does not apply\n"
+  }
+]

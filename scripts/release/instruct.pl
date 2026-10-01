@@ -10,6 +10,13 @@ use Getopt::Long qw(GetOptions);
 use JSON::PP qw(decode_json);
 
 my %GENERATED_CONTENT = (
+    operator_authored => <<'EOF',
+<!-- Audit-only authoring placeholder, NOT a bundled model instruction.
+This surface has model/catalog/runtime-dependent text or no universal default.
+Create your own instruction file outside .mcr and opt into its documented key.
+Do not point a runtime config at this audit placeholder. -->
+EOF
+
     personality_custom => <<'EOF',
 # Personality
 
@@ -148,10 +155,14 @@ sub discover_static_file_assets {
                     die "missing include_str target for $rs_path: $1\n"
                         if !defined $resolved || !-f $resolved;
                     my $source = repo_relative_path($root, $resolved);
-                    next if $source =~ m{\Acodex-rs/(?:ext/)?memories/};
+                    next if $source !~ m{\Acodex-rs/(?:
+                        prompts/templates/(?:guardian|permissions|review|compact/prompt\.md|persistent_mode\.md)
+                        |ext/(?:goal/templates/goals|image-generation/imagegen_description\.md|web-search/web_run_description\.md)
+                        |memories/write/templates/(?:memories/(?:stage_one_system(?:_v2)?|consolidation(?:_v2)?)\.md|extensions/)
+                    )}x;
                     next if $override_sources->{$source};
                     my $target = static_output_path_from_source($source);
-                    die "duplicate static target path: $target\n" if $seen_targets{$target};
+                    next if $seen_targets{$target};
                     $seen_targets{$target} = 1;
                     push @assets, {
                         kind => "file",

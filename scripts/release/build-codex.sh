@@ -10,18 +10,19 @@ export LC_ALL TZ
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)"
 source "${SCRIPT_DIR}/common.sh"
+RELEASE_RUST_REPO_ROOT="${REPO_ROOT}"
 
 DEFAULT_BUILD_ROOT="/pool/build/codex"
 DEFAULT_CACHE_ROOT="/pool/cache/codex"
 DEFAULT_TARGET="x86_64-unknown-linux-gnu"
-DEFAULT_RUST_CHANNEL="nightly"
-DEFAULT_TARGET_CPU="skylake"
+DEFAULT_RUST_CHANNEL="$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["toolchain"]["channel"])' "${REPO_ROOT}/codex-rs/rust-toolchain.toml")"
+DEFAULT_TARGET_CPU="x86-64"
 DEFAULT_BAZEL_TARGET="//bazel/release:release-binaries"
 DEFAULT_BUILD_JOBS="1"
 DEFAULT_CARGO_LTO="thin"
 DEFAULT_CARGO_OPT_LEVEL="3"
 DEFAULT_CARGO_DEBUG="none"
-DEFAULT_CARGO_CODEGEN_UNITS="4"
+DEFAULT_CARGO_CODEGEN_UNITS="1"
 DEFAULT_RUSTC_THREADS="1"
 DEFAULT_COMP="both"
 BAZEL_COMPILATION_MODE="opt"
@@ -31,8 +32,8 @@ usage() {
   cat <<'EOF'
 Usage: scripts/release/build-codex.sh [options]
 
-Build the protected release overlay in a disposable checkout rooted in
-/pool/cache/codex, then publish the resulting Linux GNU binaries and archive
+Build the protected release overlay in the reusable detached checkout
+/pool/cache/codex/checkout, then publish the resulting Linux GNU binaries and archive
 under /pool/build/codex.
 
 Options:
@@ -42,19 +43,23 @@ Options:
                        Defaults to the first available ref in:
                        origin/gitlab/mcr/main, gitlab/mcr/main, mcr/main.
   --build-root DIR     Final artifact root. Default: /pool/build/codex
-  --cache-root DIR     Build cache and temporary checkout root.
+  --cache-root DIR     Persistent build cache and fixed checkout root.
                        Default: /pool/cache/codex
   --target TRIPLE      Rust target triple. Default: x86_64-unknown-linux-gnu
-  --toolchain CHANNEL  Cargo-mode Rust toolchain channel. Defaults to the
-                       active global Mise nightly toolchain.
-  --target-cpu CPU     Set -C target-cpu for release builds. Default: skylake
-  --version VERSION    Set codex-rs workspace.package.version in the disposable
+  --toolchain CHANNEL  Must match the exact stable rust-toolchain.toml pin.
+                       Floating/nightly toolchains are rejected.
+  --target-cpu CPU     Set -C target-cpu for release builds. Default: x86-64
+  --linker MODE        Cargo ELF linker: auto, mold, lld, or system.
+                       Auto prefers Clang+mold, then Clang+LLD.
+  --clang PATH         Absolute Clang driver path (otherwise discover on PATH).
+  --linker-path PATH   Absolute mold/ld.lld path; requires explicit --linker.
+  --version VERSION    Set codex-rs workspace.package.version in the reusable
                        checkout before schema generation or compilation.
   --bazel-target LABEL Bazel-mode release target. Defaults to
                        //bazel/release:release-binaries, which covers every
                        binary in the release manifest.
-  --rustc-threads N    In Cargo modes, add -Z threads=N to nightly rustc.
-                       Default: 1 to bound peak release-build memory.
+  --rustc-threads N    Legacy option, validated but unused on pinned stable Rust.
+                       Compiler concurrency is controlled with --cargo-jobs.
   --jobs N             Limit jobs for each selected compilation backend.
                        Default: 1
   --cargo-jobs N       Limit Cargo jobs independently from Bazel jobs.
@@ -65,13 +70,14 @@ Options:
                        s, or z. Default: 3.
   --cargo-debug MODE   Cargo release-profile debug info level. Default: none.
   --cargo-codegen-units N
-                       Cargo release-profile codegen units. Default: 4.
+                       Cargo release-profile codegen units. Default: 1.
   -h, --help           Show this help text.
 
 This script is intended for manual x86_64 GNU/Linux release builds only.
 It does not compile from the active workspace tree. Instead it:
   1) validates the current release patch stack against the chosen base ref
-  2) creates a detached temporary checkout
+  2) locks and resets the fixed detached checkout (adopting the newest eligible
+     checkout.XXXXXX on the first run, or creating checkout/ when none exists)
   3) copies the local release overlay into that checkout
   4) applies the patch series there
   5) applies an optional workspace package version override
@@ -79,12 +85,15 @@ It does not compile from the active workspace tree. Instead it:
   7) builds every release binary with the selected backend(s)
   8) stages the Cargo outputs for `both`/`cargo`, or Bazel outputs for `bazel`
   9) writes a tarball containing every release binary and config.schema.json
- 10) verifies the tarball and immediately deletes only the temporary checkout
+ 10) verifies and publishes the tarball, retaining checkout/ and all backend caches
 
 `both` preserves the historical flow: Bazel validates the full optimized release
 target and Cargo produces the archive payload. `bazel` and `cargo` initialize and
 run only their selected compilation backend. Persistent backend caches remain
-under the configured cache root for subsequent builds.
+under the configured cache root for subsequent builds. Concurrent release runs
+using the same cache root are rejected before reconciliation or compilation.
+Checkout-local edits and untracked/ignored files are discarded on the next run;
+the active source workspace is never reset.
 EOF
 }
 
@@ -121,109 +130,25 @@ validate_target_cpu() {
   [[ "${value}" =~ ^[A-Za-z0-9._+-]+$ ]] || die "--target-cpu contains unsupported characters: ${value}"
 }
 
-append_cargo_encoded_rustflags() {
-  local sep=$'\x1f'
-  local combined="${CARGO_ENCODED_RUSTFLAGS:-}"
-  local flag
-
-  for flag in "$@"; do
-    if [ -n "${combined}" ]; then
-      combined+="${sep}"
-    fi
-    combined+="${flag}"
-  done
-
-  export CARGO_ENCODED_RUSTFLAGS="${combined}"
-}
-
-remove_cargo_target_cpu_rustflags() {
-  local sep=$'\x1f'
-  local -a inherited=()
-  local -a retained=()
-  local flag next_flag
-  local index=0
-
-  if [ -n "${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
-    IFS="${sep}" read -r -a inherited <<< "${CARGO_ENCODED_RUSTFLAGS}"
-  fi
-
-  while [ "${index}" -lt "${#inherited[@]}" ]; do
-    flag="${inherited[$index]}"
-    next_flag="${inherited[$((index + 1))]:-}"
-    case "${flag}" in
-      -Ctarget-cpu=*|--codegen=target-cpu=*)
-        index=$((index + 1))
-        continue
-        ;;
-      -C|--codegen)
-        if [[ "${next_flag}" == target-cpu=* ]]; then
-          index=$((index + 2))
-          continue
-        fi
-        ;;
-    esac
-    retained+=("${flag}")
-    index=$((index + 1))
-  done
-
-  CARGO_ENCODED_RUSTFLAGS=""
-  if [ "${#retained[@]}" -gt 0 ]; then
-    CARGO_ENCODED_RUSTFLAGS="$(IFS="${sep}"; printf '%s' "${retained[*]}")"
-  fi
-  export CARGO_ENCODED_RUSTFLAGS
-}
-
-verify_cargo_target_cpu() {
-  local target_cpu="$1"
-
-  python3 - "${target_cpu}" "${CARGO_ENCODED_RUSTFLAGS:-}" <<'PY'
-import sys
-
-target_cpu, encoded = sys.argv[1:]
-flags = encoded.split("\x1f") if encoded else []
-matches = []
-index = 0
-while index < len(flags):
-    flag = flags[index]
-    if flag.startswith("-Ctarget-cpu="):
-        matches.append(flag.removeprefix("-Ctarget-cpu="))
-    elif flag.startswith("--codegen=target-cpu="):
-        matches.append(flag.removeprefix("--codegen=target-cpu="))
-    elif flag in {"-C", "--codegen"} and index + 1 < len(flags):
-        next_flag = flags[index + 1]
-        if next_flag.startswith("target-cpu="):
-            matches.append(next_flag.removeprefix("target-cpu="))
-            index += 1
-    index += 1
-
-if matches != [target_cpu]:
-    raise SystemExit(
-        "CARGO_ENCODED_RUSTFLAGS must contain exactly one "
-        f"target-cpu setting ({target_cpu!r}); found {matches!r}"
-    )
-PY
-}
-
 configure_build_rustflags() {
   local toolchain="$1"
   local target_cpu="$2"
-  local rustc_threads="$3"
-  local -a rustflags=()
+  local env_file assignment
 
-  remove_cargo_target_cpu_rustflags
-  if [ -n "${target_cpu}" ]; then
-    rustflags+=("-Ctarget-cpu=${target_cpu}")
+  export RELEASE_TARGET_CPU="${target_cpu}"
+  env_file="$(create_release_scratch_file linker-env)"
+  if ! run python3 "${REPO_ROOT}/scripts/release/rust_toolchain.py" \
+      --repo-root "${RELEASE_RUST_REPO_ROOT}" --toolchain "${toolchain}" \
+      --print-build-env > "${env_file}"; then
+    rm -f -- "${env_file}"
+    die "failed to resolve release linker configuration"
   fi
-  if [[ "${toolchain}" == nightly* ]] && [ -n "${rustc_threads}" ]; then
-    rustflags+=("-Zthreads=${rustc_threads}")
-  fi
-  if [ "${#rustflags[@]}" -eq 0 ]; then
-    return 0
-  fi
-
-  append_cargo_encoded_rustflags "${rustflags[@]}"
-  verify_cargo_target_cpu "${target_cpu}"
-  info "Using encoded rustflags: ${rustflags[*]}"
+  # Data-only import: never eval shell text from a helper or a tool version.
+  while IFS= read -r -d '' assignment; do
+    export "${assignment}"
+  done < "${env_file}"
+  rm -f -- "${env_file}"
+  info "Using Cargo target CPU ${RELEASE_TARGET_CPU}; linker ${RELEASE_LINKER_CONFIG}"
 }
 
 detect_host_cpu_model() {
@@ -258,11 +183,12 @@ for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
 PY
 }
 
-run_with_mise_rust() {
+run_with_release_rust() {
   local toolchain="$1"
   shift
 
-  run mise exec "rust@${toolchain}" -- "$@"
+  run python3 "${REPO_ROOT}/scripts/release/rust_toolchain.py" \
+    --repo-root "${RELEASE_RUST_REPO_ROOT:-${REPO_ROOT}}" --toolchain "${toolchain}" -- "$@"
 }
 
 detect_rust_target_features() {
@@ -270,7 +196,7 @@ detect_rust_target_features() {
   local target="$2"
   local target_cpu="$3"
 
-  run_with_mise_rust "${toolchain}" rustc \
+  run_with_release_rust "${toolchain}" rustc \
     -C "target-cpu=${target_cpu}" \
     --target "${target}" \
     --print cfg \
@@ -281,9 +207,9 @@ import sys
 features = []
 for line in sys.stdin:
     line = line.strip()
-    if not line.startswith('target_feature="'):
+    if not line.startswith("target_feature=" + chr(34)):
         continue
-    features.append(line.split('"', 2)[1])
+    features.append(line.split(chr(34), 2)[1])
 
 if features:
     print(",".join(sorted(features)))
@@ -294,22 +220,23 @@ ensure_rust_toolchain() {
   local toolchain="$1"
   local target="$2"
 
-  info "Validating global Mise Rust toolchain ${toolchain}"
-  run_with_mise_rust "${toolchain}" rustc --version
-  run_with_mise_rust "${toolchain}" cargo --version
-  run_with_mise_rust "${toolchain}" rustc --target "${target}" --print cfg >/dev/null
+  info "Validating pinned Rust toolchain ${toolchain}"
+  run python3 "${REPO_ROOT}/scripts/release/rust_toolchain.py" \
+    --repo-root "${RELEASE_RUST_REPO_ROOT}" --toolchain "${toolchain}" --check --check-linker
+  run_with_release_rust "${toolchain}" rustc --target "${target}" --print cfg >/dev/null
 
+  export RUSTUP_TOOLCHAIN="${toolchain}"
+  export RELEASE_RUST_TOOLCHAIN="${toolchain}"
   export RUST_TOOLCHAIN="${toolchain}"
   export CARGO_BUILD_TARGET="${target}"
 
-  info "Using Mise Rust toolchain ${toolchain}"
+  info "Using Rust toolchain ${toolchain}"
 }
 
 ensure_linux_release_build_prerequisites() {
-  require_cmd pkg-config
-  if ! pkg-config --exists libcap; then
-    die "missing libcap development files required by codex-bwrap; install libcap-dev so 'pkg-config --exists libcap' succeeds"
-  fi
+  # Cargo links the voice host against system development libraries. Bazel
+  # supplies its own native SDK and must not acquire this host dependency.
+  run python3 "${REPO_ROOT}/scripts/release/linux_build_deps.py"
 }
 
 ensure_sccache() {
@@ -338,8 +265,8 @@ ensure_sccache() {
   export RUSTC_WRAPPER="${sccache_bin}"
   export CARGO_BUILD_RUSTC_WRAPPER="${sccache_bin}"
   export SCCACHE_DIR
-  if ! "${sccache_bin}" --start-server >/dev/null 2>&1; then
-    "${sccache_bin}" --show-stats >/dev/null 2>&1 \
+  if ! run "${sccache_bin}" --start-server >/dev/null 2>&1; then
+    run "${sccache_bin}" --show-stats >/dev/null 2>&1 \
       || die "failed to start or reach the sccache server"
   fi
   info "Using persistent sccache directory ${SCCACHE_DIR}"
@@ -351,7 +278,7 @@ configure_cargo_rusty_v8_artifacts() {
   local -a artifact_paths=()
 
   env_output="$(mktemp "${checkout_dir}/.rusty-v8-env.XXXXXX")"
-  if ! PYTHONPATH="${checkout_dir}/scripts" python3 - \
+  if ! CODEX_REPO_ROOT="${checkout_dir}" PYTHONPATH="${checkout_dir}/scripts" python3 - \
     "${RUST_TARGET}" \
     "${CACHE_ROOT}/rusty-v8" \
     >"${env_output}" <<'PY'
@@ -473,7 +400,7 @@ ensure_bazel() {
   fi
 
   [ -x "${BAZEL_BIN}" ] || die "missing executable Bazel binary: ${BAZEL_BIN}"
-  [ "$("${BAZEL_BIN}" --version)" = "bazel ${BAZEL_VERSION}" ] \
+  [ "$(run "${BAZEL_BIN}" --version)" = "bazel ${BAZEL_VERSION}" ] \
     || die "Bazel binary does not match .bazelversion (${BAZEL_VERSION}): ${BAZEL_BIN}"
   export BAZEL_VERSION BAZEL_CACHE_ROOT BAZEL_BIN
   info "Using Bazel ${BAZEL_VERSION} with persistent cache ${BAZEL_CACHE_ROOT}"
@@ -493,6 +420,7 @@ build_bazel_release_target() {
       "--repository_cache=${BAZEL_CACHE_ROOT}/repository-cache" \
       "--repo_contents_cache=${BAZEL_CACHE_ROOT}/repository-contents-cache" \
       "--compilation_mode=${BAZEL_COMPILATION_MODE}" \
+      --config=release-linux \
       "--jobs=${BUILD_JOBS}" \
       "--@rules_rust//rust/settings:extra_rustc_flag=-Ctarget-cpu=${target_cpu}" \
       "${BAZEL_TARGET}"
@@ -514,6 +442,7 @@ query_bazel_release_outputs() {
       "--repository_cache=${BAZEL_CACHE_ROOT}/repository-cache" \
       "--repo_contents_cache=${BAZEL_CACHE_ROOT}/repository-contents-cache" \
       "--compilation_mode=${BAZEL_COMPILATION_MODE}" \
+      --config=release-linux \
       "--@rules_rust//rust/settings:extra_rustc_flag=-Ctarget-cpu=${target_cpu}" \
       "--output=files" \
       "${BAZEL_TARGET}"
@@ -526,7 +455,7 @@ bazel_info_value() {
 
   (
     cd -- "${checkout_dir}"
-    "${BAZEL_BIN}" \
+    run "${BAZEL_BIN}" \
       "--output_user_root=${BAZEL_CACHE_ROOT}/output-user-root" \
       info \
       "${key}"
@@ -586,19 +515,6 @@ generate_config_schema_with_bazel() {
   run "${schema_generator}" --out "${config_schema_path}"
 }
 
-generate_non_rust_overlay_artifacts() {
-  local checkout_dir="$1"
-
-  info "Generating instruction artifacts inside ${checkout_dir}/.mcr"
-  run perl "${checkout_dir}/scripts/release/instruct.pl" \
-    --repo-root "${checkout_dir}" \
-    --output-root "${checkout_dir}/.mcr"
-
-  info "Generating config placeholder inside ${checkout_dir}/.mcr/config.toml"
-  run python3 "${checkout_dir}/scripts/release/config.py" \
-    --repo-root "${checkout_dir}" \
-    --output-file "${checkout_dir}/.mcr/config.toml"
-}
 
 read_release_bins() {
   local repo_root="$1"
@@ -708,7 +624,7 @@ raise SystemExit("workspace.package version not found")
 PY
 }
 
-sync_lockfile_if_needed() {
+verify_locked_metadata() {
   local manifest_path="$1"
   local toolchain="$2"
   local lockfile_path
@@ -717,15 +633,15 @@ sync_lockfile_if_needed() {
   lockfile_path="$(dirname "${manifest_path}")/Cargo.lock"
   before_hash="$(sha256sum "${lockfile_path}" | awk '{print $1}')"
 
-  info "Refreshing Cargo.lock in the disposable checkout if the overlay changed dependency edges"
-  run_with_mise_rust "${toolchain}" cargo metadata \
+  info "Verifying locked dependency metadata in the reusable checkout"
+  run_with_release_rust "${toolchain}" cargo metadata --locked \
     --manifest-path "${manifest_path}" \
     --format-version 1 \
     >/dev/null
 
   after_hash="$(sha256sum "${lockfile_path}" | awk '{print $1}')"
   if [ "${before_hash}" != "${after_hash}" ]; then
-    warn "Cargo.lock changed in the disposable checkout after overlay application"
+    die "Cargo.lock changed despite --locked; refusing to publish"
   fi
 }
 
@@ -772,7 +688,7 @@ manifest = {
     "base_commit": os.environ["BASE_COMMIT"],
     "overlay_commit": os.environ["OVERLAY_COMMIT"],
     "rust_toolchain": optional_env("RUST_TOOLCHAIN") if run_cargo else None,
-    "toolchain_manager": "mise" if run_cargo else None,
+    "toolchain_manager": "rustup" if run_cargo else None,
     "cargo_profile": "release" if run_cargo else None,
     "cargo_profile_lto": (
         optional_env("CARGO_PROFILE_RELEASE_LTO") if run_cargo else None
@@ -786,6 +702,9 @@ manifest = {
     "cargo_profile_codegen_units": (
         optional_env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS") if run_cargo else None
     ),
+    "cargo_incremental": optional_env("CARGO_INCREMENTAL") if run_cargo else None,
+    "cargo_linker": json.loads(os.environ["RELEASE_LINKER_CONFIG"]) if run_cargo else None,
+    "build_options_sha256": os.environ["BUILD_OPTIONS_SHA256"],
     "cargo_target_dir": optional_env("CARGO_TARGET_DIR") if run_cargo else None,
     "target_cpu": os.environ.get("RUST_TARGET_CPU"),
     "rustc_threads": optional_env("RUSTC_THREADS") if run_cargo else None,
@@ -807,8 +726,13 @@ manifest = {
         optional_env("BAZEL_COMPILATION_MODE") if run_bazel else None
     ),
     "bazel_rustc_flags": (
-        [f"-Ctarget-cpu={os.environ['RUST_TARGET_CPU']}"] if run_bazel else []
+        [f"-Ctarget-cpu={os.environ['RUST_TARGET_CPU']}", "-Copt-level=3",
+         "-Clinker-features=-lld", "-Clink-self-contained=-linker"] if run_bazel else []
     ),
+    "bazel_release_config": "release-linux" if run_bazel else None,
+    "bazel_rust_lto": "thin" if run_bazel else None,
+    "bazel_rust_codegen_units": 1 if run_bazel else None,
+    "bazel_linker": "hermetic LLVM Clang/LLD" if run_bazel else None,
     "sccache_dir": optional_env("SCCACHE_DIR") if run_cargo else None,
 }
 manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -898,7 +822,11 @@ BUILD_ROOT="${DEFAULT_BUILD_ROOT}"
 CACHE_ROOT="${DEFAULT_CACHE_ROOT}"
 RUST_TARGET="${DEFAULT_TARGET}"
 RUST_CHANNEL="${RELEASE_RUST_TOOLCHAIN:-${DEFAULT_RUST_CHANNEL}}"
-RUST_TARGET_CPU="${DEFAULT_TARGET_CPU}"
+RUST_TARGET_CPU="${RELEASE_TARGET_CPU:-${DEFAULT_TARGET_CPU}}"
+LINKER_MODE="${RELEASE_LINKER:-auto}"
+CLANG_PATH="${RELEASE_CLANG:-}"
+LINKER_PATH="${RELEASE_LINKER_PATH:-}"
+LINKER_OPTION_SET=false
 BAZEL_TARGET="${DEFAULT_BAZEL_TARGET}"
 RUSTC_THREADS="${RELEASE_RUSTC_THREADS:-${DEFAULT_RUSTC_THREADS}}"
 BASE_REF=""
@@ -953,6 +881,24 @@ while [ $# -gt 0 ]; do
     --target-cpu)
       [ $# -ge 2 ] || die "--target-cpu requires a value"
       RUST_TARGET_CPU="$2"
+      shift 2
+      ;;
+    --linker)
+      [ $# -ge 2 ] || die "--linker requires a value"
+      LINKER_MODE="$2"
+      LINKER_OPTION_SET=true
+      shift 2
+      ;;
+    --clang)
+      [ $# -ge 2 ] || die "--clang requires a value"
+      CLANG_PATH="$2"
+      LINKER_OPTION_SET=true
+      shift 2
+      ;;
+    --linker-path)
+      [ $# -ge 2 ] || die "--linker-path requires a value"
+      LINKER_PATH="$2"
+      LINKER_OPTION_SET=true
       shift 2
       ;;
     --version)
@@ -1034,7 +980,7 @@ require_cmd python3
 require_cmd sha256sum
 require_cmd tar
 if [ "${RUN_CARGO}" = "true" ]; then
-  require_cmd mise
+  require_cmd rustup
 fi
 require_repo_root
 require_linux_x86_64
@@ -1114,13 +1060,32 @@ if [ -n "${WORKSPACE_VERSION_OVERRIDE}" ]; then
     validate "${WORKSPACE_VERSION_OVERRIDE}"
 fi
 
+if [ "${RUN_CARGO}" != "true" ] && [ "${LINKER_OPTION_SET}" = true ]; then
+  die "--linker, --clang and --linker-path select Cargo tools; Bazel uses its hermetic LLVM Clang/LLD toolchain"
+fi
+
 export BUILD_ROOT CACHE_ROOT BASE_REF RUST_TARGET RELEASE_ARCHIVE_NAME BAZEL_TARGET
 export RUST_TARGET_CPU COMP RUN_BAZEL RUN_CARGO ARTIFACT_BACKEND BUILD_JOBS
 export CARGO_JOBS
 export BAZEL_COMPILATION_MODE
 
-run mkdir -p -- "${BUILD_ROOT}" "${CACHE_ROOT}"
-export RELEASE_CACHE_ROOT="${CACHE_ROOT}"
+# Serialize the whole release, not just patch application. Otherwise a second
+# backend could reset source while the first is compiling or publishing.
+acquire_release_workspace_lock "${CACHE_ROOT}"
+CACHE_ROOT="$(dirname -- "${RELEASE_WORKSPACE_LOCK_FILE}")"
+CHECKOUT_DIR="${CACHE_ROOT}/checkout"
+export CACHE_ROOT RELEASE_CACHE_ROOT="${CACHE_ROOT}"
+python3 - "${CHECKOUT_DIR}" "${BUILD_ROOT}" "${BUILD_CARGO_HOME:-}" "${SCCACHE_DIR:-}" <<'PY_PATHS'
+from pathlib import Path
+import sys
+checkout = Path(sys.argv[1])
+for value in sys.argv[2:]:
+    if value:
+        path = Path(value).resolve()
+        if path == checkout or checkout in path.parents:
+            raise SystemExit(f"ERROR: build artifacts and compiler caches must be outside {checkout}: {value}")
+PY_PATHS
+run mkdir -p -- "${BUILD_ROOT}"
 
 HOST_CPU_MODEL="$(detect_host_cpu_model 2>/dev/null || true)"
 HOST_CPU_FLAGS="$(detect_host_cpu_flags 2>/dev/null || true)"
@@ -1133,6 +1098,12 @@ if [ "${RUN_CARGO}" = "true" ]; then
   export CARGO_HOME="${BUILD_CARGO_HOME}"
   export CARGO_TARGET_DIR="${CACHE_ROOT}/target"
   export CARGO_NET_GIT_FETCH_WITH_CLI=true
+  export CARGO_INCREMENTAL=0
+  export CARGO_PROFILE_RELEASE_INCREMENTAL=false
+  export RELEASE_TARGET_CPU="${RUST_TARGET_CPU}"
+  export RELEASE_LINKER="${LINKER_MODE}"
+  export RELEASE_CLANG="${CLANG_PATH}"
+  export RELEASE_LINKER_PATH="${LINKER_PATH}"
   export CARGO_PROFILE_RELEASE_LTO="${CARGO_LTO}"
   export CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_OPT_LEVEL}"
   export CARGO_PROFILE_RELEASE_DEBUG="${CARGO_DEBUG}"
@@ -1163,50 +1134,37 @@ if [ -n "${RUST_TARGET_FEATURES}" ]; then
   info "Detected rustc target features: ${RUST_TARGET_FEATURES}"
 fi
 
-CHECKOUT_DIR="$(mktemp -d "${CACHE_ROOT}/checkout.XXXXXX")"
 cleanup() {
   local rc=$?
-  if [ -n "${CHECKOUT_DIR:-}" ] && [ -d "${CHECKOUT_DIR}" ]; then
-    git -C "${REPO_ROOT}" -c color.ui=never worktree remove "${CHECKOUT_DIR}" --force >/dev/null 2>&1 || true
-    rm -rf -- "${CHECKOUT_DIR}" >/dev/null 2>&1 || true
+  if [ -d "${CHECKOUT_DIR}" ]; then
+    info "Reusable release checkout retained at ${CHECKOUT_DIR}"
   fi
   return "${rc}"
 }
-trap cleanup EXIT INT TERM
-
-remove_checkout() {
-  [ -n "${CHECKOUT_DIR:-}" ] || return 0
-  [ -d "${CHECKOUT_DIR}" ] || {
-    CHECKOUT_DIR=""
-    return 0
-  }
-
-  info "Removing temporary release checkout ${CHECKOUT_DIR}"
-  run git -C "${REPO_ROOT}" -c color.ui=never worktree remove "${CHECKOUT_DIR}" --force
-  [ ! -e "${CHECKOUT_DIR}" ] || die "temporary release checkout was not removed: ${CHECKOUT_DIR}"
-  CHECKOUT_DIR=""
-}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 verify_release_patch_target_hygiene
-verify_release_patch_memory_exclusion
+verify_release_patch_memory_integrity
 
 info "Reconciling release overlay into ${CHECKOUT_DIR}"
 RECONCILE_ARGS=(
   --base-ref "${BASE_REF}"
   --worktree-dir "${CHECKOUT_DIR}"
-  --keep-worktree
+  --reuse-worktree
 )
 if [ -n "${WORKSPACE_VERSION_OVERRIDE}" ]; then
   RECONCILE_ARGS+=(--workspace-version "${WORKSPACE_VERSION_OVERRIDE}")
 fi
-if [ "${RUN_CARGO}" = "true" ]; then
-  run_with_mise_rust "${RUST_CHANNEL}" "${REPO_ROOT}/scripts/release/reconcile.sh" \
-    "${RECONCILE_ARGS[@]}"
-else
+if [ "${RUN_CARGO}" != "true" ]; then
   RECONCILE_ARGS+=(--skip-generated-artifacts)
-  run "${REPO_ROOT}/scripts/release/reconcile.sh" "${RECONCILE_ARGS[@]}"
 fi
+# This coordinator is the one child that must inherit the checkout lock.
+# reconcile.sh uses the pinned Rust launcher for schema generation itself.
+"${REPO_ROOT}/scripts/release/reconcile.sh" "${RECONCILE_ARGS[@]}"
 
+RELEASE_RUST_REPO_ROOT="${CHECKOUT_DIR}"
 CONFIG_SCHEMA_PATH="${CHECKOUT_DIR}/codex-rs/core/config.schema.json"
 
 info "Validating migration numeric versions after reconciliation"
@@ -1221,6 +1179,8 @@ info "Validating Rust release source contracts after reconciliation"
 run python3 \
   "${CHECKOUT_DIR}/${RELEASE_VERIFY_DIR}/verify_rust_release_source_contract.py" \
   --repo-root "${CHECKOUT_DIR}"
+
+run python3 "${CHECKOUT_DIR}/scripts/release/test_memory_sql.py"
 
 WORKSPACE_VERSION="$(read_workspace_version "${CHECKOUT_DIR}/codex-rs/Cargo.toml")"
 if [ -n "${WORKSPACE_VERSION_OVERRIDE}" ] \
@@ -1237,6 +1197,26 @@ BUILD_ID="${WORKSPACE_VERSION}-${RUST_TARGET}-$(printf '%s' "${BASE_COMMIT}" | c
 if [ "${COMP}" != "both" ]; then
   BUILD_ID+="-${COMP}"
 fi
+# Preserve distinct CPU/profile/linker variants instead of overwriting a build
+# with the same version and source commits but different compilation settings.
+BUILD_OPTIONS_SHA256="$(python3 - <<'PY_OPTIONS'
+import hashlib, json, os
+names = ["COMP", "RUST_TARGET_CPU"]
+if os.environ["RUN_CARGO"] == "true":
+    names += ["CARGO_PROFILE_RELEASE_LTO", "CARGO_PROFILE_RELEASE_OPT_LEVEL",
+              "CARGO_PROFILE_RELEASE_DEBUG", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
+              "CARGO_INCREMENTAL", "CARGO_ENCODED_RUSTFLAGS", "RELEASE_LINKER_CONFIG"]
+options = {key: os.environ.get(key) for key in names}
+if os.environ["RUN_BAZEL"] == "true":
+    options["bazel_release_config"] = "release-linux"
+if options["RUST_TARGET_CPU"] == "native":
+    options["host_cpu_flags"] = os.environ.get("HOST_CPU_FLAGS")
+    options["host_cpu_model"] = os.environ.get("HOST_CPU_MODEL")
+print(hashlib.sha256(json.dumps(options, sort_keys=True).encode("utf-8")).hexdigest())
+PY_OPTIONS
+)"
+export BUILD_OPTIONS_SHA256
+BUILD_ID+="-${BUILD_OPTIONS_SHA256:0:12}"
 OUTPUT_DIR="${BUILD_ROOT}/${BUILD_ID}"
 STAGING_DIR="${BUILD_ROOT}/.staging-${BUILD_ID}-$$"
 RELEASE_BIN_LIST_FILE="${CACHE_ROOT}/release-bins.${BUILD_ID}.txt"
@@ -1244,7 +1224,7 @@ RELEASE_BIN_LIST_FILE="${CACHE_ROOT}/release-bins.${BUILD_ID}.txt"
 printf '%s\n' "${RELEASE_BINS[@]}" > "${RELEASE_BIN_LIST_FILE}"
 
 if [ "${RUN_CARGO}" = "true" ]; then
-  sync_lockfile_if_needed "${CHECKOUT_DIR}/codex-rs/Cargo.toml" "${RUST_CHANNEL}"
+  verify_locked_metadata "${CHECKOUT_DIR}/codex-rs/Cargo.toml" "${RUST_CHANNEL}"
   configure_cargo_rusty_v8_artifacts "${CHECKOUT_DIR}"
 fi
 
@@ -1258,26 +1238,19 @@ fi
 
 if [ "${ARTIFACT_BACKEND}" = "bazel" ]; then
   generate_config_schema_with_bazel "${CONFIG_SCHEMA_PATH}"
+  run python3 "${CHECKOUT_DIR}/${RELEASE_VERIFY_DIR}/verify_prompt_inventory_contract.py" \
+    --repo-root "${CHECKOUT_DIR}" --source-only
 fi
 
 [ -f "${CONFIG_SCHEMA_PATH}" ] || die "missing generated config schema: ${CONFIG_SCHEMA_PATH}"
 info "Validating generated config schema"
 run python3 -m json.tool "${CONFIG_SCHEMA_PATH}" >/dev/null
 
-if [ "${ARTIFACT_BACKEND}" = "bazel" ]; then
-  generate_non_rust_overlay_artifacts "${CHECKOUT_DIR}"
-fi
-
-run_release_verifier_if_present \
-  "${CHECKOUT_DIR}" \
-  "verify_prompt_inventory_contract.py" \
-  "Validating instruction inventory after patch application"
-
 if [ "${RUN_CARGO}" = "true" ]; then
   # Cargo produces the archive payload in both/cargo modes. Its compiler flags
-  # include -C target-cpu=skylake by default.
+  # include -C target-cpu=x86-64 by default.
   info "Fetching locked Rust dependencies"
-  run_with_mise_rust "${RUST_CHANNEL}" cargo fetch \
+  run_with_release_rust "${RUST_CHANNEL}" cargo fetch \
     --locked \
     --target "${RUST_TARGET}" \
     --manifest-path "${CHECKOUT_DIR}/codex-rs/Cargo.toml"
@@ -1286,6 +1259,8 @@ if [ "${RUN_CARGO}" = "true" ]; then
     build
     --manifest-path "${CHECKOUT_DIR}/codex-rs/Cargo.toml"
     --workspace
+    --exclude codex-windows-sandbox
+    --exclude codex-windows-sandbox-service
     --release
     --locked
     --target "${RUST_TARGET}"
@@ -1296,7 +1271,7 @@ if [ "${RUN_CARGO}" = "true" ]; then
   done
 
   info "Building ${#RELEASE_BINS[@]} release binary/binaries for ${RUST_TARGET} with Cargo (${CARGO_JOBS} job(s))"
-  run_with_mise_rust "${RUST_CHANNEL}" cargo "${BUILD_CMD[@]}"
+  run_with_release_rust "${RUST_CHANNEL}" cargo "${BUILD_CMD[@]}"
 fi
 
 rm -rf -- "${STAGING_DIR}"
@@ -1317,6 +1292,13 @@ for bin in "${RELEASE_BINS[@]}"; do
   [ -n "${src}" ] || die "missing ${ARTIFACT_BACKEND} output path for binary: ${bin}"
   [ -f "${src}" ] || die "missing built binary: ${src}"
   [ -x "${src}" ] || die "built binary is not executable: ${src}"
+  if [ "${ARTIFACT_BACKEND}" = "cargo" ]; then
+    expected_linker="${RELEASE_LINKER}"
+  else
+    expected_linker=lld
+  fi
+  run python3 "${REPO_ROOT}/scripts/release/linux_linker.py" \
+    --verify-elf "${src}" --backend "${expected_linker}"
   run install -m 0755 -- "${src}" "${STAGING_DIR}/bin/${bin}"
 done
 
@@ -1340,9 +1322,8 @@ run tar \
   SHA256SUMS \
   build-manifest.json
 
-info "Verifying release archive before disposing the temporary checkout"
+info "Verifying release archive before publication"
 verify_release_archive "${STAGING_DIR}/${RELEASE_ARCHIVE_NAME}" "${RELEASE_BINS[@]}"
-remove_checkout
 
 (
   cd -- "${STAGING_DIR}"

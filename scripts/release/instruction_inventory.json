@@ -1,338 +1,98 @@
 {
+  "schema_version": 2,
   "override_assets": [
     {
-      "target": "modes/default.md",
+      "target": "system.md",
       "kind": "file",
-      "source": "codex-rs/collaboration-mode-templates/templates/default.md",
-      "replacements": [
-        [
-          "{{KNOWN_MODE_NAMES}}",
-          "Default and Plan"
-        ]
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "system_instructions_file"
+          ],
+          "kind": "file_path"
+        }
       ],
+      "source": "codex-rs/models-manager/prompt.md"
+    },
+    {
+      "target": "developer.md",
+      "kind": "generated",
       "config_bindings": [
         {
           "path": [
             "instruction_overrides",
-            "modes",
-            "default_instructions_file"
+            "developer_instructions_file"
           ],
           "kind": "file_path"
         }
-      ]
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source."
     },
     {
-      "target": "modes/plan.md",
+      "target": "operator.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "operator_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source."
+    },
+    {
+      "target": "compact.md",
       "kind": "file",
-      "source": "codex-rs/collaboration-mode-templates/templates/plan.md",
       "config_bindings": [
         {
           "path": [
             "instruction_overrides",
-            "modes",
-            "plan_instructions_file"
+            "compact_instructions_file"
           ],
           "kind": "file_path"
         }
-      ]
+      ],
+      "source": "codex-rs/prompts/templates/compact/prompt.md"
     },
     {
-      "target": "permissions/approval_policy/never.md",
+      "target": "persistent.md",
       "kind": "file",
-      "source": "codex-rs/prompts/templates/permissions/approval_policy/never.md",
       "config_bindings": [
         {
           "path": [
             "instruction_overrides",
-            "permissions",
-            "approval_policy_never_instructions_file"
+            "persistent_instructions_file"
           ],
           "kind": "file_path"
         }
-      ]
+      ],
+      "source": "codex-rs/prompts/templates/persistent_mode.md",
+      "catalog_text_leaf": "persistent_instructions"
     },
     {
-      "target": "permissions/approval_policy/unless_trusted.md",
-      "kind": "file",
-      "source": "codex-rs/prompts/templates/permissions/approval_policy/unless_trusted.md",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "permissions",
-            "approval_policy_unless_trusted_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "permissions/approval_policy/on_failure.md",
-      "kind": "file",
-      "source": "codex-rs/prompts/templates/permissions/approval_policy/on_request.md",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "permissions",
-            "approval_policy_on_failure_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "permissions/approval_policy/on_request.md",
-      "kind": "file",
-      "source": "codex-rs/prompts/templates/permissions/approval_policy/on_request.md",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "permissions",
-            "approval_policy_on_request_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "permissions/approval_policy/on_request_rule_request_permission.md",
-      "kind": "file",
-      "source": "codex-rs/prompts/templates/permissions/approval_policy/on_request_rule_request_permission.md",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "permissions",
-            "approval_policy_on_request_rule_request_permission_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "permissions/sandbox_mode/danger_full_access.md",
-      "kind": "file",
-      "source": "codex-rs/prompts/templates/permissions/sandbox_mode/danger_full_access.md",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "permissions",
-            "sandbox_mode_danger_full_access_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "permissions/sandbox_mode/workspace_write.md",
-      "kind": "file",
-      "source": "codex-rs/prompts/templates/permissions/sandbox_mode/workspace_write.md",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "permissions",
-            "sandbox_mode_workspace_write_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "permissions/sandbox_mode/read_only.md",
-      "kind": "file",
-      "source": "codex-rs/prompts/templates/permissions/sandbox_mode/read_only.md",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "permissions",
-            "sandbox_mode_read_only_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "permissions/granular_intro.md",
-      "kind": "function",
-      "source": "codex-rs/prompts/src/permissions_instructions.rs",
-      "symbol": "granular_prompt_intro_text",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "permissions",
-            "granular_intro_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "permissions/request_permissions_tool.md",
-      "kind": "function",
-      "source": "codex-rs/core/src/tools/handlers/shell_spec.rs",
-      "symbol": "request_permissions_tool_description",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "permissions",
-            "request_permissions_tool_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "permissions/auto_review_suffix.md",
+      "target": "content_filter_guidance.md",
       "kind": "const",
-      "source": "codex-rs/prompts/src/permissions_instructions.rs",
-      "symbol": "AUTO_REVIEW_APPROVAL_SUFFIX",
       "config_bindings": [
         {
           "path": [
             "instruction_overrides",
-            "permissions",
-            "auto_review_approval_suffix_instructions_file"
+            "content_filter_guidance_instructions_file"
           ],
           "kind": "file_path"
         }
-      ]
-    },
-    {
-      "target": "review/rubric.md",
-      "kind": "file",
-      "source": "codex-rs/prompts/templates/review/rubric.md",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "review",
-            "rubric_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "review/uncommitted.md",
-      "kind": "const",
-      "source": "codex-rs/prompts/src/review_request.rs",
-      "symbol": "UNCOMMITTED_PROMPT",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "review",
-            "uncommitted_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "review/base_branch.md",
-      "kind": "const",
-      "source": "codex-rs/prompts/src/review_request.rs",
-      "symbol": "BASE_BRANCH_PROMPT",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "review",
-            "base_branch_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "review/base_branch_backup.md",
-      "kind": "const",
-      "source": "codex-rs/prompts/src/review_request.rs",
-      "symbol": "BASE_BRANCH_PROMPT_BACKUP",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "review",
-            "base_branch_backup_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "review/commit.md",
-      "kind": "const",
-      "source": "codex-rs/prompts/src/review_request.rs",
-      "symbol": "COMMIT_PROMPT",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "review",
-            "commit_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "review/commit_with_title.md",
-      "kind": "const",
-      "source": "codex-rs/prompts/src/review_request.rs",
-      "symbol": "COMMIT_PROMPT_WITH_TITLE",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "review",
-            "commit_with_title_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "review/exit_success.xml",
-      "kind": "file",
-      "source": "codex-rs/prompts/templates/review/exit_success.xml",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "review",
-            "exit_success_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "review/exit_interrupted.xml",
-      "kind": "file",
-      "source": "codex-rs/prompts/templates/review/exit_interrupted.xml",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "review",
-            "exit_interrupted_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
+      ],
+      "source": "codex-rs/prompts/src/model_messages.rs",
+      "symbol": "CONTENT_FILTER_GUIDANCE",
+      "catalog_text_leaf": "content_filter_guidance"
     },
     {
       "target": "models/base.md",
       "kind": "file",
-      "source": "codex-rs/models-manager/prompt.md",
       "config_bindings": [
         {
           "path": [
@@ -342,92 +102,12 @@
           ],
           "kind": "file_path"
         }
-      ]
-    },
-    {
-      "target": "models/model_instructions_template.md",
-      "kind": "file",
-      "source": "codex-rs/core/templates/model_instructions/gpt-5.2-codex_instructions_template.md",
-      "config_bindings": [
-        {
-          "path": [
-            "model_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "agents/hierarchical.md",
-      "kind": "file",
-      "source": "codex-rs/prompts/templates/agents/hierarchical.md",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "agents",
-            "hierarchical_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "tools/request_user_input.md",
-      "kind": "function",
-      "source": "codex-rs/core/src/tools/handlers/request_user_input_spec.rs",
-      "symbol": "request_user_input_tool_description",
-      "replacements": [
-        [
-          "{allowed_modes}",
-          "{{allowed_modes}}"
-        ]
       ],
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "tools",
-            "request_user_input_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "tools/search.md",
-      "kind": "file",
-      "source": "codex-rs/core/templates/search_tool/tool_description.md",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "tools",
-            "search_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
-    },
-    {
-      "target": "tui/init.md",
-      "kind": "file",
-      "source": "codex-rs/tui/prompt_for_init_command.md",
-      "config_bindings": [
-        {
-          "path": [
-            "instruction_overrides",
-            "tui",
-            "init_instructions_file"
-          ],
-          "kind": "file_path"
-        }
-      ]
+      "source": "codex-rs/models-manager/prompt.md"
     },
     {
       "target": "personality/custom.md",
       "kind": "generated",
-      "generated_key": "personality_custom",
       "config_bindings": [
         {
           "path": [
@@ -437,149 +117,1282 @@
           ],
           "kind": "file_path"
         }
-      ]
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source."
     },
     {
-      "target": "compact/prompt.md",
+      "target": "modes/default.md",
       "kind": "file",
-      "source": "codex-rs/prompts/templates/compact/prompt.md",
       "config_bindings": [
         {
           "path": [
-            "experimental_compact_prompt_file"
+            "instruction_overrides",
+            "modes",
+            "default_instructions_file"
           ],
           "kind": "file_path"
-        },
-        {
-          "path": [
-            "compact_prompt"
-          ],
-          "kind": "inline_string"
         }
-      ]
+      ],
+      "source": "codex-rs/collaboration-mode-templates/templates/default.md",
+      "catalog_text_leaf": "collaboration_modes.default"
     },
     {
-      "target": "root/instructions.md",
-      "kind": "generated",
-      "generated_key": "instructions",
-      "config_bindings": [
-        {
-          "path": [
-            "instructions"
-          ],
-          "kind": "inline_string"
-        }
-      ]
-    },
-    {
-      "target": "root/developer_instructions.md",
-      "kind": "generated",
-      "generated_key": "developer_instructions",
-      "config_bindings": [
-        {
-          "path": [
-            "developer_instructions"
-          ],
-          "kind": "inline_string"
-        }
-      ]
-    },
-    {
-      "target": "auto_review/policy.md",
+      "target": "modes/plan.md",
       "kind": "file",
-      "source": "codex-rs/core/src/guardian/policy.md",
       "config_bindings": [
         {
           "path": [
-            "auto_review",
-            "policy"
+            "instruction_overrides",
+            "modes",
+            "plan_instructions_file"
           ],
-          "kind": "inline_string"
+          "kind": "file_path"
         }
-      ]
+      ],
+      "source": "codex-rs/collaboration-mode-templates/templates/plan.md",
+      "catalog_text_leaf": "collaboration_modes.plan"
     },
     {
-      "target": "realtime/start_instructions.md",
+      "target": "permissions/approval_policy_never.md",
       "kind": "file",
-      "source": "codex-rs/prompts/templates/realtime/realtime_start.md",
       "config_bindings": [
         {
           "path": [
-            "experimental_realtime_start_instructions"
+            "instruction_overrides",
+            "permissions",
+            "approval_policy_never_instructions_file"
           ],
-          "kind": "inline_string"
+          "kind": "file_path"
         }
-      ]
+      ],
+      "source": "codex-rs/prompts/templates/permissions/approval_policy/never.md",
+      "catalog_text_leaf": "approvals.never"
     },
     {
-      "target": "realtime/ws_backend_prompt.md",
+      "target": "permissions/approval_policy_unless_trusted.md",
       "kind": "file",
-      "source": "codex-rs/prompts/templates/realtime/backend_prompt.md",
       "config_bindings": [
         {
           "path": [
-            "experimental_realtime_ws_backend_prompt"
+            "instruction_overrides",
+            "permissions",
+            "approval_policy_unless_trusted_instructions_file"
           ],
-          "kind": "inline_string"
+          "kind": "file_path"
         }
-      ]
+      ],
+      "source": "codex-rs/prompts/templates/permissions/approval_policy/unless_trusted.md",
+      "catalog_text_leaf": "approvals.unless_trusted"
     },
     {
-      "target": "realtime/ws_startup_context.md",
+      "target": "permissions/approval_policy_on_request.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "permissions",
+            "approval_policy_on_request_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/templates/permissions/approval_policy/on_request.md",
+      "catalog_text_leaf": "approvals.on_request"
+    },
+    {
+      "target": "permissions/approval_policy_on_request_auto_review.md",
       "kind": "generated",
-      "generated_key": "realtime_ws_startup_context",
       "config_bindings": [
         {
           "path": [
-            "experimental_realtime_ws_startup_context"
+            "instruction_overrides",
+            "permissions",
+            "approval_policy_on_request_auto_review_instructions_file"
           ],
-          "kind": "inline_string"
+          "kind": "file_path"
         }
-      ]
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "approvals.on_request_auto_review"
+    },
+    {
+      "target": "permissions/sandbox_mode_danger_full_access.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "permissions",
+            "sandbox_mode_danger_full_access_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/templates/permissions/sandbox_mode/danger_full_access.md",
+      "catalog_text_leaf": "permissions.danger_full_access"
+    },
+    {
+      "target": "permissions/sandbox_mode_workspace_write.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "permissions",
+            "sandbox_mode_workspace_write_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/templates/permissions/sandbox_mode/workspace_write.md",
+      "catalog_text_leaf": "permissions.workspace_write"
+    },
+    {
+      "target": "permissions/sandbox_mode_read_only.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "permissions",
+            "sandbox_mode_read_only_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/templates/permissions/sandbox_mode/read_only.md",
+      "catalog_text_leaf": "permissions.read_only"
+    },
+    {
+      "target": "permissions/granular_intro.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "permissions",
+            "granular_intro_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/permissions_instructions.rs",
+      "symbol": "GRANULAR_INTRO"
+    },
+    {
+      "target": "permissions/granular_prompted_categories.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "permissions",
+            "granular_prompted_categories_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/permissions_instructions.rs",
+      "symbol": "GRANULAR_PROMPTED_CATEGORIES"
+    },
+    {
+      "target": "permissions/granular_rejected_categories.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "permissions",
+            "granular_rejected_categories_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/permissions_instructions.rs",
+      "symbol": "GRANULAR_REJECTED_CATEGORIES"
+    },
+    {
+      "target": "permissions/request_permissions_tool.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "permissions",
+            "request_permissions_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/permissions_instructions.rs",
+      "symbol": "REQUEST_PERMISSIONS_TOOL"
+    },
+    {
+      "target": "permissions/auto_review_approval_suffix.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "permissions",
+            "auto_review_approval_suffix_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/permissions_instructions.rs",
+      "symbol": "AUTO_REVIEW_SUFFIX"
+    },
+    {
+      "target": "permissions/approved_prefixes_intro.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "permissions",
+            "approved_prefixes_intro_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/permissions_instructions.rs",
+      "symbol": "APPROVED_PREFIXES"
+    },
+    {
+      "target": "permissions/approval_policy_on_request_rule_request_permission.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "permissions",
+            "approval_policy_on_request_rule_request_permission_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/templates/permissions/approval_policy/on_request_rule_request_permission.md"
+    },
+    {
+      "target": "agents/root.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "root_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/model_messages/multi_agent.rs",
+      "symbol": "DEFAULT_MULTI_AGENT_V2_ROOT_AGENT_USAGE_HINT_TEXT",
+      "catalog_text_leaf": "multi_agent.role.root"
+    },
+    {
+      "target": "agents/subagent.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "subagent_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/model_messages/multi_agent.rs",
+      "symbol": "DEFAULT_MULTI_AGENT_V2_SUBAGENT_USAGE_HINT_TEXT",
+      "catalog_text_leaf": "multi_agent.role.subagent"
+    },
+    {
+      "target": "agents/explicit.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "explicit_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/model_messages/multi_agent.rs",
+      "symbol": "EXPLICIT_REQUEST_ONLY_MULTI_AGENT_MODE_TEXT",
+      "catalog_text_leaf": "multi_agent.mode.explicit"
+    },
+    {
+      "target": "agents/proactive.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "proactive_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/model_messages/multi_agent.rs",
+      "symbol": "PROACTIVE_MULTI_AGENT_MODE_TEXT",
+      "catalog_text_leaf": "multi_agent.mode.proactive"
+    },
+    {
+      "target": "agents/hint.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "hint_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "multi_agent.mode.hint_text"
+    },
+    {
+      "target": "agents/hierarchical.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "hierarchical_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/model_messages/multi_agent.rs",
+      "symbol": "DEFAULT_MULTI_AGENT_V2_ROOT_AGENT_USAGE_HINT_TEXT"
+    },
+    {
+      "target": "agents/spawn_agent_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "spawn_agent_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.spawn_agent.description"
+    },
+    {
+      "target": "agents/send_message_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "send_message_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.send_message.description"
+    },
+    {
+      "target": "agents/followup_task_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "followup_task_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.followup_task.description"
+    },
+    {
+      "target": "agents/wait_agent_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "wait_agent_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.wait_agent.description"
+    },
+    {
+      "target": "agents/interrupt_agent_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "interrupt_agent_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.interrupt_agent.description"
+    },
+    {
+      "target": "agents/list_agents_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "list_agents_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.list_agents.description"
+    },
+    {
+      "target": "agents/create_channel_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "create_channel_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.create_channel.description"
+    },
+    {
+      "target": "agents/get_channels_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "get_channels_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.get_channels.description"
+    },
+    {
+      "target": "agents/list_threads_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "list_threads_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.list_threads.description"
+    },
+    {
+      "target": "agents/search_posts_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "search_posts_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.search_posts.description"
+    },
+    {
+      "target": "agents/read_thread_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "read_thread_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.read_thread.description"
+    },
+    {
+      "target": "agents/read_post_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "read_post_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.read_post.description"
+    },
+    {
+      "target": "agents/subscribe_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "subscribe_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.subscribe.description"
+    },
+    {
+      "target": "agents/unsubscribe_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "unsubscribe_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.unsubscribe.description"
+    },
+    {
+      "target": "agents/post_tool.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "agents",
+            "post_tool_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.multi_agent.post.description"
+    },
+    {
+      "target": "guardian/policy.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "guardian",
+            "policy_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/templates/guardian/policy.md",
+      "catalog_text_leaf": "auto_review.policy"
+    },
+    {
+      "target": "guardian/policy_template.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "guardian",
+            "policy_template_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/templates/guardian/policy_template.md",
+      "catalog_text_leaf": "auto_review.policy_template"
+    },
+    {
+      "target": "guardian/node_repl_policy.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "guardian",
+            "node_repl_policy_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/templates/guardian/node_repl_policy.md",
+      "catalog_text_leaf": "auto_review.node_repl_policy"
+    },
+    {
+      "target": "guardian/rejection.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "guardian",
+            "rejection_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/model_messages/guardian.rs",
+      "symbol": "REJECTION_INSTRUCTIONS",
+      "catalog_text_leaf": "auto_review.rejection_instructions"
+    },
+    {
+      "target": "guardian/timeout.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "guardian",
+            "timeout_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/model_messages/guardian.rs",
+      "symbol": "TIMEOUT_INSTRUCTIONS",
+      "catalog_text_leaf": "auto_review.timeout_instructions"
+    },
+    {
+      "target": "guardian/classifier.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "guardian",
+            "classifier_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/templates/guardian/classifier_instructions.md",
+      "catalog_text_leaf": "guardian_v2.classifier_instructions"
+    },
+    {
+      "target": "tools/request_user_input_async.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "tools",
+            "request_user_input_async_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/model_messages.rs",
+      "symbol": "REQUEST_USER_INPUT_ASYNC_DESCRIPTION",
+      "catalog_text_leaf": "tools.send_user_message_async.description"
+    },
+    {
+      "target": "tools/code_mode_exec.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "tools",
+            "code_mode_exec_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.code_mode.exec.description"
+    },
+    {
+      "target": "tools/code_mode_wait.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "tools",
+            "code_mode_wait_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.code_mode.wait.description"
+    },
+    {
+      "target": "tools/code_mode_deferred.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "tools",
+            "code_mode_deferred_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.code_mode.deferred_nested_tools_guidance"
+    },
+    {
+      "target": "tools/list_mcp_resources.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "tools",
+            "list_mcp_resources_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.mcp_resources.list_mcp_resources.description"
+    },
+    {
+      "target": "tools/list_mcp_resource_templates.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "tools",
+            "list_mcp_resource_templates_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.mcp_resources.list_mcp_resource_templates.description"
+    },
+    {
+      "target": "tools/read_mcp_resource.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "tools",
+            "read_mcp_resource_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "tools.mcp_resources.read_mcp_resource.description"
+    },
+    {
+      "target": "tools/request_user_input.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "tools",
+            "request_user_input_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source."
+    },
+    {
+      "target": "tools/search.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "tools",
+            "search_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/core/templates/search_tool/tool_description.md"
+    },
+    {
+      "target": "confirmation/browser_use.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "confirmation",
+            "browser_use_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "confirmation_policies.browser_use"
+    },
+    {
+      "target": "confirmation/computer_use.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "confirmation",
+            "computer_use_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "catalog_text_leaf": "confirmation_policies.computer_use"
+    },
+    {
+      "target": "token_budget/reminder.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "token_budget",
+            "reminder_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/model_messages.rs",
+      "symbol": "REMINDER_MESSAGE_TEMPLATE"
+    },
+    {
+      "target": "token_budget/guidance.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "token_budget",
+            "guidance_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source."
+    },
+    {
+      "target": "token_budget/auto_compact_fallback.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "token_budget",
+            "auto_compact_fallback_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source."
+    },
+    {
+      "target": "realtime/start.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "realtime",
+            "start_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/templates/realtime/realtime_start.md"
+    },
+    {
+      "target": "realtime/backend.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "realtime",
+            "backend_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/templates/realtime/backend_prompt.md"
+    },
+    {
+      "target": "realtime/startup_context.md",
+      "kind": "generated",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "realtime",
+            "startup_context_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "generated_key": "operator_authored",
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source."
+    },
+    {
+      "target": "review/rubric.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "review",
+            "rubric_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/templates/review/rubric.md"
+    },
+    {
+      "target": "review/uncommitted.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "review",
+            "uncommitted_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/review_request.rs",
+      "symbol": "UNCOMMITTED_PROMPT"
+    },
+    {
+      "target": "review/base_branch.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "review",
+            "base_branch_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/review_request.rs",
+      "symbol": "BASE_BRANCH_PROMPT"
+    },
+    {
+      "target": "review/base_branch_backup.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "review",
+            "base_branch_backup_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/review_request.rs",
+      "symbol": "BASE_BRANCH_PROMPT_BACKUP"
+    },
+    {
+      "target": "review/commit.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "review",
+            "commit_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/review_request.rs",
+      "symbol": "COMMIT_PROMPT"
+    },
+    {
+      "target": "review/commit_with_title.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "review",
+            "commit_with_title_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/prompts/src/review_request.rs",
+      "symbol": "COMMIT_PROMPT_WITH_TITLE"
+    },
+    {
+      "target": "tui/init.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "tui",
+            "init_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/tui/assets/prompt_for_init_command.md"
+    },
+    {
+      "target": "memory/stage_one_system.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "memory",
+            "stage_one_system_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/memories/write/templates/memories/stage_one_system.md"
+    },
+    {
+      "target": "memory/stage_one_system_v2.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "memory",
+            "stage_one_system_v2_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/memories/write/templates/memories/stage_one_system_v2.md"
+    },
+    {
+      "target": "memory/consolidation.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "memory",
+            "consolidation_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/memories/write/templates/memories/consolidation.md"
+    },
+    {
+      "target": "memory/consolidation_v2.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "memory",
+            "consolidation_v2_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/memories/write/templates/memories/consolidation_v2.md"
+    },
+    {
+      "target": "memory/read_path.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "memory",
+            "read_path_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/ext/memories/templates/memories/read_path.md"
+    },
+    {
+      "target": "memory/read_path_v2.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "memory",
+            "read_path_v2_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/ext/memories/templates/memories/read_path_v2.md"
+    },
+    {
+      "target": "goals/continuation.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "goals",
+            "continuation_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/ext/goal/templates/goals/continuation.md"
+    },
+    {
+      "target": "goals/budget_limit.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "goals",
+            "budget_limit_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/ext/goal/templates/goals/budget_limit.md"
+    },
+    {
+      "target": "goals/objective_updated.md",
+      "kind": "file",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "goals",
+            "objective_updated_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/ext/goal/templates/goals/objective_updated.md"
     }
   ],
-  "static_generated_assets": [
+  "static_generated_assets": [],
+  "dynamic_bindings": [
     {
-      "target": "generated/personality/default_header.md",
-      "kind": "const",
-      "source": "codex-rs/models-manager/src/model_info.rs",
-      "symbol": "DEFAULT_PERSONALITY_HEADER"
-    },
-    {
-      "target": "generated/personality/friendly.md",
-      "kind": "const",
-      "source": "codex-rs/models-manager/src/model_info.rs",
-      "symbol": "LOCAL_FRIENDLY_TEMPLATE"
-    },
-    {
-      "target": "generated/personality/pragmatic.md",
-      "kind": "const",
-      "source": "codex-rs/models-manager/src/model_info.rs",
-      "symbol": "LOCAL_PRAGMATIC_TEMPLATE"
-    },
-    {
-      "target": "generated/permissions/request_permissions_tool_prompt_section.md",
-      "kind": "function",
-      "source": "codex-rs/prompts/src/permissions_instructions.rs",
-      "symbol": "request_permissions_tool_prompt_section"
-    },
-    {
-      "target": "guardian/output_contract.md",
-      "kind": "function",
-      "source": "codex-rs/core/src/guardian/prompt.rs",
-      "symbol": "guardian_output_contract_prompt"
-    },
-    {
-      "target": "guardian/rejection_instructions.md",
-      "kind": "const",
-      "source": "codex-rs/core/src/guardian/review.rs",
-      "symbol": "GUARDIAN_REJECTION_INSTRUCTIONS"
-    },
-    {
-      "target": "guardian/timeout_instructions.md",
-      "kind": "const",
-      "source": "codex-rs/core/src/guardian/review.rs",
-      "symbol": "GUARDIAN_TIMEOUT_INSTRUCTIONS"
+      "path": [
+        "instruction_overrides",
+        "tools",
+        "descriptions",
+        "<namespace.tool>"
+      ],
+      "kind": "file_path",
+      "notes": "Exact full tool description only; never parameters, arguments, results, or status text."
     }
-  ]
+  ],
+  "exclusions": [
+    {
+      "surface": "conversation payloads, tool results, UI/status/error text",
+      "reason": "Data or operator-facing output, not model steering text."
+    },
+    {
+      "surface": "memory stage_one_input templates and persisted memory contents",
+      "reason": "Rollout/data envelopes and learned data remain under upstream redaction/truncation; not instruction overrides."
+    },
+    {
+      "surface": "review exit/history messages, realtime end marker, compact summary prefix",
+      "reason": "History/protocol lifecycle envelopes remain upstream-owned."
+    },
+    {
+      "surface": "tool JSON schemas, sandbox controls, approval decisions, feature flags",
+      "reason": "Behavioral enforcement is not a prompt string."
+    },
+    {
+      "surface": "third-party skills and plugin prompt content",
+      "reason": "Loaded external content is already operator/plugin-owned, not bundled steering defaults."
+    }
+  ],
+  "retired_keys": {
+    "permissions.approval_policy_on_failure_instructions_file": "The current upstream approval enum no longer has OnFailure.",
+    "review.exit_success_instructions_file": "History/status text is intentionally not overridable.",
+    "review.exit_interrupted_instructions_file": "History/status text is intentionally not overridable."
+  }
 }

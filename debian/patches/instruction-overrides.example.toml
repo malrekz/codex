@@ -1,0 +1,20 @@
+# Example ONLY: uncomment selectors after creating and reviewing each file.
+# Put these tables in $CODEX_HOME/config.toml or $CODEX_HOME/<profile>.config.toml.
+# .mcr is audit output and is never used here.
+[instruction_overrides]
+# system_instructions_file = "/data/codex/usr/home/instructions/system.md"
+# developer_instructions_file = "/data/codex/usr/home/instructions/developer.md"
+# operator_instructions_file = "/data/codex/usr/home/instructions/operator.md"
+
+[instruction_overrides.agents]
+# root_instructions_file = "/data/codex/usr/home/instructions/root-agent.md"
+# subagent_instructions_file = "/data/codex/usr/home/instructions/subagent.md"
+
+[instruction_overrides.guardian]
+# policy_instructions_file = "/data/codex/usr/home/instructions/guardian-policy.md"
+
+[instruction_overrides.memory]
+# read_path_v2_instructions_file = "/data/codex/usr/home/instructions/memory-read-v2.md"
+
+[instruction_overrides.tools.descriptions]
+# "functions.exec_command" = "/data/codex/usr/home/instructions/exec-command.md"

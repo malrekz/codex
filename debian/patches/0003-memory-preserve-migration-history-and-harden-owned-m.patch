@@ -1,0 +1,592 @@
+From d5ce7c3f9d55f0ac33ce807b15fb8857bbe4e8fa Mon Sep 17 00:00:00 2001
+From: Fork patch maintenance <fork-maintenance@localhost>
+Date: Wed, 30 Sep 2026 18:52:20 +0000
+Subject: [PATCH 3/6] memory: preserve migration history and harden owned
+ memory updates
+
+---
+ codex-rs/ext/memories/src/extension.rs        |  6 +-
+ codex-rs/ext/memories/src/prompts.rs          | 20 +++++
+ codex-rs/ext/memories/src/tests.rs            |  5 ++
+ codex-rs/memories/write/src/phase1.rs         |  4 +-
+ codex-rs/memories/write/src/phase2.rs         |  7 +-
+ codex-rs/memories/write/src/prompts.rs        | 22 +++++
+ codex-rs/state/BUILD.bazel                    |  2 +
+ .../0001_usage_and_leases.sql                 | 11 +++
+ codex-rs/state/src/lib.rs                     |  1 +
+ codex-rs/state/src/memory_hardening.rs        | 81 +++++++++++++++++++
+ codex-rs/state/src/runtime/memories.rs        | 50 ++++--------
+ .../memory_hardening/complete_stage1.sql      |  6 ++
+ .../memory_hardening/delete_stale_output.sql  |  2 +
+ .../runtime/memory_hardening/heartbeat.sql    |  4 +
+ .../runtime/memory_hardening/record_usage.sql |  7 ++
+ codex-rs/state/src/sqlite.rs                  | 12 +--
+ 16 files changed, 193 insertions(+), 47 deletions(-)
+ create mode 100644 codex-rs/state/memory_hardening_migrations/0001_usage_and_leases.sql
+ create mode 100644 codex-rs/state/src/memory_hardening.rs
+ create mode 100644 codex-rs/state/src/runtime/memory_hardening/complete_stage1.sql
+ create mode 100644 codex-rs/state/src/runtime/memory_hardening/delete_stale_output.sql
+ create mode 100644 codex-rs/state/src/runtime/memory_hardening/heartbeat.sql
+ create mode 100644 codex-rs/state/src/runtime/memory_hardening/record_usage.sql
+
+diff --git a/codex-rs/ext/memories/src/extension.rs b/codex-rs/ext/memories/src/extension.rs
+index 3db27e498451da0fe7b4114c70e1b4daa7f735c3..20dbd42c943832b504dd7a0d5ca99b11f92df1b9 100644
+--- a/codex-rs/ext/memories/src/extension.rs
++++ b/codex-rs/ext/memories/src/extension.rs
+@@ -19,7 +19,7 @@ use codex_protocol::MemoryVersion;
+ use codex_utils_absolute_path::AbsolutePathBuf;
+ 
+ use crate::local::LocalMemoriesBackend;
+-use crate::prompts::build_memory_tool_developer_instructions;
++use crate::prompts::build_memory_tool_developer_instructions_with_overrides;
+ use crate::tools;
+ 
+ /// Contributes Codex memory read-path prompt context and memory read tools.
+@@ -40,6 +40,7 @@ pub(crate) struct MemoriesExtensionConfig {
+     pub(crate) dedicated_tools: bool,
+     pub(crate) codex_home: AbsolutePathBuf,
+     pub(crate) version: MemoryVersion,
++    pub(crate) instruction_overrides: codex_core::config::InstructionOverrides,
+ }
+ 
+ impl MemoriesExtensionConfig {
+@@ -49,6 +50,7 @@ impl MemoriesExtensionConfig {
+             dedicated_tools: config.memories.dedicated_tools,
+             codex_home: config.codex_home.clone(),
+             version: config.memories.version,
++            instruction_overrides: config.instruction_overrides.clone(),
+         }
+     }
+ }
+@@ -68,7 +70,7 @@ impl ContextContributor for MemoriesExtension {
+             }
+ 
+             let Some(instructions) =
+-                build_memory_tool_developer_instructions(&config.codex_home, config.version).await
++                build_memory_tool_developer_instructions_with_overrides(&config.codex_home, config.version, &config.instruction_overrides).await
+             else {
+                 return Vec::new();
+             };
+diff --git a/codex-rs/ext/memories/src/prompts.rs b/codex-rs/ext/memories/src/prompts.rs
+index 333a3c6918424b43769e367e1fee4610982d9ba5..da6f559f1b84ec0f90531238c442d18ac31ce8a6 100644
+--- a/codex-rs/ext/memories/src/prompts.rs
++++ b/codex-rs/ext/memories/src/prompts.rs
+@@ -1,5 +1,6 @@
+ use crate::MEMORY_TOOL_DEVELOPER_INSTRUCTIONS_SUMMARY_TOKEN_LIMIT;
+ use codex_protocol::MemoryVersion;
++use codex_core::config::InstructionOverrides;
+ use codex_utils_absolute_path::AbsolutePathBuf;
+ use codex_utils_output_truncation::TruncationPolicy;
+ use codex_utils_output_truncation::truncate_text;
+@@ -32,9 +33,18 @@ fn parse_embedded_template(source: &'static str, template_name: &str) -> Templat
+ ///
+ /// Large `memory_summary.md` files are truncated at
+ /// [MEMORY_TOOL_DEVELOPER_INSTRUCTIONS_SUMMARY_TOKEN_LIMIT].
++#[cfg(test)]
+ pub(crate) async fn build_memory_tool_developer_instructions(
+     codex_home: &AbsolutePathBuf,
+     version: MemoryVersion,
++) -> Option<String> {
++    build_memory_tool_developer_instructions_with_overrides(codex_home, version, &InstructionOverrides::default()).await
++}
++
++pub(crate) async fn build_memory_tool_developer_instructions_with_overrides(
++    codex_home: &AbsolutePathBuf,
++    version: MemoryVersion,
++    overrides: &InstructionOverrides,
+ ) -> Option<String> {
+     let base_path = codex_home.join(version.directory_name());
+     let memory_summary_path = base_path.join("memory_summary.md");
+@@ -55,6 +65,16 @@ pub(crate) async fn build_memory_tool_developer_instructions(
+         MemoryVersion::V1 => &MEMORY_TOOL_DEVELOPER_INSTRUCTIONS_TEMPLATE,
+         MemoryVersion::V2 => &MEMORY_V2_TEMPLATE,
+     };
++    let key = match version {
++        MemoryVersion::V1 => "memory.read_path_instructions_file",
++        MemoryVersion::V2 => "memory.read_path_v2_instructions_file",
++    };
++    if let Some(text) = overrides.render(key, &[
++        ("base_path", base_path.as_str()),
++        ("memory_summary", memory_summary.as_str()),
++    ]) {
++        return Some(text);
++    }
+     template
+         .render([
+             ("base_path", base_path.as_str()),
+diff --git a/codex-rs/ext/memories/src/tests.rs b/codex-rs/ext/memories/src/tests.rs
+index a4f780d3d4cc0605d9f9b65ef98e59ac4080a71f..d320e9ef9d366c08823aa4468c50a0b30f017b7c 100644
+--- a/codex-rs/ext/memories/src/tests.rs
++++ b/codex-rs/ext/memories/src/tests.rs
+@@ -60,6 +60,7 @@ fn tools_are_not_contributed_when_disabled() {
+     let extension = MemoriesExtension::default();
+     let thread_store = ExtensionData::new("thread");
+     thread_store.insert(MemoriesExtensionConfig {
++        instruction_overrides: Default::default(),
+         version: codex_protocol::MemoryVersion::V1,
+         enabled: false,
+         dedicated_tools: true,
+@@ -78,6 +79,7 @@ fn tools_are_not_contributed_when_dedicated_tools_disabled() {
+     let extension = MemoriesExtension::default();
+     let thread_store = ExtensionData::new("thread");
+     thread_store.insert(MemoriesExtensionConfig {
++        instruction_overrides: Default::default(),
+         version: codex_protocol::MemoryVersion::V1,
+         enabled: true,
+         dedicated_tools: false,
+@@ -96,6 +98,7 @@ fn tools_are_contributed_when_enabled_with_dedicated_tools() {
+     let extension = MemoriesExtension::default();
+     let thread_store = ExtensionData::new("thread");
+     thread_store.insert(MemoriesExtensionConfig {
++        instruction_overrides: Default::default(),
+         version: codex_protocol::MemoryVersion::V1,
+         enabled: true,
+         dedicated_tools: true,
+@@ -126,6 +129,7 @@ fn install_registers_dedicated_tool_contributor() {
+     let registry = builder.build();
+     let thread_store = ExtensionData::new("thread");
+     thread_store.insert(MemoriesExtensionConfig {
++        instruction_overrides: Default::default(),
+         version: codex_protocol::MemoryVersion::V1,
+         enabled: true,
+         dedicated_tools: true,
+@@ -187,6 +191,7 @@ async fn prompt_contribution_uses_memory_summary_when_enabled() {
+     let extension = MemoriesExtension::default();
+     let thread_store = ExtensionData::new("thread");
+     thread_store.insert(MemoriesExtensionConfig {
++        instruction_overrides: Default::default(),
+         version: codex_protocol::MemoryVersion::V1,
+         enabled: true,
+         dedicated_tools: false,
+diff --git a/codex-rs/memories/write/src/phase1.rs b/codex-rs/memories/write/src/phase1.rs
+index 1fa128c2f5d2eb96730553092992949079c2e725..cd91ab23fef0b9a4a879af0b9543bd209779d0b5 100644
+--- a/codex-rs/memories/write/src/phase1.rs
++++ b/codex-rs/memories/write/src/phase1.rs
+@@ -301,8 +301,8 @@ mod job {
+         };
+         prompt.base_instructions = BaseInstructions {
+             text: match config.memories.version {
+-                MemoryVersion::V1 => crate::stage_one::PROMPT,
+-                MemoryVersion::V2 => include_str!("../templates/memories/stage_one_system_v2.md"),
++                MemoryVersion::V1 => config.instruction_overrides.text("memory.stage_one_system_instructions_file", crate::stage_one::PROMPT),
++                MemoryVersion::V2 => config.instruction_overrides.text("memory.stage_one_system_v2_instructions_file", include_str!("../templates/memories/stage_one_system_v2.md")),
+             }
+             .to_string(),
+             provenance: None,
+diff --git a/codex-rs/memories/write/src/phase2.rs b/codex-rs/memories/write/src/phase2.rs
+index d6d245f5917da5ad610119400df92efa2ac41a42..72bc39e96e20fdd1e61e8004ee9e98285011d2b6 100644
+--- a/codex-rs/memories/write/src/phase2.rs
++++ b/codex-rs/memories/write/src/phase2.rs
+@@ -2,7 +2,6 @@ use crate::metrics::MEMORY_PHASE_TWO_E2E_MS;
+ use crate::metrics::MEMORY_PHASE_TWO_INPUT;
+ use crate::metrics::MEMORY_PHASE_TWO_JOBS;
+ use crate::metrics::MEMORY_PHASE_TWO_TOKEN_USAGE;
+-use crate::prompts::build_consolidation_prompt_for_version;
+ use crate::prune_old_extension_resources;
+ use crate::rebuild_raw_memories_file_from_memories;
+ use crate::runtime::MemoryStartupContext;
+@@ -159,7 +158,7 @@ pub async fn run(
+     }
+ 
+     // 8. Spawn the consolidation agent.
+-    let prompt = agent::get_prompt(&root, config.memories.version);
++    let prompt = agent::get_prompt(&root, config.memories.version, &config.instruction_overrides);
+     let agent = match context
+         .spawn_consolidation_agent(agent_config, prompt)
+         .await
+@@ -353,8 +352,8 @@ mod agent {
+         Some(agent_config)
+     }
+ 
+-    pub(super) fn get_prompt(root: &Path, version: MemoryVersion) -> Vec<UserInput> {
+-        let prompt = build_consolidation_prompt_for_version(root, version);
++    pub(super) fn get_prompt(root: &Path, version: MemoryVersion, overrides: &codex_core::config::InstructionOverrides) -> Vec<UserInput> {
++        let prompt = crate::prompts::build_consolidation_prompt_with_overrides(root, version, overrides);
+         vec![UserInput::Text {
+             text: prompt,
+             text_elements: vec![],
+diff --git a/codex-rs/memories/write/src/prompts.rs b/codex-rs/memories/write/src/prompts.rs
+index fd77704e086cdbc640ee8810672bbdedbf5f4908..1501ca0af0a91dd0b4e938e33eb15325959f8adb 100644
+--- a/codex-rs/memories/write/src/prompts.rs
++++ b/codex-rs/memories/write/src/prompts.rs
+@@ -1,4 +1,5 @@
+ use crate::memory_extensions_root;
++use codex_core::config::InstructionOverrides;
+ use codex_protocol::MemoryVersion;
+ use codex_protocol::openai_models::ModelInfo;
+ use codex_utils_output_truncation::TruncationPolicy;
+@@ -60,6 +61,14 @@ pub fn build_consolidation_prompt(memory_root: &Path) -> String {
+ pub(crate) fn build_consolidation_prompt_for_version(
+     memory_root: &Path,
+     version: MemoryVersion,
++) -> String {
++    build_consolidation_prompt_with_overrides(memory_root, version, &InstructionOverrides::default())
++}
++
++pub(crate) fn build_consolidation_prompt_with_overrides(
++    memory_root: &Path,
++    version: MemoryVersion,
++    overrides: &InstructionOverrides,
+ ) -> String {
+     let memory_extensions_root = memory_extensions_root(memory_root);
+     let memory_extensions_exist = memory_extensions_root.is_dir();
+@@ -86,6 +95,19 @@ pub(crate) fn build_consolidation_prompt_for_version(
+         MemoryVersion::V1 => &CONSOLIDATION_PROMPT_TEMPLATE,
+         MemoryVersion::V2 => &CONSOLIDATION_V2_TEMPLATE,
+     };
++    let variables = [
++        ("memory_root", memory_root.as_str()),
++        ("memory_extensions_folder_structure", memory_extensions_folder_structure.as_str()),
++        ("memory_extensions_primary_inputs", memory_extensions_primary_inputs.as_str()),
++        ("phase2_workspace_diff_file", phase2_workspace_diff_file.as_str()),
++    ];
++    let key = match version {
++        MemoryVersion::V1 => "memory.consolidation_instructions_file",
++        MemoryVersion::V2 => "memory.consolidation_v2_instructions_file",
++    };
++    if let Some(text) = overrides.render(key, &variables) {
++        return text;
++    }
+     template.render([
+             ("memory_root", memory_root.as_str()),
+             (
+diff --git a/codex-rs/state/BUILD.bazel b/codex-rs/state/BUILD.bazel
+index 35a3f65d4b37e21d769076b553fcbae84f2d700c..7ffd970d4721e0462d6dd571686d885692ea1e32 100644
+--- a/codex-rs/state/BUILD.bazel
++++ b/codex-rs/state/BUILD.bazel
+@@ -6,6 +6,8 @@ codex_rust_crate(
+         "goals_migrations/**",
+         "logs_migrations/**",
+         "memory_migrations/**",
++        "memory_hardening_migrations/**",
++        "src/runtime/memory_hardening/*.sql",
+         "migrations/**",
+         "queue_migrations/**",
+         "thread_history_migrations/**",
+diff --git a/codex-rs/state/memory_hardening_migrations/0001_usage_and_leases.sql b/codex-rs/state/memory_hardening_migrations/0001_usage_and_leases.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d2459957209b8b12ba2248385f2f785c905fed4
+--- /dev/null
++++ b/codex-rs/state/memory_hardening_migrations/0001_usage_and_leases.sql
+@@ -0,0 +1,11 @@
++-- Fork-owned additive migration; never add these versions to _sqlx_migrations.
++-- Old SQLite addition can promote i64::MAX + 1 to REAL. Preserve its saturation
++-- meaning without touching valid counters, memory text, selections, or jobs.
++UPDATE stage1_outputs
++SET usage_count = 9223372036854775807
++WHERE typeof(usage_count) = 'real' AND usage_count >= 9223372036854775807;
++
++-- The active-job cap and lease takeover queries use this exact predicate.
++CREATE INDEX idx_mcr_memory_running_leases
++ON jobs(kind, lease_until, job_key)
++WHERE status = 'running' AND lease_until IS NOT NULL;
+diff --git a/codex-rs/state/src/lib.rs b/codex-rs/state/src/lib.rs
+index be969b08cdad261dd4990193c2277bdb68fdae4e..f8f9539cd9f58894e39a19786627cabc100cb387 100644
+--- a/codex-rs/state/src/lib.rs
++++ b/codex-rs/state/src/lib.rs
+@@ -13,6 +13,7 @@ mod audit;
+ mod extract;
+ pub mod log_db;
+ mod migrations;
++mod memory_hardening;
+ mod model;
+ mod paths;
+ mod runtime;
+diff --git a/codex-rs/state/src/memory_hardening.rs b/codex-rs/state/src/memory_hardening.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e7a20a59a1d8ec97888f3f7470941b3f9b94ae5e
+--- /dev/null
++++ b/codex-rs/state/src/memory_hardening.rs
+@@ -0,0 +1,81 @@
++//! Fork-owned, append-only memory migrations in an independent ledger.
++//! Upstream versions/checksums remain untouched. All changes and ledger entries
++//! commit together under SQLite's write lock, independently in memory v1 and v2.
++use sqlx::SqlitePool;
++
++const MIGRATIONS: &[(i64, &str)] = &[
++    (1, include_str!("../memory_hardening_migrations/0001_usage_and_leases.sql")),
++];
++const LEDGER_SQL: &str = "CREATE TABLE IF NOT EXISTS _mcr_memory_migrations (
++    version INTEGER PRIMARY KEY CHECK (version > 0),
++    sql BLOB NOT NULL CHECK (typeof(sql) = 'blob'),
++    applied_at INTEGER NOT NULL
++)";
++
++pub(crate) async fn apply(pool: &SqlitePool) -> anyhow::Result<()> {
++    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
++    sqlx::query(LEDGER_SQL).execute(&mut *tx).await?;
++    let applied = sqlx::query_as::<_, (i64, Vec<u8>)>(
++        "SELECT version, sql FROM _mcr_memory_migrations ORDER BY version",
++    ).fetch_all(&mut *tx).await?;
++    let latest_known = MIGRATIONS.last().map(|(version, _)| *version).unwrap_or(0);
++    for (version, sql) in &applied {
++        match MIGRATIONS.iter().find(|(known, _)| known == version) {
++            Some((_, expected)) if sql.as_slice() == expected.as_bytes() => {},
++            Some(_) => anyhow::bail!("fork memory migration {version} content differs; restore the correct immutable migration, do not reset its ledger"),
++            None if *version > latest_known => {}, // Allow a newer fork binary alongside this one.
++            None => anyhow::bail!("unknown historical fork memory migration {version}"),
++        }
++    }
++    for (version, sql) in MIGRATIONS {
++        if applied.iter().any(|(applied, _)| applied == version) {
++            continue;
++        }
++        if applied.iter().any(|(applied, _)| applied > version) {
++            anyhow::bail!("fork memory migration {version} is missing before a later applied migration");
++        }
++        sqlx::raw_sql(*sql).execute(&mut *tx).await?;
++        sqlx::query("INSERT INTO _mcr_memory_migrations (version, sql, applied_at) VALUES (?, ?, unixepoch())")
++            .bind(*version).bind(sql.as_bytes()).execute(&mut *tx).await?;
++    }
++    tx.commit().await?;
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    async fn pool() -> SqlitePool {
++        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
++            .connect("sqlite::memory:").await.expect("memory database");
++        crate::migrations::runtime_memories_migrator().run(&pool).await.expect("upstream migrations");
++        pool
++    }
++
++    #[tokio::test]
++    async fn repeated_apply_preserves_upstream_ledger_and_rejects_content_drift() {
++        let pool = pool().await;
++        let before = sqlx::query_as::<_, (i64, Vec<u8>)>("SELECT version, checksum FROM _sqlx_migrations ORDER BY version")
++            .fetch_all(&pool).await.expect("upstream ledger");
++        apply(&pool).await.expect("first apply");
++        apply(&pool).await.expect("second apply");
++        let after = sqlx::query_as::<_, (i64, Vec<u8>)>("SELECT version, checksum FROM _sqlx_migrations ORDER BY version")
++            .fetch_all(&pool).await.expect("upstream ledger");
++        assert_eq!(before, after);
++        sqlx::query("UPDATE _mcr_memory_migrations SET sql = X'00' WHERE version = 1")
++            .execute(&pool).await.expect("simulate drift");
++        assert!(apply(&pool).await.is_err());
++    }
++
++    #[tokio::test]
++    async fn migration_failure_rolls_back_ledger_creation() {
++        let pool = pool().await;
++        sqlx::query("CREATE INDEX idx_mcr_memory_running_leases ON jobs(kind)")
++            .execute(&pool).await.expect("simulate unexpected schema");
++        assert!(apply(&pool).await.is_err());
++        let exists: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_master WHERE name = '_mcr_memory_migrations'")
++            .fetch_one(&pool).await.expect("inspect rollback");
++        assert_eq!(exists, 0);
++    }
++}
+diff --git a/codex-rs/state/src/runtime/memories.rs b/codex-rs/state/src/runtime/memories.rs
+index 2cb66d1f8c84c9c26be40453495525afc299bd20..ecb6d064630f1e563ffcd23ffca97caf57a5809c 100644
+--- a/codex-rs/state/src/runtime/memories.rs
++++ b/codex-rs/state/src/runtime/memories.rs
+@@ -54,7 +54,9 @@ impl MemoryStore {
+     /// Record usage for cited stage-1 outputs.
+     ///
+     /// Each thread id increments `usage_count` by one and sets `last_usage` to
+-    /// the current Unix timestamp. Missing rows are ignored.
++    /// the current Unix timestamp without moving it backward. Counters saturate at
++    /// i64::MAX; repeated ids retain the existing per-occurrence counting semantics.
++    /// Missing rows are ignored.
+     pub async fn record_stage1_output_usage(
+         &self,
+         thread_ids: &[ThreadId],
+@@ -69,15 +71,10 @@ impl MemoryStore {
+ 
+         for thread_id in thread_ids {
+             updated_rows += sqlx::query(
+-                r#"
+-UPDATE stage1_outputs
+-SET
+-    usage_count = COALESCE(usage_count, 0) + 1,
+-    last_usage = ?
+-WHERE thread_id = ?
+-                "#,
++                include_str!("memory_hardening/record_usage.sql"),
+             )
+             .bind(now)
++            .bind(now)
+             .bind(thread_id.to_string())
+             .execute(&mut *tx)
+             .await?
+@@ -463,7 +460,7 @@ WHERE thread_id IN (
+         let page_size = n.clamp(1, PHASE2_INPUT_SELECTION_PAGE_SIZE);
+         let page_size_i64 = i64::try_from(page_size).unwrap_or(i64::MAX);
+         let mut offset = 0_i64;
+-        let mut selected_keys = Vec::with_capacity(n);
++        let mut selected_keys = Vec::with_capacity(page_size);
+ 
+         while selected_keys.len() < n {
+             let candidate_rows = sqlx::query(
+@@ -689,7 +686,7 @@ WHERE id = ? AND memory_mode != 'polluted'
+     ) -> anyhow::Result<Stage1JobClaimOutcome> {
+         let now = Utc::now().timestamp();
+         let lease_until = now.saturating_add(lease_seconds.max(0));
+-        let max_running_jobs = max_running_jobs as i64;
++        let max_running_jobs = i64::try_from(max_running_jobs).unwrap_or(i64::MAX);
+         let ownership_token = Uuid::new_v4().to_string();
+         let thread_id = thread_id.to_string();
+         let worker_id = worker_id.to_string();
+@@ -856,7 +853,7 @@ WHERE kind = ? AND job_key = ?
+     /// Marks a claimed stage-1 job successful and upserts generated output.
+     ///
+     /// Transaction behavior:
+-    /// - updates `jobs` only for the currently owned running row
++    /// - updates `jobs` only for the currently owned running row and its claimed input watermark
+     /// - sets `status='done'` and `last_success_watermark = input_watermark`
+     /// - upserts `stage1_outputs` for the thread, replacing existing output only
+     ///   when `source_updated_at` is newer or equal
+@@ -880,22 +877,13 @@ WHERE kind = ? AND job_key = ?
+ 
+         let mut tx = self.pool.begin().await?;
+         let rows_affected = sqlx::query(
+-            r#"
+-UPDATE jobs
+-SET
+-    status = 'done',
+-    finished_at = ?,
+-    lease_until = NULL,
+-    last_error = NULL,
+-    last_success_watermark = input_watermark
+-WHERE kind = ? AND job_key = ?
+-  AND status = 'running' AND ownership_token = ?
+-            "#,
++            include_str!("memory_hardening/complete_stage1.sql"),
+         )
+         .bind(now)
+         .bind(JOB_KIND_MEMORY_STAGE1)
+         .bind(thread_id.as_str())
+         .bind(ownership_token)
++        .bind(source_updated_at)
+         .execute(&mut *tx)
+         .await?
+         .rows_affected();
+@@ -942,7 +930,7 @@ WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at
+     /// Marks a claimed stage-1 job successful when extraction produced no output.
+     ///
+     /// Transaction behavior:
+-    /// - updates `jobs` only for the currently owned running row
++    /// - updates `jobs` only for the currently owned running row and its claimed input watermark
+     /// - sets `status='done'` and `last_success_watermark = input_watermark`
+     /// - deletes any existing `stage1_outputs` row for the thread
+     /// - enqueues/advances the global phase-2 job watermark using the claimed
+@@ -997,12 +985,10 @@ WHERE kind = ? AND job_key = ? AND ownership_token = ?
+         .try_get::<i64, _>("input_watermark")?;
+ 
+         let deleted_rows = sqlx::query(
+-            r#"
+-DELETE FROM stage1_outputs
+-WHERE thread_id = ?
+-            "#,
++            include_str!("memory_hardening/delete_stale_output.sql"),
+         )
+         .bind(thread_id.as_str())
++        .bind(source_updated_at)
+         .execute(&mut *tx)
+         .await?
+         .rows_affected();
+@@ -1041,7 +1027,7 @@ SET
+     finished_at = ?,
+     lease_until = NULL,
+     retry_at = ?,
+-    retry_remaining = retry_remaining - 1,
++    retry_remaining = max(retry_remaining - 1, 0),
+     last_error = ?
+ WHERE kind = ? AND job_key = ?
+   AND status = 'running' AND ownership_token = ?
+@@ -1229,14 +1215,10 @@ WHERE kind = ? AND job_key = ?
+         let now = Utc::now().timestamp();
+         let lease_until = now.saturating_add(lease_seconds.max(0));
+         let rows_affected = sqlx::query(
+-            r#"
+-UPDATE jobs
+-SET lease_until = ?
+-WHERE kind = ? AND job_key = ?
+-  AND status = 'running' AND ownership_token = ?
+-            "#,
++            include_str!("memory_hardening/heartbeat.sql"),
+         )
+         .bind(lease_until)
++        .bind(lease_until)
+         .bind(JOB_KIND_MEMORY_CONSOLIDATE_GLOBAL)
+         .bind(MEMORY_CONSOLIDATION_JOB_KEY)
+         .bind(ownership_token)
+diff --git a/codex-rs/state/src/runtime/memory_hardening/complete_stage1.sql b/codex-rs/state/src/runtime/memory_hardening/complete_stage1.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d84c4059b65ee04eb6bab89cd10eff6b6ef6114
+--- /dev/null
++++ b/codex-rs/state/src/runtime/memory_hardening/complete_stage1.sql
+@@ -0,0 +1,6 @@
++UPDATE jobs
++SET status = 'done', finished_at = ?, lease_until = NULL,
++    last_error = NULL, last_success_watermark = input_watermark
++WHERE kind = ? AND job_key = ?
++  AND status = 'running' AND ownership_token = ?
++  AND input_watermark = ?
+diff --git a/codex-rs/state/src/runtime/memory_hardening/delete_stale_output.sql b/codex-rs/state/src/runtime/memory_hardening/delete_stale_output.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..f30057d83fea40efc63a37bc8c50aba6cf265783
+--- /dev/null
++++ b/codex-rs/state/src/runtime/memory_hardening/delete_stale_output.sql
+@@ -0,0 +1,2 @@
++DELETE FROM stage1_outputs
++WHERE thread_id = ? AND source_updated_at <= ?
+diff --git a/codex-rs/state/src/runtime/memory_hardening/heartbeat.sql b/codex-rs/state/src/runtime/memory_hardening/heartbeat.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..e31814185d707bb6c9d72884eb71d7f4a21c6095
+--- /dev/null
++++ b/codex-rs/state/src/runtime/memory_hardening/heartbeat.sql
+@@ -0,0 +1,4 @@
++UPDATE jobs
++SET lease_until = MAX(COALESCE(lease_until, ?), ?)
++WHERE kind = ? AND job_key = ?
++  AND status = 'running' AND ownership_token = ?
+diff --git a/codex-rs/state/src/runtime/memory_hardening/record_usage.sql b/codex-rs/state/src/runtime/memory_hardening/record_usage.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8460d4cbf227cb8647c266c441b7b513a9a1983
+--- /dev/null
++++ b/codex-rs/state/src/runtime/memory_hardening/record_usage.sql
+@@ -0,0 +1,7 @@
++UPDATE stage1_outputs
++SET usage_count = CASE
++        WHEN usage_count >= 9223372036854775807 THEN 9223372036854775807
++        ELSE MAX(COALESCE(usage_count, 0), 0) + 1
++    END,
++    last_usage = MAX(COALESCE(last_usage, ?), ?)
++WHERE thread_id = ?
+diff --git a/codex-rs/state/src/sqlite.rs b/codex-rs/state/src/sqlite.rs
+index 4d1c9e9819861eff9ac7f84057716901a5d51039..d436a0bc73e855ef94111932700cc5982cc45a4d 100644
+--- a/codex-rs/state/src/sqlite.rs
++++ b/codex-rs/state/src/sqlite.rs
+@@ -173,12 +173,13 @@ impl SqliteConfig {
+     }
+ 
+     pub(crate) async fn open_memories_v2_db(&self) -> anyhow::Result<SqlitePool> {
+-        self.open_runtime_db(
++        let pool = self.open_runtime_db(
+             MEMORIES_V2_DB,
+             &crate::migrations::runtime_memories_migrator(),
+             /*telemetry_override*/ None,
+-        )
+-        .await
++        ).await?;
++        crate::memory_hardening::apply(&pool).await?;
++        Ok(pool)
+     }
+ 
+     /// Return the path to the durable user-message queue database.
+@@ -238,8 +239,9 @@ impl SqliteConfig {
+         migrator: &Migrator,
+         telemetry_override: Option<&dyn DbTelemetry>,
+     ) -> anyhow::Result<SqlitePool> {
+-        self.open_runtime_db(MEMORIES_DB, migrator, telemetry_override)
+-            .await
++        let pool = self.open_runtime_db(MEMORIES_DB, migrator, telemetry_override).await?;
++        crate::memory_hardening::apply(&pool).await?;
++        Ok(pool)
+     }
+ 
+     pub(super) async fn open_queue_db(

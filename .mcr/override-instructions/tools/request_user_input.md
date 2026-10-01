@@ -1,1 +1,4 @@
-Request user input for one to three short questions and wait for the response. This tool is only available in {{allowed_modes}}.
+<!-- Audit-only authoring placeholder, NOT a bundled model instruction.
+This surface has model/catalog/runtime-dependent text or no universal default.
+Create your own instruction file outside .mcr and opt into its documented key.
+Do not point a runtime config at this audit placeholder. -->

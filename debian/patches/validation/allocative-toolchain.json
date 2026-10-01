@@ -1,0 +1,78 @@
+{
+  "actual_reported_host_compiler_version": "not supplied with the reported error",
+  "checks": {
+    "cargo_lock_rust_pin_and_bazel_module": "byte-identical to initial source",
+    "existing_release_tests": {
+      "passed": 7
+    },
+    "existing_six_patches_and_series": "byte-identical to input artifact",
+    "gitops_policy": "unchanged; all maintained changes remain under scripts/release/* and debian/*",
+    "gnu_patch_application": "passed; fuzz=0; complete tree identical to Git application",
+    "historical_sql_migrations": "73 files unchanged; existing migration verifier passed",
+    "new_subprocess_orchestration_tests": {
+      "passed": 17,
+      "real_rust_compilation": false,
+      "tools": "fake executables; actual release launchers and shell functions"
+    },
+    "packaging_and_shell_syntax": "passed",
+    "real_rust_toolchain_gate": {
+      "exit_status": 1,
+      "reason": "rustup not installed"
+    },
+    "real_rust_validation_gate": {
+      "exit_status": 1,
+      "reason": "rustup not installed"
+    },
+    "sqlite_statement_tests_after_patch_application": {
+      "passed": 12
+    },
+    "strict_ordered_git_patch_application": "passed; whitespace=error",
+    "strict_reverse_application": "passed; exact complete pre-patch tree restored",
+    "unprotected_source_preservation": {
+      "passed": true,
+      "tracked_blobs_and_modes": 8666
+    }
+  },
+  "implemented": [
+    "Resolve and verify installed Cargo, rustc and rustdoc from the fully qualified exact stable toolchain.",
+    "Bind compiler overrides and child PATH consistently for release builds, reconciliation/schema, metadata, reconciled commands and Rust validation.",
+    "Reject unmatched/floating release selections and feature-enabling RUSTC_BOOTSTRAP; no toolchain installation or fallback.",
+    "Preserve cache, sccache and credential environment settings; no registry or dependency lock edits.",
+    "Check the allocative dependency before full Rust validation."
+  ],
+  "input_overlay_commit": "c30f851eb26fe35a489fb390551e976a2cf9b6f1",
+  "not_changed": [
+    "instruction overrides",
+    "memory implementation",
+    "SQL migration files",
+    "runtime security policies",
+    "host DevOps script",
+    "native Debian package-build compiler selection",
+    "Bazel lint toolchain"
+  ],
+  "not_verified": [
+    "actual allocative compilation",
+    "Codex Rust compilation and tests",
+    "native linking",
+    "Bazel build",
+    "end-to-end runtime behavior"
+  ],
+  "patch_sha256": {
+    "0001-config-add-typed-per-session-instruction-overrides-a.patch": "3b4db1c06eb70c66f205c9a49878bdc327a85915259a08a0bfd118d49dbb4d43",
+    "0002-core-wire-bounded-executor-loaded-steering-overrides.patch": "b6b9912edeb55ffb02dfcbe7651a41e9205d944293499bf408ecd2fa8b30d28e",
+    "0003-memory-preserve-migration-history-and-harden-owned-m.patch": "17d3e9f4ba9475f52f1f2d34754a328c344268f829570a7dbaeba5b60682210c",
+    "0004-goals-select-steering-templates-without-changing-run.patch": "150531239bf34cd4867f553877f0361a84fcb8e22903ee024767b2f66cdf8790",
+    "0005-tui-restore-bounded-prompt-picker-without-submitting.patch": "5d7f5fe9deda9222e89d5eaffc45a027dad2d8813e048799b24362bc36592408",
+    "0006-build-rebase-remaining-compiler-and-Bazel-compatibil.patch": "a83ab4873422937d96ff6e3ff47ab8eb9d822d33d4cf2af77afb7907ff87af56"
+  },
+  "primary_references": [
+    "https://docs.rs/crate/allocative/0.3.6/source/build.rs",
+    "https://github.com/rust-lang/rust/issues/155924",
+    "https://doc.rust-lang.org/cargo/reference/environment-variables.html",
+    "https://rust-lang.github.io/rustup/overrides.html"
+  ],
+  "purpose": "Contain the allocative 0.3.6 nightly Infallible/never-type conflict by enforcing the existing release compiler pin.",
+  "rust_channel": "1.95.0",
+  "target": "x86_64-unknown-linux-gnu",
+  "upstream_baseline_commit": "412c08167463859de2721bbf52e28fd3566315f4"
+}

@@ -1,0 +1,946 @@
+From 03dfae37688d1091bce9c84ef91e8980b49baaa2 Mon Sep 17 00:00:00 2001
+From: Fork patch maintenance <fork-maintenance@localhost>
+Date: Wed, 30 Sep 2026 18:52:19 +0000
+Subject: [PATCH 2/6] core: wire bounded executor-loaded steering overrides
+ into current runtimes
+
+---
+ .../core/src/config/instruction_overrides.rs  | 181 ++++++++++++++++++
+ codex-rs/core/src/config/mod.rs               |  49 ++++-
+ codex-rs/core/src/session/handlers.rs         |   4 +-
+ codex-rs/core/src/session/step_settings.rs    |   3 +
+ codex-rs/core/src/session/world_state.rs      |   3 +-
+ codex-rs/core/src/tasks/review.rs             |   2 +-
+ .../core/src/tools/instruction_overrides.rs   | 175 +++++++++++++++++
+ codex-rs/core/src/tools/mod.rs                |   1 +
+ codex-rs/core/src/tools/spec_plan.rs          |   5 +
+ codex-rs/prompts/src/lib.rs                   |   5 +
+ .../prompts/src/permissions_instructions.rs   |  64 +++++--
+ codex-rs/prompts/src/review_request.rs        |  55 +++++-
+ 12 files changed, 514 insertions(+), 33 deletions(-)
+ create mode 100644 codex-rs/core/src/config/instruction_overrides.rs
+ create mode 100644 codex-rs/core/src/tools/instruction_overrides.rs
+
+diff --git a/codex-rs/core/src/config/instruction_overrides.rs b/codex-rs/core/src/config/instruction_overrides.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..804479b78c5e77d3b253a1202b76a4735584b364
+--- /dev/null
++++ b/codex-rs/core/src/config/instruction_overrides.rs
+@@ -0,0 +1,181 @@
++//! Read operator-authored text through the selected executor, never through `.mcr`.
++//! Files are immutable snapshots for this configuration. Symlinks are allowed, but the
++//! resolved object must be a regular file; bounded streaming and deadlines also apply.
++use codex_config::instruction_overrides::InstructionOverridesToml;
++use codex_exec_server::ExecutorFileSystem;
++use codex_exec_server::GetMetadataOptions;
++use codex_prompts::InstructionOverrides;
++use codex_utils_path_uri::PathUri;
++use futures::StreamExt;
++use std::collections::BTreeMap;
++use std::io;
++use std::time::Duration;
++
++const MAX_FILE_BYTES: usize = 256 * 1024;
++const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
++const MAX_FILES: usize = 128;
++const LOAD_DEADLINE: Duration = Duration::from_secs(30);
++
++pub(super) async fn load(
++    fs: &dyn ExecutorFileSystem,
++    config: Option<&InstructionOverridesToml>,
++) -> io::Result<InstructionOverrides> {
++    let Some(config) = config else {
++        return Ok(InstructionOverrides::default());
++    };
++    tokio::time::timeout(LOAD_DEADLINE, load_inner(fs, config))
++        .await
++        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "instruction override loading timed out"))?
++}
++
++async fn load_inner(
++    fs: &dyn ExecutorFileSystem,
++    config: &InstructionOverridesToml,
++) -> io::Result<InstructionOverrides> {
++    let paths = config.paths();
++    if paths.len() > MAX_FILES {
++        return Err(invalid("instruction_overrides", "too many files (maximum 128)"));
++    }
++    if config.system_instructions_file.is_some()
++        && config.models.as_ref().is_some_and(|group| group.base_instructions_file.is_some())
++    {
++        return Err(invalid("instruction_overrides", "system_instructions_file and models.base_instructions_file are aliases; configure only one"));
++    }
++    let mut values = BTreeMap::new();
++    let mut remaining = MAX_TOTAL_BYTES;
++    for (key, path) in paths {
++        if let Some(name) = key.strip_prefix("tools.descriptions.") {
++            validate_tool_name(name)?;
++        }
++        let uri = PathUri::from_abs_path(path);
++        let metadata = fs.get_metadata(&uri, GetMetadataOptions::default(), None).await
++            .map_err(|error| io::Error::new(error.kind(), format!("instruction_overrides.{key}: cannot inspect file: {error}")))?;
++        if !metadata.is_file || metadata.size > MAX_FILE_BYTES.min(remaining) as u64 {
++            return Err(invalid(&key, "expected a regular file within the per-file and total byte limits"));
++        }
++        let mut stream = fs.read_file_stream(&uri, None).await
++            .map_err(|error| io::Error::new(error.kind(), format!("instruction_overrides.{key}: cannot open file: {error}")))?;
++        let mut bytes = Vec::new();
++        while let Some(chunk) = stream.next().await {
++            let chunk = chunk.map_err(|error| io::Error::new(error.kind(), format!("instruction_overrides.{key}: cannot read file: {error}")))?;
++            if chunk.len() > MAX_FILE_BYTES.min(remaining).saturating_sub(bytes.len()) {
++                return Err(invalid(&key, "file grew beyond the per-file or total byte limit"));
++            }
++            bytes.extend_from_slice(&chunk);
++        }
++        remaining -= bytes.len();
++        let text = String::from_utf8(bytes)
++            .map_err(|_| invalid(&key, "expected valid UTF-8"))?;
++        validate_text(&key, &text)?;
++        values.insert(key, text);
++    }
++    Ok(InstructionOverrides::from_values(values))
++}
++
++fn invalid(key: &str, reason: &str) -> io::Error {
++    // Deliberately do not include prompt contents in diagnostics.
++    io::Error::new(io::ErrorKind::InvalidInput, format!("instruction_overrides.{key}: {reason}"))
++}
++
++fn validate_tool_name(name: &str) -> io::Result<()> {
++    let Some((namespace, tool)) = name.split_once('.') else {
++        return Err(invalid("tools.descriptions", "use a fully qualified namespace.tool name"));
++    };
++    if name.len() > 256 || [namespace, tool].iter().any(|part| {
++        part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
++    }) {
++        return Err(invalid("tools.descriptions", "invalid namespace.tool name"));
++    }
++    Ok(())
++}
++
++fn validate_text(key: &str, text: &str) -> io::Result<()> {
++    if text.contains('\0') {
++        return Err(invalid(key, "NUL bytes are not allowed"));
++    }
++    if key == "content_filter_guidance_instructions_file"
++        && (text.trim().is_empty() || text.len() > 512)
++    {
++        return Err(invalid(key, "upstream requires nonempty guidance of at most 512 UTF-8 bytes"));
++    }
++    if key.starts_with("token_budget.") && text.len() > 2000 {
++        return Err(invalid(key, "upstream token-budget text limit is 2000 UTF-8 bytes"));
++    }
++    if key == "token_budget.reminder_instructions_file" && text.trim().is_empty() {
++        return Err(invalid(key, "the token-budget reminder must not be empty"));
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn rejects_unqualified_or_ambiguous_tool_names() {
++        for name in ["exec", "functions.", ".exec", "a.b.c", "a/b.exec", "a. b"] {
++            assert!(validate_tool_name(name).is_err(), "{name}");
++        }
++        assert!(validate_tool_name("functions.exec_command").is_ok());
++        assert!(validate_tool_name("mcp__server.read-document").is_ok());
++    }
++
++    #[test]
++    fn text_limits_match_consumers_and_do_not_reject_intentional_empty_text() {
++        assert!(validate_text("system_instructions_file", "").is_ok());
++        assert!(validate_text("system_instructions_file", "secret\0text").is_err());
++        assert!(validate_text("content_filter_guidance_instructions_file", " ").is_err());
++        assert!(validate_text("content_filter_guidance_instructions_file", &"x".repeat(513)).is_err());
++        assert!(validate_text("token_budget.reminder_instructions_file", "").is_err());
++        assert!(validate_text("token_budget.guidance_instructions_file", &"x".repeat(2001)).is_err());
++    }
++    #[tokio::test]
++    async fn file_loading_preserves_snapshot_and_rejects_invalid_content() {
++        let directory = tempfile::tempdir().expect("temporary config directory");
++        let path = directory.path().join("operator.md");
++        std::fs::write(&path, "first").expect("write operator file");
++        let config = InstructionOverridesToml {
++            operator_instructions_file: Some(codex_utils_absolute_path::AbsolutePathBuf::try_from(path.clone()).expect("absolute path")),
++            ..Default::default()
++        };
++        let first = load(codex_exec_server::LOCAL_FS.as_ref(), Some(&config)).await.expect("first snapshot");
++        std::fs::write(&path, "").expect("empty explicit override");
++        let second = load(codex_exec_server::LOCAL_FS.as_ref(), Some(&config)).await.expect("second snapshot");
++        assert_eq!(first.get("operator_instructions_file"), Some("first"));
++        assert_eq!(second.get("operator_instructions_file"), Some(""));
++        for bytes in [vec![0xff], b"secret\0text".to_vec(), vec![b'x'; MAX_FILE_BYTES + 1]] {
++            std::fs::write(&path, bytes).expect("write invalid file");
++            assert!(load(codex_exec_server::LOCAL_FS.as_ref(), Some(&config)).await.is_err());
++        }
++        std::fs::remove_file(&path).expect("remove file");
++        assert!(load(codex_exec_server::LOCAL_FS.as_ref(), Some(&config)).await.is_err());
++        std::fs::create_dir(&path).expect("directory cannot be a prompt");
++        assert!(load(codex_exec_server::LOCAL_FS.as_ref(), Some(&config)).await.is_err());
++    }
++
++    #[tokio::test]
++    async fn file_count_and_alias_conflicts_fail_before_io() {
++        use codex_config::instruction_overrides::InstructionOverrideModelsToml;
++        use codex_config::instruction_overrides::InstructionOverrideToolsToml;
++        let path = codex_utils_absolute_path::AbsolutePathBuf::try_from(
++            std::env::temp_dir().join("not-read-by-override-validation")
++        ).expect("absolute path");
++        let mut config = InstructionOverridesToml {
++            system_instructions_file: Some(path.clone()),
++            models: Some(InstructionOverrideModelsToml { base_instructions_file: Some(path.clone()) }),
++            ..Default::default()
++        };
++        let error = load(codex_exec_server::LOCAL_FS.as_ref(), Some(&config)).await.expect_err("alias conflict");
++        assert!(error.to_string().contains("aliases"));
++        config = InstructionOverridesToml {
++            tools: Some(InstructionOverrideToolsToml {
++                descriptions: (0..=MAX_FILES).map(|i| (format!("functions.tool_{i}"), path.clone())).collect(),
++                ..Default::default()
++            }),
++            ..Default::default()
++        };
++        let error = load(codex_exec_server::LOCAL_FS.as_ref(), Some(&config)).await.expect_err("file limit");
++        assert!(error.to_string().contains("too many files"));
++    }
++
++}
+diff --git a/codex-rs/core/src/config/mod.rs b/codex-rs/core/src/config/mod.rs
+index 57f8140720c9657e138ecfe357795480831f2750..cd5443c906dea0bc84de628e1eb8d8023ddf4778 100644
+--- a/codex-rs/core/src/config/mod.rs
++++ b/codex-rs/core/src/config/mod.rs
+@@ -96,6 +96,7 @@ use codex_model_provider_info::OLLAMA_CHAT_PROVIDER_REMOVED_ERROR;
+ use codex_model_provider_info::built_in_model_providers;
+ use codex_model_provider_info::merge_configured_model_providers;
+ use codex_models_manager::ModelsManagerConfig;
++pub use codex_prompts::InstructionOverrides;
+ use codex_prompts::ResolvedModelMessages;
+ use codex_protocol::config_types::AltScreenMode;
+ use codex_protocol::config_types::AutoCompactTokenLimitScope;
+@@ -165,6 +166,7 @@ use toml_edit::DocumentMut;
+ 
+ mod auth_keyring;
+ pub mod edit;
++mod instruction_overrides;
+ mod managed_features;
+ mod metrics;
+ mod network_config;
+@@ -691,6 +693,8 @@ pub struct Config {
+     /// Developer instructions override injected as a separate message.
+     pub developer_instructions: Option<String>,
+ 
++    pub instruction_overrides: codex_prompts::InstructionOverrides,
++
+     /// Guardian-specific policy config override from requirements.toml or config.toml.
+     /// This is inserted into the fixed guardian prompt template under the
+     /// `# Policy Configuration` section rather than replacing the whole
+@@ -1684,6 +1688,7 @@ impl Config {
+             }),
+             personality: self.personality,
+             model_catalog: self.model_catalog.clone(),
++            instruction_overrides: self.instruction_overrides.clone(),
+         }
+     }
+ 
+@@ -3790,9 +3795,26 @@ impl Config {
+                 .and_then(|config| config.turn_metadata_includes_tool_info)
+                 .unwrap_or_default(),
+         };
++        let instruction_overrides = instruction_overrides::load(fs, cfg.instruction_overrides.as_ref()).await?;
+         let code_mode = resolve_code_mode_config(&cfg);
+-        let multi_agent_v2 = resolve_multi_agent_v2_config(&cfg);
+-        let token_budget = resolve_token_budget_config(&cfg, &features)?;
++        let mut multi_agent_v2 = resolve_multi_agent_v2_config(&cfg);
++        if multi_agent_v2.root_agent_usage_hint_text.is_none() {
++            multi_agent_v2.root_agent_usage_hint_text = instruction_overrides
++                .get("agents.hierarchical_instructions_file").map(str::to_owned);
++        }
++        let mut token_budget = resolve_token_budget_config(&cfg, &features)?;
++        if let Some(budget) = token_budget.as_mut() {
++            if let Some(text) = instruction_overrides.get("token_budget.reminder_instructions_file") {
++                budget.reminder_message_template = text.to_owned();
++            }
++            if let Some(text) = instruction_overrides.get("token_budget.guidance_instructions_file") {
++                budget.guidance_message = Some(text.to_owned());
++            }
++            if let Some(text) = instruction_overrides.get("token_budget.auto_compact_fallback_instructions_file") {
++                budget.auto_compact_fallback_prompt = Some(text.to_owned());
++            }
++            budget.validate()?;
++        }
+         let rollout_budget = resolve_rollout_budget_config(&cfg, &features)?;
+         let current_time_reminder = resolve_current_time_reminder_config(&cfg, &features)?;
+         let sleep_tool_mode = cfg
+@@ -4003,11 +4025,22 @@ impl Config {
+         .await?;
+         let base_instructions = base_instructions
+             .or(file_base_instructions)
++            .or_else(|| instruction_overrides.get("system_instructions_file").map(str::to_owned))
++            .or_else(|| instruction_overrides.get("models.base_instructions_file").map(str::to_owned))
+             .or(cfg.instructions.clone());
+         let base_instructions_provenance = base_instructions
+             .as_ref()
+             .map(|_| BaseInstructionsProvenance::Custom);
+-        let developer_instructions = developer_instructions.or(cfg.developer_instructions);
++        let developer_instructions = developer_instructions
++            .or_else(|| instruction_overrides.get("developer_instructions_file").map(str::to_owned))
++            .or(cfg.developer_instructions);
++        let developer_instructions = match instruction_overrides.get("operator_instructions_file") {
++            Some(operator) => Some(match developer_instructions {
++                Some(developer) if !developer.is_empty() => format!("{developer}\n\n{operator}"),
++                _ => operator.to_owned(),
++            }),
++            None => developer_instructions,
++        };
+         let include_permissions_instructions = cfg.include_permissions_instructions.unwrap_or(true);
+         let include_apps_instructions = cfg.include_apps_instructions.unwrap_or(true);
+         let include_collaboration_mode_instructions =
+@@ -4068,7 +4101,8 @@ impl Config {
+             "experimental compact prompt file",
+         )
+         .await?;
+-        let compact_prompt = compact_prompt.or(file_compact_prompt);
++        let compact_prompt = compact_prompt.or(file_compact_prompt)
++            .or_else(|| instruction_overrides.get("compact_instructions_file").map(str::to_owned));
+         let zsh_path = default_zsh_path
+             .or_else(|| InstallContext::current().bundled_zsh_path())
+             .map(AbsolutePathBuf::into_path_buf);
+@@ -4314,6 +4348,7 @@ impl Config {
+             notify: cfg.notify,
+             base_instructions,
+             base_instructions_provenance,
++            instruction_overrides: instruction_overrides.clone(),
+             personality,
+             developer_instructions,
+             compact_prompt,
+@@ -4449,9 +4484,9 @@ impl Config {
+                         voice: realtime.voice,
+                     }
+                 }),
+-            experimental_realtime_ws_backend_prompt: cfg.experimental_realtime_ws_backend_prompt,
+-            experimental_realtime_ws_startup_context: cfg.experimental_realtime_ws_startup_context,
+-            experimental_realtime_start_instructions: cfg.experimental_realtime_start_instructions,
++            experimental_realtime_ws_backend_prompt: instruction_overrides.get("realtime.backend_instructions_file").map(str::to_owned).or(cfg.experimental_realtime_ws_backend_prompt),
++            experimental_realtime_ws_startup_context: instruction_overrides.get("realtime.startup_context_instructions_file").map(str::to_owned).or(cfg.experimental_realtime_ws_startup_context),
++            experimental_realtime_start_instructions: instruction_overrides.get("realtime.start_instructions_file").map(str::to_owned).or(cfg.experimental_realtime_start_instructions),
+             experimental_thread_store: thread_store_config(cfg.experimental_thread_store),
+             forced_chatgpt_workspace_id,
+             forced_login_method,
+diff --git a/codex-rs/core/src/session/handlers.rs b/codex-rs/core/src/session/handlers.rs
+index 5114a80b24a2a47912976fc51de7b9093f3910e5..bc40419968a661fca6df91dfe03b6b5f06dbe9aa 100644
+--- a/codex-rs/core/src/session/handlers.rs
++++ b/codex-rs/core/src/session/handlers.rs
+@@ -17,7 +17,7 @@ use crate::session::turn_input;
+ use crate::config::Config;
+ use crate::context::ContextualUserFragment;
+ use crate::context::GuardianApprovedAction;
+-use crate::review_prompts::resolve_review_request;
++use crate::review_prompts::resolve_review_request_with_overrides;
+ use crate::session::spawn_review_thread;
+ use crate::tasks::CompactTask;
+ use crate::tasks::UserShellCommandMode;
+@@ -392,7 +392,7 @@ pub async fn review(
+     sess.maybe_emit_model_warnings_for_turn(turn_context.as_ref())
+         .await;
+     #[allow(deprecated)]
+-    match resolve_review_request(review_request, &turn_context.cwd) {
++    match resolve_review_request_with_overrides(review_request, &turn_context.cwd, &turn_context.config.instruction_overrides) {
+         Ok(resolved) => {
+             spawn_review_thread(
+                 Arc::clone(sess),
+diff --git a/codex-rs/core/src/session/step_settings.rs b/codex-rs/core/src/session/step_settings.rs
+index cd00b6d216417a900c344708779fb377a908ed2a..26580b199c9fcd3e6eafb792629241b0e9cb5e99 100644
+--- a/codex-rs/core/src/session/step_settings.rs
++++ b/codex-rs/core/src/session/step_settings.rs
+@@ -184,6 +184,7 @@ pub(crate) struct ModelInfoOverrides {
+     pub(crate) auto_compact_token_limit: Option<i64>,
+     pub(crate) tool_output_token_limit: Option<usize>,
+     pub(crate) base_instructions: Option<String>,
++    pub(crate) instruction_overrides: codex_prompts::InstructionOverrides,
+ }
+ 
+ impl From<ModelsManagerConfig> for ModelInfoOverrides {
+@@ -193,6 +194,7 @@ impl From<ModelsManagerConfig> for ModelInfoOverrides {
+             auto_compact_token_limit: config.model_auto_compact_token_limit,
+             tool_output_token_limit: config.tool_output_token_limit,
+             base_instructions: config.base_instructions,
++            instruction_overrides: config.instruction_overrides,
+         }
+     }
+ }
+@@ -207,6 +209,7 @@ impl ModelInfoOverrides {
+             model_auto_compact_token_limit: self.auto_compact_token_limit,
+             tool_output_token_limit: self.tool_output_token_limit,
+             base_instructions: self.base_instructions.clone(),
++            instruction_overrides: self.instruction_overrides.clone(),
+             personality,
+             // The models manager already owns its catalog.
+             model_catalog: None,
+diff --git a/codex-rs/core/src/session/world_state.rs b/codex-rs/core/src/session/world_state.rs
+index c0d7dea64d78afdee4d19784759aa17bbd845576..add86e32a4498d54aeaed82e052943bd5622fd99 100644
+--- a/codex-rs/core/src/session/world_state.rs
++++ b/codex-rs/core/src/session/world_state.rs
+@@ -184,7 +184,8 @@ impl Session {
+             world_state.add_section(PermissionsState::new(
+                 &permission_profile,
+                 settings.approval_policy(),
+-                ApprovalPromptContext::new(settings.approvals_reviewer(), model_messages),
++                ApprovalPromptContext::new(settings.approvals_reviewer(), model_messages)
++                    .with_instruction_overrides(&turn_context.config.instruction_overrides),
+                 exec_policy.as_ref(),
+                 &cwd,
+                 paths.as_ref(),
+diff --git a/codex-rs/core/src/tasks/review.rs b/codex-rs/core/src/tasks/review.rs
+index 243592221971fdd818bec096874213644199aa1b..3e9e50cccbcd8247174c5d06a2643e4487f4c763 100644
+--- a/codex-rs/core/src/tasks/review.rs
++++ b/codex-rs/core/src/tasks/review.rs
+@@ -116,7 +116,7 @@ async fn start_review_conversation(
+     let _ = sub_agent_config.features.disable(Feature::MultiAgentV2);
+ 
+     // Set explicit review rubric for the sub-agent
+-    sub_agent_config.base_instructions = Some(crate::REVIEW_PROMPT.to_string());
++    sub_agent_config.base_instructions = Some(config.instruction_overrides.text("review.rubric_instructions_file", crate::REVIEW_PROMPT).to_owned());
+     sub_agent_config.base_instructions_provenance = Some(BaseInstructionsProvenance::Custom);
+     sub_agent_config.permissions.approval_policy = Constrained::allow_only(AskForApproval::Never);
+ 
+diff --git a/codex-rs/core/src/tools/instruction_overrides.rs b/codex-rs/core/src/tools/instruction_overrides.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4b841e7b2e7520d012970354996f8a3d1b171a28
+--- /dev/null
++++ b/codex-rs/core/src/tools/instruction_overrides.rs
+@@ -0,0 +1,175 @@
++//! Text-only runtime adapters. Routing, hooks, policies, schemas and results are delegated.
++//! Wrapping before search and Code Mode planning gives every view the same session snapshot.
++use crate::function_tool::FunctionCallError;
++use crate::session::session::Session;
++use crate::tools::context::ToolInvocation;
++use crate::tools::context::ToolOutput;
++use crate::tools::context::ToolPayload;
++use crate::tools::registry::CoreToolRuntime;
++use crate::tools::registry::PostToolUsePayload;
++use crate::tools::registry::PreToolUsePayload;
++use crate::tools::registry::ToolArgumentDiffConsumer;
++use crate::tools::registry::ToolRegistry;
++use crate::tools::registry::ToolTelemetryTags;
++use codex_prompts::InstructionOverrides;
++use codex_prompts::replace_instruction_tokens;
++use codex_tools::ResponsesApiNamespaceTool;
++use codex_tools::ToolExecutor;
++use codex_tools::ToolExecutorFuture;
++use codex_tools::ToolExposure;
++use codex_tools::ToolName;
++use codex_tools::ToolSearchInfo;
++use codex_tools::ToolSpec;
++use futures::future::BoxFuture;
++use serde_json::Value;
++use std::sync::Arc;
++
++pub(super) fn install(
++    registry: &mut ToolRegistry,
++    overrides: &InstructionOverrides,
++    only: Option<&[ToolName]>,
++) {
++    if !overrides.has_runtime_tool_overrides() {
++        return;
++    }
++    for tool in registry.entries_mut() {
++        let name = tool.runtime.tool_name();
++        if only.is_some_and(|names| !names.contains(&name)) {
++            continue;
++        }
++        let mut spec = tool.runtime.spec();
++        if !rewrite_spec(&mut spec, &name, overrides).is_empty() {
++            tool.runtime = Arc::new(InstructionOverrideRuntime {
++                inner: Arc::clone(&tool.runtime),
++                overrides: overrides.clone(),
++            });
++        }
++    }
++}
++
++struct InstructionOverrideRuntime {
++    inner: Arc<dyn CoreToolRuntime>,
++    overrides: InstructionOverrides,
++}
++
++impl ToolExecutor<ToolInvocation> for InstructionOverrideRuntime {
++    fn tool_name(&self) -> ToolName { self.inner.tool_name() }
++    fn spec(&self) -> ToolSpec {
++        let mut spec = self.inner.spec();
++        rewrite_spec(&mut spec, &self.tool_name(), &self.overrides);
++        spec
++    }
++    fn exposure(&self) -> ToolExposure { self.inner.exposure() }
++    fn search_info(&self) -> Option<ToolSearchInfo> {
++        let original = self.inner.search_info()?;
++        let mut spec: ToolSpec = original.entry.to_loadable_spec().into();
++        let changes = rewrite_spec(&mut spec, &self.tool_name(), &self.overrides);
++        // Retain custom search enrichment/source attribution. Replace only the previous
++        // description text, in one pass; replacement content is never another pattern.
++        let pairs = changes.iter().filter(|(old, _)| !old.is_empty())
++            .map(|(old, new)| (old.as_str(), new.as_str())).collect::<Vec<_>>();
++        let mut search_text = replace_instruction_tokens(&original.entry.search_text, &pairs);
++        // Descriptions that were intentionally absent from custom search metadata are
++        // now indexed too. This affects discovery only, not tool results or arguments.
++        for (_, new) in &changes {
++            if !new.is_empty() && !search_text.contains(new) {
++                search_text.push('\n');
++                search_text.push_str(new);
++            }
++        }
++        ToolSearchInfo::from_spec(search_text, spec, original.source_info)
++    }
++    fn supports_parallel_tool_calls(&self) -> bool { self.inner.supports_parallel_tool_calls() }
++    fn handle<'a>(&'a self, invocation: ToolInvocation) -> ToolExecutorFuture<'a>
++    where ToolInvocation: 'a {
++        self.inner.handle(invocation)
++    }
++}
++
++impl CoreToolRuntime for InstructionOverrideRuntime {
++    fn is_builtin_control_tool(&self) -> bool { self.inner.is_builtin_control_tool() }
++    // Deliberately invalidate shared spec/Code Mode caches for the few overridden tools.
++    // The wrapped runtime may be shared by sessions with different operator text.
++    fn immutable_spec(&self) -> Option<&Arc<ToolSpec>> { None }
++    fn cached_code_mode_definitions(&self, _: Option<usize>) -> Option<&[codex_code_mode::ToolDefinition]> { None }
++    fn wait_until_ready<'a>(&'a self, session: &'a Arc<Session>) -> Option<BoxFuture<'a, ()>> {
++        self.inner.wait_until_ready(session)
++    }
++    fn mcp_server_name(&self) -> Option<&str> { self.inner.mcp_server_name() }
++    fn matches_kind(&self, payload: &ToolPayload) -> bool { self.inner.matches_kind(payload) }
++    fn telemetry_tags(&self, invocation: &ToolInvocation) -> ToolTelemetryTags { self.inner.telemetry_tags(invocation) }
++    fn on_tool_result_accepted(&self, invocation: &ToolInvocation, result: &dyn ToolOutput) {
++        self.inner.on_tool_result_accepted(invocation, result);
++    }
++    fn post_tool_use_payload(&self, invocation: &ToolInvocation, result: &dyn ToolOutput) -> Option<PostToolUsePayload> {
++        self.inner.post_tool_use_payload(invocation, result)
++    }
++    fn pre_tool_use_payload(&self, invocation: &ToolInvocation) -> Option<PreToolUsePayload> {
++        self.inner.pre_tool_use_payload(invocation)
++    }
++    fn with_updated_hook_input(&self, invocation: ToolInvocation, updated_input: Value) -> Result<ToolInvocation, FunctionCallError> {
++        self.inner.with_updated_hook_input(invocation, updated_input)
++    }
++    fn create_diff_consumer(&self) -> Option<Box<dyn ToolArgumentDiffConsumer>> { self.inner.create_diff_consumer() }
++}
++
++fn rewrite_spec(spec: &mut ToolSpec, name: &ToolName, overrides: &InstructionOverrides) -> Vec<(String, String)> {
++    let mut changes = Vec::new();
++    let namespace = if name.is_default_namespace() {
++        "functions"
++    } else {
++        name.namespace.as_deref().unwrap_or("functions")
++    };
++    let mut replace = |namespace: &str, name: &str, description: &mut String| {
++        let key = format!("tools.descriptions.{namespace}.{name}");
++        let alias = match (namespace, name) {
++            ("functions", "request_user_input") => Some("tools.request_user_input_instructions_file"),
++            ("functions", "tool_search") => Some("tools.search_instructions_file"),
++            _ => None,
++        };
++        if let Some(text) = overrides.get(&key).or_else(|| alias.and_then(|key| overrides.get(key))) {
++            changes.push((std::mem::replace(description, text.to_owned()), text.to_owned()));
++        }
++    };
++    match spec {
++        ToolSpec::Function(tool) => replace(namespace, &tool.name, &mut tool.description),
++        ToolSpec::Freeform(tool) => replace(namespace, &tool.name, &mut tool.description),
++        ToolSpec::Namespace(group) => {
++            for tool in &mut group.tools {
++                match tool {
++                    ResponsesApiNamespaceTool::Function(tool) => replace(&group.name, &tool.name, &mut tool.description),
++                    ResponsesApiNamespaceTool::Custom(tool) => replace(&group.name, &tool.name, &mut tool.description),
++                }
++            }
++        }
++        ToolSpec::ToolSearch { description, .. } => replace("functions", "tool_search", description),
++        ToolSpec::WebSearch { .. } => {}, // Hosted policy fields are not descriptions.
++    }
++    changes
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use codex_tools::JsonSchema;
++    use codex_tools::ResponsesApiTool;
++    use std::collections::BTreeMap;
++
++    #[test]
++    fn changes_only_requested_description_and_preserves_schema() {
++        let mut spec = ToolSpec::Function(ResponsesApiTool {
++            name: "sample".to_owned(), description: "original".to_owned(),
++            strict: true, defer_loading: Some(true), parameters: JsonSchema::default(), output_schema: None,
++        });
++        let original = spec.clone();
++        let overrides = InstructionOverrides::from_values(BTreeMap::from([(
++            "tools.descriptions.functions.sample".to_owned(), String::new(),
++        )]));
++        let changes = rewrite_spec(&mut spec, &ToolName::plain("sample"), &overrides);
++        assert_eq!(changes, vec![("original".to_owned(), String::new())]);
++        let ToolSpec::Function(ref mut tool) = spec else { panic!("function expected") };
++        assert_eq!(tool.description, "");
++        tool.description = "original".to_owned();
++        assert_eq!(spec, original);
++    }
++}
+diff --git a/codex-rs/core/src/tools/mod.rs b/codex-rs/core/src/tools/mod.rs
+index 41ed0189b8bfd80d938a16073b2af5c40b18d2f9..d25b1efd81c43a37f8cc3fb189bda48effd4f756 100644
+--- a/codex-rs/core/src/tools/mod.rs
++++ b/codex-rs/core/src/tools/mod.rs
+@@ -4,6 +4,7 @@ mod catalog_parameters;
+ pub(crate) mod code_mode;
+ pub(crate) mod context;
+ mod control_tool_analytics;
++mod instruction_overrides;
+ pub(crate) mod events;
+ mod executed_tool_calls;
+ pub(crate) mod handlers;
+diff --git a/codex-rs/core/src/tools/spec_plan.rs b/codex-rs/core/src/tools/spec_plan.rs
+index bb1474feb52820424f14089c0b073df7b9d650a1..b82c5bde8b436938ff52a771bb49c4d0c11acc72 100644
+--- a/codex-rs/core/src/tools/spec_plan.rs
++++ b/codex-rs/core/src/tools/spec_plan.rs
+@@ -367,6 +367,7 @@ pub(crate) fn finalize_tool_router(
+             }
+         }
+     }
++    super::instruction_overrides::install(&mut registry, &turn_context.config.instruction_overrides, None);
+     let tool_search_name = ToolName::plain(TOOL_SEARCH_TOOL_NAME);
+     if search_tool_enabled(turn_context, model_info)
+         && registry.entries().any(|tool| {
+@@ -402,6 +403,8 @@ pub(crate) fn finalize_tool_router(
+             }
+         }
+         append_tool_search_executor(turn_context, &mut registry, tool_search_handler_cache);
++        super::instruction_overrides::install(&mut registry, &turn_context.config.instruction_overrides,
++            Some(&[ToolName::plain(TOOL_SEARCH_TOOL_NAME)]));
+     }
+ 
+     let model_messages = ResolvedModelMessages::from_model(model_info);
+@@ -412,6 +415,8 @@ pub(crate) fn finalize_tool_router(
+     .map_err(|error| CodexErrorDetails::InvalidRequest(error.to_string()))?;
+     let code_mode_tool_names =
+         register_code_mode_executors(turn_context, model_info, &mut registry, &indirect_prefixes);
++    super::instruction_overrides::install(&mut registry, &turn_context.config.instruction_overrides,
++        Some(&[ToolName::plain(codex_code_mode::PUBLIC_TOOL_NAME), ToolName::plain(codex_code_mode::WAIT_TOOL_NAME)]));
+     let include_tool_namespaces_info = turn_context
+         .config
+         .tool_registry
+diff --git a/codex-rs/prompts/src/lib.rs b/codex-rs/prompts/src/lib.rs
+index 22db0734981abf98be34babb5f2851530ed19587..0ae3da454bf08b2605ff582b18432b5590830f90 100644
+--- a/codex-rs/prompts/src/lib.rs
++++ b/codex-rs/prompts/src/lib.rs
+@@ -1,5 +1,6 @@
+ mod compact;
+ mod guardian_instructions;
++mod instruction_overrides;
+ mod model_instructions;
+ mod model_messages;
+ mod multi_agent_instructions;
+@@ -9,6 +10,8 @@ mod review_exit;
+ mod review_request;
+ mod update_plan_instructions;
+ 
++pub use instruction_overrides::InstructionOverrides;
++pub use instruction_overrides::replace_instruction_tokens;
+ pub use compact::SUMMARIZATION_PROMPT;
+ pub use compact::SUMMARY_PREFIX;
+ pub use guardian_instructions::GuardianClassifierInstructions;
+@@ -31,6 +34,8 @@ pub use review_exit::render_review_exit_success;
+ pub use review_request::REVIEW_PROMPT;
+ pub use review_request::ResolvedReviewRequest;
+ pub use review_request::resolve_review_request;
++pub use review_request::resolve_review_request_with_overrides;
+ pub use review_request::review_prompt;
++pub use review_request::review_prompt_with_overrides;
+ pub use review_request::user_facing_hint;
+ pub use update_plan_instructions::without_update_plan_instructions;
+diff --git a/codex-rs/prompts/src/permissions_instructions.rs b/codex-rs/prompts/src/permissions_instructions.rs
+index a11ee20cc6d3d5ae5f4d9ff2f044bf9a2800d625..9682db6ef522e3b748b071faf005d0056d75c151 100644
+--- a/codex-rs/prompts/src/permissions_instructions.rs
++++ b/codex-rs/prompts/src/permissions_instructions.rs
+@@ -3,6 +3,7 @@
+ //! Displayed paths share a byte budget and are omitted only at whole-entry boundaries.
+ //! Catalog text uses literal substitution; bundled sandbox templates are parsed and cached here.
+ 
++use crate::InstructionOverrides;
+ use crate::ResolvedMessage;
+ use crate::ResolvedModelMessages;
+ use crate::model_messages::permissions::DANGER_FULL_ACCESS_TEMPLATE;
+@@ -58,14 +59,21 @@ pub struct ApprovalPromptContext<'a> {
+     reviewer: ApprovalsReviewer,
+     messages: ResolvedApprovalMessages<'a>,
+     permission_messages: ResolvedPermissionMessages<'a>,
++    instruction_overrides: Option<&'a InstructionOverrides>,
+ }
+ 
+ impl<'a> ApprovalPromptContext<'a> {
++    pub fn with_instruction_overrides(mut self, overrides: &'a InstructionOverrides) -> Self {
++        self.instruction_overrides = Some(overrides);
++        self
++    }
++
+     pub fn new(reviewer: ApprovalsReviewer, model_messages: ResolvedModelMessages<'a>) -> Self {
+         Self {
+             reviewer,
+             messages: model_messages.approvals(),
+             permission_messages: model_messages.permissions(),
++            instruction_overrides: None,
+         }
+     }
+ }
+@@ -131,13 +139,14 @@ impl PermissionsInstructions {
+         }
+         append_section(
+             &mut text,
+-            &approval_text(
++            &approval_text_with_overrides(
+                 context.approval_policy,
+                 approval_context.reviewer,
+                 approval_context.messages,
+                 context.approved_command_prefixes,
+                 context.exec_permission_approvals_enabled,
+                 context.request_permissions_tool_enabled,
++                approval_context.instruction_overrides,
+             ),
+         );
+         if let Some(writable_roots) = writable_roots_text(&writable_roots) {
+@@ -284,6 +293,7 @@ fn append_section(text: &mut String, section: &str) {
+     text.push_str(section);
+ }
+ 
++#[cfg(test)]
+ fn approval_text(
+     approval_policy: AskForApproval,
+     approvals_reviewer: ApprovalsReviewer,
+@@ -292,6 +302,27 @@ fn approval_text(
+     exec_permission_approvals_enabled: bool,
+     request_permissions_tool_enabled: bool,
+ ) -> String {
++    approval_text_with_overrides(approval_policy, approvals_reviewer, messages,
++        approved_command_prefixes, exec_permission_approvals_enabled,
++        request_permissions_tool_enabled, None)
++}
++
++fn approval_text_with_overrides(
++    approval_policy: AskForApproval,
++    approvals_reviewer: ApprovalsReviewer,
++    messages: ResolvedApprovalMessages<'_>,
++    approved_command_prefixes: &[Vec<String>],
++    exec_permission_approvals_enabled: bool,
++    request_permissions_tool_enabled: bool,
++    overrides: Option<&InstructionOverrides>,
++) -> String {
++    let empty = InstructionOverrides::default();
++    let overrides = overrides.unwrap_or(&empty);
++    let request_permissions_tool = overrides.text("permissions.request_permissions_tool_instructions_file", REQUEST_PERMISSIONS_TOOL);
++    let request_permission_rule = overrides.text("permissions.approval_policy_on_request_rule_request_permission_instructions_file", REQUEST_PERMISSION_RULE);
++    let auto_review_suffix = overrides.text("permissions.auto_review_approval_suffix_instructions_file", AUTO_REVIEW_SUFFIX);
++    let approved_prefixes = overrides.text("permissions.approved_prefixes_intro_instructions_file", APPROVED_PREFIXES);
++
+     let selected = match approval_policy {
+         AskForApproval::OnRequest => match approvals_reviewer {
+             ApprovalsReviewer::User => messages.on_request,
+@@ -309,23 +340,23 @@ fn approval_text(
+         AskForApproval::Never => return base.to_string(),
+         AskForApproval::UnlessTrusted => {
+             if request_permissions_tool_enabled {
+-                format!("{base}\n\n{REQUEST_PERMISSIONS_TOOL}")
++                format!("{base}\n\n{request_permissions_tool}")
+             } else {
+                 base.to_string()
+             }
+         }
+         AskForApproval::OnRequest => {
+             let rule = if exec_permission_approvals_enabled {
+-                REQUEST_PERMISSION_RULE
++                request_permission_rule
+             } else {
+                 base
+             };
+             let mut sections = vec![rule.to_string()];
+             if request_permissions_tool_enabled {
+-                sections.push(REQUEST_PERMISSIONS_TOOL.to_string());
++                sections.push(request_permissions_tool.to_string());
+             }
+             if let Some(prefixes) = approved_command_prefixes_text(approved_command_prefixes) {
+-                sections.push(format!("{APPROVED_PREFIXES}{prefixes}"));
++                sections.push(format!("{approved_prefixes}{prefixes}"));
+             }
+             sections.join("\n\n")
+         }
+@@ -334,11 +365,12 @@ fn approval_text(
+             approved_command_prefixes,
+             exec_permission_approvals_enabled,
+             request_permissions_tool_enabled,
++            overrides,
+         ),
+     };
+ 
+     if approvals_reviewer == ApprovalsReviewer::AutoReview {
+-        format!("{text}\n\n{AUTO_REVIEW_SUFFIX}")
++        format!("{text}\n\n{auto_review_suffix}")
+     } else {
+         text
+     }
+@@ -405,7 +437,15 @@ fn granular_instructions(
+     approved_command_prefixes: &[Vec<String>],
+     exec_permission_approvals_enabled: bool,
+     request_permissions_tool_enabled: bool,
++    overrides: &InstructionOverrides,
+ ) -> String {
++    let request_permissions_tool = overrides.text("permissions.request_permissions_tool_instructions_file", REQUEST_PERMISSIONS_TOOL);
++    let request_permission_rule = overrides.text("permissions.approval_policy_on_request_rule_request_permission_instructions_file", REQUEST_PERMISSION_RULE);
++    let approved_prefixes = overrides.text("permissions.approved_prefixes_intro_instructions_file", APPROVED_PREFIXES);
++    let granular_intro = overrides.text("permissions.granular_intro_instructions_file", GRANULAR_INTRO);
++    let granular_prompted_categories = overrides.text("permissions.granular_prompted_categories_instructions_file", GRANULAR_PROMPTED_CATEGORIES);
++    let granular_rejected_categories = overrides.text("permissions.granular_rejected_categories_instructions_file", GRANULAR_REJECTED_CATEGORIES);
++
+     let sandbox_approval_prompts_allowed = granular_config.allows_sandbox_approval();
+     let shell_permission_requests_available =
+         exec_permission_approvals_enabled && sandbox_approval_prompts_allowed;
+@@ -440,31 +480,31 @@ fn granular_instructions(
+         .map(|&(_, category)| format!("- {category}"))
+         .collect::<Vec<_>>();
+ 
+-    let mut sections = vec![GRANULAR_INTRO.to_string()];
++    let mut sections = vec![granular_intro.to_string()];
+ 
+     if !prompted_categories.is_empty() {
+         sections.push(format!(
+-            "{GRANULAR_PROMPTED_CATEGORIES}\n{}",
++            "{granular_prompted_categories}\n{}",
+             prompted_categories.join("\n")
+         ));
+     }
+     if !rejected_categories.is_empty() {
+         sections.push(format!(
+-            "{GRANULAR_REJECTED_CATEGORIES}\n{}",
++            "{granular_rejected_categories}\n{}",
+             rejected_categories.join("\n")
+         ));
+     }
+ 
+     if shell_permission_requests_available {
+-        sections.push(REQUEST_PERMISSION_RULE.to_string());
++        sections.push(request_permission_rule.to_string());
+     }
+ 
+     if request_permissions_tool_prompts_allowed {
+-        sections.push(REQUEST_PERMISSIONS_TOOL.to_string());
++        sections.push(request_permissions_tool.to_string());
+     }
+ 
+     if let Some(prefixes) = approved_command_prefixes_text(approved_command_prefixes) {
+-        sections.push(format!("{APPROVED_PREFIXES}{prefixes}"));
++        sections.push(format!("{approved_prefixes}{prefixes}"));
+     }
+ 
+     sections.join("\n\n")
+diff --git a/codex-rs/prompts/src/review_request.rs b/codex-rs/prompts/src/review_request.rs
+index 9e01fe96785491791bdca72094d861df70293110..86c2cd016dd0f443b17c34ecfad94f4c675c1734 100644
+--- a/codex-rs/prompts/src/review_request.rs
++++ b/codex-rs/prompts/src/review_request.rs
+@@ -1,3 +1,5 @@
++use crate::InstructionOverrides;
++use crate::replace_instruction_tokens;
+ use codex_git_utils::merge_base_with_head;
+ use codex_protocol::protocol::ReviewRequest;
+ use codex_protocol::protocol::ReviewTarget;
+@@ -42,9 +44,17 @@ static COMMIT_PROMPT_TEMPLATE: LazyLock<Template> = LazyLock::new(|| {
+ pub fn resolve_review_request(
+     request: ReviewRequest,
+     cwd: &AbsolutePathBuf,
++) -> anyhow::Result<ResolvedReviewRequest> {
++    resolve_review_request_with_overrides(request, cwd, &InstructionOverrides::default())
++}
++
++pub fn resolve_review_request_with_overrides(
++    request: ReviewRequest,
++    cwd: &AbsolutePathBuf,
++    overrides: &InstructionOverrides,
+ ) -> anyhow::Result<ResolvedReviewRequest> {
+     let target = request.target;
+-    let prompt = review_prompt(&target, cwd)?;
++    let prompt = review_prompt_with_overrides(&target, cwd, overrides)?;
+     let user_facing_hint = request
+         .user_facing_hint
+         .unwrap_or_else(|| user_facing_hint(&target));
+@@ -57,33 +67,39 @@ pub fn resolve_review_request(
+ }
+ 
+ pub fn review_prompt(target: &ReviewTarget, cwd: &AbsolutePathBuf) -> anyhow::Result<String> {
++    review_prompt_with_overrides(target, cwd, &InstructionOverrides::default())
++}
++
++pub fn review_prompt_with_overrides(
++    target: &ReviewTarget, cwd: &AbsolutePathBuf, overrides: &InstructionOverrides,
++) -> anyhow::Result<String> {
+     match target {
+-        ReviewTarget::UncommittedChanges => Ok(UNCOMMITTED_PROMPT.to_string()),
++        ReviewTarget::UncommittedChanges => Ok(overrides.text("review.uncommitted_instructions_file", UNCOMMITTED_PROMPT).to_owned()),
+         ReviewTarget::BaseBranch { branch } => {
+             if let Some(commit) = merge_base_with_head(cwd, branch)? {
+-                Ok(render_review_prompt(
+-                    &BASE_BRANCH_PROMPT_TEMPLATE,
++                Ok(render_review_override(
++                    overrides, "review.base_branch_instructions_file", &BASE_BRANCH_PROMPT_TEMPLATE,
+                     [
+                         ("base_branch", branch.as_str()),
+                         ("merge_base_sha", commit.as_str()),
+                     ],
+                 ))
+             } else {
+-                Ok(render_review_prompt(
+-                    &BASE_BRANCH_PROMPT_BACKUP_TEMPLATE,
++                Ok(render_review_override(
++                    overrides, "review.base_branch_backup_instructions_file", &BASE_BRANCH_PROMPT_BACKUP_TEMPLATE,
+                     [("branch", branch.as_str())],
+                 ))
+             }
+         }
+         ReviewTarget::Commit { sha, title } => {
+             if let Some(title) = title {
+-                Ok(render_review_prompt(
+-                    &COMMIT_PROMPT_WITH_TITLE_TEMPLATE,
++                Ok(render_review_override(
++                    overrides, "review.commit_with_title_instructions_file", &COMMIT_PROMPT_WITH_TITLE_TEMPLATE,
+                     [("sha", sha.as_str()), ("title", title.as_str())],
+                 ))
+             } else {
+-                Ok(render_review_prompt(
+-                    &COMMIT_PROMPT_TEMPLATE,
++                Ok(render_review_override(
++                    overrides, "review.commit_instructions_file", &COMMIT_PROMPT_TEMPLATE,
+                     [("sha", sha.as_str())],
+                 ))
+             }
+@@ -98,6 +114,25 @@ pub fn review_prompt(target: &ReviewTarget, cwd: &AbsolutePathBuf) -> anyhow::Re
+     }
+ }
+ 
++/// Override files accept the documented tokens in spaced or unspaced form.
++/// Unknown braces are literal text; inserted branch names/titles are not templates.
++fn render_review_override<'a, const N: usize>(
++    overrides: &InstructionOverrides,
++    key: &str,
++    default: &Template,
++    variables: [(&'a str, &'a str); N],
++) -> String {
++    let Some(source) = overrides.get(key) else {
++        return render_review_prompt(default, variables);
++    };
++    let tokens = variables.iter().flat_map(|(name, value)| [
++        (format!("{{{{{name}}}}}"), *value),
++        (format!("{{{{ {name} }}}}"), *value),
++    ]).collect::<Vec<_>>();
++    let tokens = tokens.iter().map(|(token, value)| (token.as_str(), *value)).collect::<Vec<_>>();
++    replace_instruction_tokens(source, &tokens)
++}
++
+ fn render_review_prompt<'a, const N: usize>(
+     template: &Template,
+     variables: [(&'a str, &'a str); N],

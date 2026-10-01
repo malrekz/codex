@@ -11,6 +11,9 @@ startup --experimental_remote_repo_contents_cache
 
 common --experimental_platform_in_output_dir
 
+build --workspace_status_command=./scripts/workspace-status.sh
+build:windows --workspace_status_command=./scripts/workspace-status.cmd
+
 # Runfiles strategy rationale: codex-rs/utils/cargo-bin/README.md
 common --noenable_runfiles
 
@@ -244,3 +247,16 @@ common:rusty-v8-upstream-libcxx --@v8//:v8_use_rusty_v8_custom_libcxx=True
 
 # Optional per-user local overrides.
 try-import %workspace%/user.bazelrc
+
+# Manual GNU release builds retain the registered hermetic LLVM C/C++ toolchain.
+# Never inject host-installed mold/Clang paths into sandboxed/remote Bazel actions.
+# Keep build and cquery on this same config. Rules manage LTO per crate kind;
+# global -Clto in extra_rustc_flag would break proc-macro/build-tool handling.
+common:release-linux --platforms=//:local_linux
+common:release-linux --compilation_mode=opt
+common:release-linux --@rules_rust//rust/settings:lto=thin
+common:release-linux --@rules_rust//rust/settings:codegen_units=1
+common:release-linux --@rules_rust//rust/settings:extra_rustc_flag=-Copt-level=3
+common:release-linux --@rules_rust//rust/settings:extra_rustc_flag=-Clinker-features=-lld
+common:release-linux --@rules_rust//rust/settings:extra_rustc_flag=-Clink-self-contained=-linker
+common:release-linux --linkopt=-fuse-ld=lld

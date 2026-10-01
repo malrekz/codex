@@ -1,0 +1,3 @@
+# A blank unified-diff context line is a single space, not source trailing whitespace.
+# Actual source whitespace is enforced by git apply --whitespace=error on every patch.
+*.patch whitespace=-blank-at-eol

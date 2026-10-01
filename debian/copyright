@@ -34096,13 +34096,12 @@ Files:     .bazelignore
            patches/llvm_rusty_v8_custom_libcxx.patch
            patches/llvm_windows_arm64_powl.patch
            patches/llvm_windows_symlink_extract.patch
-           debian/patches/0001-release-add-instruction-override-surfaces.patch
-           debian/patches/0002-release-wire-instruction-override-plumbing.patch
-           debian/patches/0003-release-add-composer-prompt-picker.patch
-           debian/patches/0004-release-fold-in-compatibility-cleanups.patch
-           debian/patches/0010-release-raise-rust-recursion-limits.patch
-           debian/patches/0011-release-wire-hierarchical-agent-instructions.patch
-           debian/patches/0012-release-restore-bazel-rule-and-align-deps.patch
+           debian/patches/0001-config-add-typed-per-session-instruction-overrides-a.patch
+           debian/patches/0002-core-wire-bounded-executor-loaded-steering-overrides.patch
+           debian/patches/0003-memory-preserve-migration-history-and-harden-owned-m.patch
+           debian/patches/0004-goals-select-steering-templates-without-changing-run.patch
+           debian/patches/0005-tui-restore-bounded-prompt-picker-without-submitting.patch
+           debian/patches/0006-build-rebase-remaining-compiler-and-Bazel-compatibil.patch
            debian/patches/series
            patches/release/verify_prompt_inventory_contract.py
            patches/release/verify_release_bin_contract.py

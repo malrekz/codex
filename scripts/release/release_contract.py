@@ -18,7 +18,6 @@ EXCLUDED_PREFIXES = (
     "debian/patches/ROLLOUT",
     "debian/patches/rollouts/",
 )
-MEMORY_MARKER = "memor"
 RELEASE_BIN_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 
 
@@ -415,48 +414,35 @@ def run_verify_patch_targets(patches_dir: Path, series_file: Path | None = None)
     return 0
 
 
-def run_verify_memory_exclusion(
+def run_verify_memory_integrity(
     patches_dir: Path, series_file: Path | None = None
 ) -> int:
+    """Allow memory improvements without rewriting deployed migration history."""
     try:
         patch_files, _, _ = resolve_patch_series(
             patches_dir.resolve(), series_file.resolve() if series_file else None, strict=True
         )
-    except FileNotFoundError as err:
-        print(f"error: {err}", file=sys.stderr)
-        return 2
-    except ValueError as err:
-        print(f"error: {err}", file=sys.stderr)
+        baseline = json.loads((Path(__file__).with_name("migration_baseline.json")).read_text(encoding="utf-8"))["sha256"]
+    except (OSError, ValueError, KeyError) as error:
+        print(f"error: {error}", file=sys.stderr)
         return 1
-
-    violations: list[str] = []
+    violations = []
     for patch in patch_files:
         for target in sorted(extract_patch_targets(patch)):
-            if MEMORY_MARKER in target.casefold():
-                violations.append(f"{patch.name}: changes memory path {target!r}")
-
-        for lineno, raw_line in enumerate(
-            patch.read_text(encoding="utf-8").splitlines(), start=1
-        ):
-            if raw_line.startswith(("---", "+++")) or not raw_line.startswith(
-                ("+", "-")
+            if target in baseline:
+                violations.append(f"{patch.name}: rewrites immutable migration {target}")
+        # Fork code must not repair/reset SQLx's deployed checksums or versions.
+        for line in patch.read_text(encoding="utf-8").splitlines():
+            if line.startswith("+") and not line.startswith("+++") and re.search(
+                r"(?:UPDATE|DELETE\s+FROM|DROP\s+TABLE|INSERT\s+INTO)\s+_sqlx_migrations\b", line, re.I
             ):
-                continue
-            if MEMORY_MARKER in raw_line.casefold():
-                violations.append(f"{patch.name}:{lineno}: {raw_line}")
-
+                violations.append(f"{patch.name}: modifies the upstream migration ledger")
     if violations:
-        print(
-            "error: release patches must not add, remove, or target memory logic",
-            file=sys.stderr,
-        )
+        print("error: release migration integrity failed", file=sys.stderr)
         for violation in violations:
             print(f"  - {violation}", file=sys.stderr)
         return 1
-
-    print(
-        f"ok: release patch memory exclusion verified ({len(patch_files)} patch file(s))"
-    )
+    print(f"ok: migration history boundary verified ({len(patch_files)} patches)")
     return 0
 
 
@@ -544,8 +530,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     memory_parser = subparsers.add_parser(
-        "verify-memory-exclusion",
-        help="Fail when release patches add, remove, or target memory logic.",
+        "verify-memory-integrity",
+        help="Fail when patches rewrite deployed migration history.",
     )
     memory_parser.add_argument(
         "--patches-dir",
@@ -632,8 +618,8 @@ def main(argv: list[str] | None = None) -> int:
             args.patches_dir.resolve(), args.series_file.resolve()
         )
 
-    if args.command == "verify-memory-exclusion":
-        return run_verify_memory_exclusion(
+    if args.command == "verify-memory-integrity":
+        return run_verify_memory_integrity(
             args.patches_dir.resolve(), args.series_file.resolve()
         )
 

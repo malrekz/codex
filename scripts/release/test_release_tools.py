@@ -9,9 +9,12 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "patches" / "release"))
 
 import codex_version
 import release_contract
+import verify_release_bin_contract as bin_contract
+import verify_rust_release_source_contract as rust_source_contract
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -107,7 +110,7 @@ class ReleaseToolsTest(unittest.TestCase):
         self.assertEqual(codex_version.read_workspace_version(cargo_toml), "1.2.3")
         packages = {
             package["name"]: package
-            for package in tomllib.loads(cargo_lock.read_text())["package"]
+            for package in tomllib.loads(cargo_lock.read_text(encoding="utf-8"))["package"]
         }
         self.assertEqual(packages["alpha"]["version"], "1.2.3")
         self.assertEqual(packages["registry-package"]["version"], "9.9.9")
@@ -146,7 +149,7 @@ class ReleaseToolsTest(unittest.TestCase):
                     env=environment,
                     check=True,
                     capture_output=True,
-                    text=True,
+                    encoding="utf-8",
                 )
                 output = result.stdout
                 self.assertIn(f'--comp "{expected_mode}"', output)
@@ -177,7 +180,7 @@ class ReleaseToolsTest(unittest.TestCase):
                     has_cargo,
                 )
                 self.assertEqual(
-                    '--cargo-codegen-units "4"' in output,
+                    '--cargo-codegen-units "1"' in output,
                     has_cargo,
                 )
                 self.assertIn("codex.tar.gz", output)
@@ -197,7 +200,7 @@ class ReleaseToolsTest(unittest.TestCase):
             cwd=ROOT,
             check=True,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
         )
 
         self.assertIn('--rustc-threads "2"', result.stdout)
@@ -216,7 +219,7 @@ class ReleaseToolsTest(unittest.TestCase):
             cwd=ROOT,
             check=True,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
         )
 
         self.assertIn('--jobs "2"', default_result.stdout)
@@ -236,7 +239,7 @@ class ReleaseToolsTest(unittest.TestCase):
             cwd=ROOT,
             check=True,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
         )
 
         self.assertIn('--cargo-jobs "2"', override_result.stdout)
@@ -254,13 +257,13 @@ class ReleaseToolsTest(unittest.TestCase):
             cwd=ROOT,
             check=True,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
         )
 
         self.assertIn('--cargo-lto "thin"', default_result.stdout)
         self.assertIn('--cargo-opt-level "3"', default_result.stdout)
         self.assertIn('--cargo-debug "none"', default_result.stdout)
-        self.assertIn('--cargo-codegen-units "4"', default_result.stdout)
+        self.assertIn('--cargo-codegen-units "1"', default_result.stdout)
 
         override_result = subprocess.run(
             [
@@ -278,7 +281,7 @@ class ReleaseToolsTest(unittest.TestCase):
             cwd=ROOT,
             check=True,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
         )
 
         self.assertIn('--cargo-lto "fat"', override_result.stdout)
@@ -300,6 +303,117 @@ class ReleaseToolsTest(unittest.TestCase):
         ]
 
         self.assertEqual(missing_paths, [])
+
+
+class BazelOverlayContractTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / "BUILD.bazel").write_text("", encoding="utf-8")
+        self.source = self.root / "defs.bzl"
+
+    def test_rejects_missing_transitive_package_and_load_file(self) -> None:
+        self.source.write_text(
+            'load("//bazel/extensions:release.bzl", "release")\n', encoding="utf-8"
+        )
+        with self.assertRaisesRegex(ValueError, "missing local Bazel package"):
+            bin_contract.verify_local_bazel_inputs(self.root)
+        package = self.root / "bazel/extensions"
+        package.mkdir(parents=True)
+        (package / "BUILD.bazel").write_text("", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "missing local Starlark file"):
+            bin_contract.verify_local_bazel_inputs(self.root)
+        extension = package / "release.bzl"
+        extension.write_text('load("//:missing.bzl", "rule")\n', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "//:missing.bzl"):
+            bin_contract.verify_local_bazel_inputs(self.root)
+        (self.root / "missing.bzl").write_text("", encoding="utf-8")
+        bin_contract.verify_local_bazel_inputs(self.root)
+
+    def test_ignores_comments_external_labels_and_builtin_packages(self) -> None:
+        self.source.write_text(
+            '# load("//missing:rule.bzl", "rule")\n'
+            'load("@external//missing:rule.bzl", "rule")\n'
+            'labels = ["//conditions:default", "//visibility:public", '
+            '"//command_line_option:platforms"]\n', encoding="utf-8"
+        )
+        bin_contract.verify_local_bazel_inputs(self.root)
+
+    def test_rejects_path_traversal_in_local_labels(self) -> None:
+        for label in ("//../outside:rule.bzl", "//:../outside.bzl", "//:/outside.bzl", "///outside:rule.bzl"):
+            with self.subTest(label=label):
+                self.source.write_text(f'load("{label}", "rule")\n', encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "invalid local Bazel label"):
+                    bin_contract.verify_local_bazel_inputs(self.root)
+
+    def test_accepts_build_filename_and_excludes_generated_directories(self) -> None:
+        (self.root / "BUILD.bazel").rename(self.root / "BUILD")
+        self.source.write_text('labels = ["//:target"]\n', encoding="utf-8")
+        for name in (".git", "target", "node_modules"):
+            directory = self.root / name
+            directory.mkdir()
+            (directory / "BUILD.bazel").write_text(
+                'load("//missing:rule.bzl", "rule")\n', encoding="utf-8"
+            )
+        bin_contract.verify_local_bazel_inputs(self.root)
+
+
+class RustReleaseSourceContractTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.root = Path(temp_dir.name)
+        self.source = '#![recursion_limit = "256"]\n\nfn main() {}\n'
+        self.paths = [
+            self.root / "codex-rs" / crate / "src" / "main.rs"
+            for crate in ("cli", "exec", "tui", "app-server")
+        ]
+        for path in self.paths:
+            path.parent.mkdir(parents=True)
+            path.write_text(self.source, encoding="utf-8")
+
+    def test_accepts_guarded_release_binary_roots(self) -> None:
+        errors: list[str] = []
+        rust_source_contract.verify_release_binary_recursion_limits(self.root, errors)
+        self.assertEqual(errors, [])
+
+    def test_rejects_unguarded_binary_despite_guarded_library(self) -> None:
+        cases = (
+            "fn main() {}\n",
+            self.source.replace('"256"', '"128"'),
+            "// " + self.source,
+            self.source.replace(
+                '#![recursion_limit = "256"]',
+                '#![cfg_attr(test, recursion_limit = "256")]',
+            ),
+            "",
+        )
+        for path in self.paths:
+            path.with_name("lib.rs").write_text(
+                '#![recursion_limit = "256"]\n', encoding="utf-8"
+            )
+            for source in cases:
+                with self.subTest(path=path.relative_to(self.root), source=source):
+                    path.write_text(source, encoding="utf-8")
+                    errors: list[str] = []
+                    rust_source_contract.verify_release_binary_recursion_limits(
+                        self.root, errors
+                    )
+                    self.assertEqual(len(errors), 1, errors)
+                    self.assertIn(str(path), errors[0])
+            path.write_text(self.source, encoding="utf-8")
+
+    def test_rejects_missing_binary_root(self) -> None:
+        for path in self.paths:
+            with self.subTest(path=path.relative_to(self.root)):
+                path.unlink()
+                errors: list[str] = []
+                rust_source_contract.verify_release_binary_recursion_limits(
+                    self.root, errors
+                )
+                self.assertIn(f"missing source file: {path}", errors)
+                path.write_text(self.source, encoding="utf-8")
 
 
 if __name__ == "__main__":

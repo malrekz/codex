@@ -15,16 +15,19 @@ usage() {
   cat <<'EOF'
 Usage: scripts/release/reconcile.sh [options]
 
-Create a detached worktree at the selected base ref, copy the local release
+Create or reset a detached worktree at the selected base ref, copy the local release
 overlay into it, apply the release patch series, regenerate the config schema,
-and rebuild the tracked .mcr instruction/config artifacts from the patched tree.
+and, only with --sync-generated, refresh the audit-only .mcr artifacts.
 
 Options:
   --base-ref REF        Git ref to checkout before applying release patches.
                         Defaults to the first available ref in:
                         origin/gitlab/mcr/main, gitlab/mcr/main, mcr/main.
-  --worktree-dir DIR    Explicit worktree directory to reuse/create.
-                        Must not be under /tmp.
+  --worktree-dir DIR    Explicit worktree directory to create. Must not be under /tmp.
+  --reuse-worktree      Reset/reuse DIR (must be CACHE_ROOT/checkout), adopting the
+                        newest eligible legacy checkout when needed. Implies
+                        --keep-worktree. All checkout-local edits are disposable.
+                        Serializes with release builds using the same cache root.
   --workspace-version VERSION
                         Set codex-rs workspace.package.version after applying
                         the patch series and before generating or compiling.
@@ -54,7 +57,7 @@ copy_overlay_into_worktree() {
     [ -n "${worktree_dir}" ] || die "worktree directory must not be empty"
     [ -n "${path}" ] || die "release overlay path must not be empty"
     rm -rf -- "${worktree_dir:?}/${path:?}"
-    if [ ! -e "${REPO_ROOT}/${path}" ]; then
+    if [ ! -e "${REPO_ROOT}/${path}" ] && [ ! -L "${REPO_ROOT}/${path}" ]; then
       continue
     fi
     mkdir -p -- "$(dirname -- "${worktree_dir}/${path}")"
@@ -85,9 +88,9 @@ apply_release_patches() {
     info "Applying ordered Debian patch series from ${PATCH_RELEASE_DIR}"
     for patch in "${patches[@]}"; do
       info "Checking release patch ${patch}"
-      run git apply --check -- "${patch}"
+      run git apply --check --whitespace=error -- "${patch}"
       info "Applying release patch ${patch}"
-      run git apply -- "${patch}"
+      run git apply --whitespace=error -- "${patch}"
     done
   )
 }
@@ -104,8 +107,15 @@ generate_overlay_artifacts() {
       CARGO_BUILD_JOBS="${schema_jobs}" \
       CARGO_INCREMENTAL=0 \
       CARGO_PROFILE_DEV_DEBUG="${schema_debug}" \
-      just write-config-schema
+      python3 "${worktree_dir}/scripts/release/rust_toolchain.py" \
+      --repo-root "${worktree_dir}" -- cargo run --locked \
+      --target x86_64-unknown-linux-gnu --manifest-path codex-rs/Cargo.toml \
+      -p codex-config-schema --bin codex-write-config-schema
   )
+
+  if [ "${SYNC_GENERATED}" != "true" ]; then
+    return 0
+  fi
 
   info "Generating instruction artifacts inside ${worktree_dir}/.mcr"
   run perl "${worktree_dir}/scripts/release/instruct.pl" \
@@ -137,6 +147,8 @@ sync_generated_artifacts_back() {
 BASE_REF=""
 WORKTREE_DIR=""
 KEEP_WORKTREE="false"
+REUSE_WORKTREE="false"
+WORKTREE_CREATED="false"
 SKIP_GENERATED_ARTIFACTS="false"
 SYNC_GENERATED="false"
 WORKSPACE_VERSION=""
@@ -157,6 +169,11 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || die "--workspace-version requires a value"
       WORKSPACE_VERSION="$2"
       shift 2
+      ;;
+    --reuse-worktree)
+      REUSE_WORKTREE="true"
+      KEEP_WORKTREE="true"
+      shift
       ;;
     --keep-worktree)
       KEEP_WORKTREE="true"
@@ -184,12 +201,12 @@ require_cmd git
 require_cmd perl
 require_cmd python3
 if [ "${SKIP_GENERATED_ARTIFACTS}" != "true" ]; then
-  require_cmd just
+  require_cmd rustup
 fi
 require_repo_root
 
 verify_release_patch_target_hygiene
-verify_release_patch_memory_exclusion
+verify_release_patch_memory_integrity
 
 if [ -z "${BASE_REF}" ]; then
   BASE_REF="$(resolve_default_base_ref)" || die "failed to resolve a default base ref"
@@ -197,6 +214,9 @@ fi
 git -C "${REPO_ROOT}" rev-parse --verify --quiet "${BASE_REF}^{commit}" >/dev/null \
   || die "missing git ref: ${BASE_REF}"
 
+if [ "${REUSE_WORKTREE}" = "true" ] && [ -z "${WORKTREE_DIR}" ]; then
+  die "--reuse-worktree requires --worktree-dir CACHE_ROOT/checkout"
+fi
 if [ -z "${WORKTREE_DIR}" ]; then
   WORKTREE_DIR="$(create_release_scratch_dir "reconcile")"
 fi
@@ -212,21 +232,38 @@ esac
 
 cleanup() {
   local rc=$?
-  if [ -n "${WORKTREE_DIR:-}" ] && [ -d "${WORKTREE_DIR}" ] && [ "${KEEP_WORKTREE}" != "true" ]; then
+  if [ "${WORKTREE_CREATED}" = "true" ] && [ "${KEEP_WORKTREE}" != "true" ]; then
     git -C "${REPO_ROOT}" -c color.ui=never worktree remove "${WORKTREE_DIR}" --force >/dev/null 2>&1 || true
-    rm -rf -- "${WORKTREE_DIR}" >/dev/null 2>&1 || true
-  elif [ -n "${WORKTREE_DIR:-}" ] && [ -d "${WORKTREE_DIR}" ]; then
-    warn "reconciled worktree preserved at ${WORKTREE_DIR}"
+  elif [ "${WORKTREE_CREATED}" = "true" ]; then
+    info "Reconciled worktree retained at ${WORKTREE_DIR}"
   fi
   return "${rc}"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 load_release_patch_series
 [ "${#RELEASE_PATCHES[@]}" -gt 0 ] || die "no release patches found under ${REPO_ROOT}/${PATCH_RELEASE_DIR}"
 
-info "Creating detached worktree at ${WORKTREE_DIR} from ${BASE_REF}"
-run git -C "${REPO_ROOT}" -c color.ui=never worktree add --detach "${WORKTREE_DIR}" "${BASE_REF}"
+if [ "${REUSE_WORKTREE}" = "true" ]; then
+  [ "$(basename -- "${WORKTREE_DIR}")" = "checkout" ] \
+    || die "--reuse-worktree requires the fixed CACHE_ROOT/checkout path"
+  WORKSPACE_CACHE_ROOT="$(dirname -- "${WORKTREE_DIR}")"
+  if [ -z "${RELEASE_WORKSPACE_LOCK_FD:-}" ]; then
+    acquire_release_workspace_lock "${WORKSPACE_CACHE_ROOT}"
+  fi
+  # prepare validates the inherited lock, repository identity, detached HEAD,
+  # ownership and path boundaries before any reset or clean.
+  WORKTREE_DIR="$(python3 "${REPO_ROOT}/scripts/release/release_workspace.py" prepare \
+    --repo-root "${REPO_ROOT}" --cache-root "${WORKSPACE_CACHE_ROOT}" --base-ref "${BASE_REF}")"
+  WORKSPACE_CACHE_ROOT="$(dirname -- "${WORKTREE_DIR}")"
+else
+  info "Creating detached worktree at ${WORKTREE_DIR} from ${BASE_REF}"
+  run git -C "${REPO_ROOT}" -c color.ui=never worktree add --detach "${WORKTREE_DIR}" "${BASE_REF}"
+fi
+# Never clean an arbitrary pre-existing directory when worktree creation fails.
+WORKTREE_CREATED="true"
 
 info "Copying local release overlay into ${WORKTREE_DIR}"
 copy_overlay_into_worktree "${WORKTREE_DIR}"
@@ -240,13 +277,21 @@ if [ -n "${WORKSPACE_VERSION}" ]; then
     set "${WORKSPACE_VERSION}"
 fi
 
+if [ "${REUSE_WORKTREE}" = "true" ]; then
+  # Cargo checks mtimes even when reset/reapply reproduces identical content.
+  # Restore verified unchanged inputs before invoking the schema compiler.
+  python3 "${REPO_ROOT}/scripts/release/release_workspace.py" restore \
+    --repo-root "${REPO_ROOT}" --cache-root "${WORKSPACE_CACHE_ROOT}"
+fi
+
 if [ "${SKIP_GENERATED_ARTIFACTS}" != "true" ]; then
   generate_overlay_artifacts "${WORKTREE_DIR}"
 
   run_release_verifier_if_present \
     "${WORKTREE_DIR}" \
     "verify_prompt_inventory_contract.py" \
-    "Validating instruction inventory after patch application"
+    "Validating instruction inventory after patch application" \
+    --source-only
 
   if [ "${SYNC_GENERATED}" = "true" ]; then
     info "Copying generated .mcr artifacts back into ${REPO_ROOT}"
@@ -254,6 +299,11 @@ if [ "${SKIP_GENERATED_ARTIFACTS}" != "true" ]; then
   fi
 elif [ "${SYNC_GENERATED}" = "true" ]; then
   die "--sync-generated requires generated artifacts; omit --skip-generated-artifacts"
+fi
+
+if [ "${REUSE_WORKTREE}" = "true" ]; then
+  python3 "${REPO_ROOT}/scripts/release/release_workspace.py" restore \
+    --repo-root "${REPO_ROOT}" --cache-root "${WORKSPACE_CACHE_ROOT}" --finish
 fi
 
 printf '%s\n' "${WORKTREE_DIR}"

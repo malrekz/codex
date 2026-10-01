@@ -2,6 +2,7 @@
 """Verify that the tracked .mcr instruction artifacts match the generators."""
 
 import argparse
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,11 @@ def parse_args() -> argparse.Namespace:
         help="Repository root whose .mcr artifacts should be checked. Defaults to --repo-root.",
     )
     parser.add_argument(
+        "--source-only",
+        action="store_true",
+        help="Validate generators against patched source/schema without reading audit-only .mcr exports.",
+    )
+    parser.add_argument(
         "--skip-config",
         action="store_true",
         help=(
@@ -32,7 +38,10 @@ def parse_args() -> argparse.Namespace:
             "patched config schema cannot be regenerated on the current host."
         ),
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.source_only and args.artifacts_root is not None:
+        parser.error("--source-only cannot be combined with --artifacts-root")
+    return args
 
 
 def list_relative_files(root: Path) -> list[str]:
@@ -58,6 +67,28 @@ def compare_tree(expected_root: Path, actual_root: Path) -> tuple[list[str], lis
     return missing, unexpected, mismatched
 
 
+def run_generator(command: list[str]) -> bool:
+    """Keep failures actionable, including under PYTHONWARNDEFAULTENCODING."""
+    try:
+        result = subprocess.run(
+            command, check=False, capture_output=True,
+            encoding="utf-8", errors="backslashreplace", timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"error: cannot complete instruction generator {shlex.join(command)}: {error}", file=sys.stderr)
+        return False
+    if result.returncode == 0:
+        return True
+    print(
+        f"error: instruction generator failed (status {result.returncode}): {shlex.join(command)}",
+        file=sys.stderr,
+    )
+    for output in (result.stdout, result.stderr):
+        if output:
+            print(output, end="" if output.endswith("\n") else "\n", file=sys.stderr)
+    return False
+
+
 def main() -> int:
     args = parse_args()
     repo_root = args.repo_root.resolve()
@@ -67,7 +98,7 @@ def main() -> int:
     actual_static = actual_root / "static-instructions"
     actual_config = actual_root / "config.toml"
 
-    if (
+    if not args.source_only and (
         not actual_override.is_dir()
         or not actual_static.is_dir()
         or (not args.skip_config and not actual_config.is_file())
@@ -86,26 +117,30 @@ def main() -> int:
         generated_root = Path(tempdir) / ".mcr"
         instruct_script = repo_root / "scripts" / "release" / "instruct.pl"
         config_script = repo_root / "scripts" / "release" / "config.py"
-        subprocess.run(
-            ["perl", str(instruct_script), "--repo-root", str(repo_root), "--output-root", str(generated_root)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        if not args.skip_config:
-            subprocess.run(
-                [
-                    sys.executable,
-                    str(config_script),
-                    "--repo-root",
-                    str(repo_root),
-                    "--output-file",
-                    str(generated_root / "config.toml"),
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
+        if not run_generator(
+            ["perl", str(instruct_script), "--repo-root", str(repo_root), "--output-root", str(generated_root)]
+        ):
+            return 1
+        if not args.skip_config and not run_generator(
+            [
+                sys.executable,
+                str(config_script),
+                "--repo-root", str(repo_root),
+                "--output-file", str(generated_root / "config.toml"),
+            ]
+        ):
+            return 1
+
+        if args.source_only:
+            for name in ("override-instructions", "static-instructions"):
+                if not list_relative_files(generated_root / name):
+                    print(f"error: instruction generator produced no {name}", file=sys.stderr)
+                    return 1
+            if not args.skip_config and not (generated_root / "config.toml").is_file():
+                print("error: config generator did not produce config.toml", file=sys.stderr)
+                return 1
+            print("ok: instruction generators verified from source; audit-only .mcr was not read")
+            return 0
 
         override_missing, override_unexpected, override_mismatched = compare_tree(
             generated_root / "override-instructions",

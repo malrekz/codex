@@ -1,0 +1,86 @@
+{
+  "scope": "Protected GNU release build/linker and generator maintenance; upstream source remains unpatched in the delivered repository",
+  "baseline_commit": "b441dab2384629188ac67e77f632e97229887f31",
+  "source_baseline_commit": "412c08167463859de2721bbf52e28fd3566315f4",
+  "target": "x86_64-unknown-linux-gnu",
+  "runtime_patch_changes": false,
+  "completed_fixes": [
+    "Safe-path import of resolved release_contract sibling in config.py",
+    "Explicit UTF-8 generator subprocess decoding, bounded execution and visible failure diagnostics",
+    "Source/schema-only inventory verification independent of audit .mcr exports",
+    "Scoped CODEX_REPO_ROOT for the upstream V8 artifact helper",
+    "Shell CPU-feature parser quoting corrected",
+    "Installed Clang plus auto mold/LLD or explicit backend selection, absolute paths and canonical flags",
+    "Pinned Rust preserved; native and ThinLTO Rust preflight wired before expensive release work",
+    "Release opt3 ThinLTO one codegen unit and nonincremental defaults",
+    "Bazel build/cquery share a hermetic LLVM/LLD optimized release configuration",
+    "Published ELF architecture/type/linker identity checks and option-specific output identities"
+  ],
+  "tests": {
+    "release_helper_regressions": {
+      "passed": 7
+    },
+    "rust_toolchain_orchestration_fixtures": {
+      "passed": 17,
+      "actual_rust_compilation": false
+    },
+    "linux_linker_regressions": {
+      "passed": 24,
+      "includes_actual_native_clang_lld_test": true
+    },
+    "instruction_inventory_regressions": {
+      "passed": 7
+    },
+    "full_release_workflow_fixture": {
+      "passed": 1,
+      "successful_option_variants": 2,
+      "simulated_cargo_failure_status": 101,
+      "actual_rust_compilation": false,
+      "actual_bazel_build": false,
+      "downloads": false
+    },
+    "memory_sql_statements_on_patched_source": {
+      "passed": 12,
+      "actual_rust_sqlx_adapter_tested": false
+    },
+    "python_test_total": 56,
+    "sql_test_total": 12,
+    "safe_path_and_encoding_policy": {
+      "PYTHONSAFEPATH": "1",
+      "PYTHONWARNDEFAULTENCODING": "1",
+      "PYTHONWARNINGS": "error::EncodingWarning"
+    },
+    "actual_patched_inventory": {
+      "source_only": "passed",
+      "audit_comparison": "passed",
+      "instruction_files": 89,
+      "config_files": 1
+    },
+    "strict_git_patch_application": "passed",
+    "gnu_patch_fuzz_zero_same_tree": "passed",
+    "git_reverse_application_restores_baseline": "passed",
+    "shell_syntax": "passed",
+    "python_compile": "passed",
+    "git_diff_check": "passed"
+  },
+  "preservation": {
+    "unprotected_blobs_modes_unchanged": 8666,
+    "old_patch_files_unchanged": 6,
+    "series_unchanged": true,
+    "sql_migrations_unchanged": 73,
+    "all_maintenance_paths_protected": true
+  },
+  "native_tools": {
+    "clang": "clang version 17.0.0 (https://github.com/swiftlang/llvm-project.git 10999b6d034fe318f3d56c83bddb6572593a8bb0)",
+    "lld": "LLD 17.0.0 (https://github.com/swiftlang/llvm-project.git 10999b6d034fe318f3d56c83bddb6572593a8bb0) (compatible with GNU linkers)",
+    "mold": "not installed; selection and failure behavior tested with executable fixtures only"
+  },
+  "unverified": [
+    "Actual pinned Rust 1.95.0 ThinLTO linker probe: rustup/rustc/cargo unavailable",
+    "Full Codex Cargo build, Rust tests, regenerated Rust-derived schema and runtime behavior",
+    "Full Bazel build and hermetic compiler/linker actions",
+    "Actual installed mold 2.42.1 linking",
+    "Measured compilation-speed or generated-binary performance improvement"
+  ],
+  "artifact_type": "source only; no compiled Codex binaries"
+}

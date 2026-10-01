@@ -1,0 +1,271 @@
+From c736cd928dfafd6ea3a80f908a98044257b3f349 Mon Sep 17 00:00:00 2001
+From: Fork patch maintenance <fork-maintenance@localhost>
+Date: Wed, 30 Sep 2026 18:52:23 +0000
+Subject: [PATCH 6/6] build: rebase remaining compiler and Bazel compatibility
+ fixes
+
+
+Apply the 256 compile-time recursion limit to the standalone exec and TUI
+binary crate roots as well as the CLI. The library crate attributes do not
+cover downstream monomorphization of the in-process app-server futures.
+
+Remove the unused ToolCallSource import and compile debug-only app-server
+environment-variable constants only where their consumers are enabled.
+
+---
+ MODULE.bazel                                          | 4 ++--
+ codex-rs/app-server/src/lib.rs                        | 5 ++++-
+ codex-rs/app-server/src/main.rs                       | 5 +++--
+ codex-rs/app-server/src/message_processor.rs          | 6 +++---
+ codex-rs/cli/src/doctor.rs                            | 4 ++++
+ codex-rs/cli/src/main.rs                              | 2 ++
+ codex-rs/cloud-tasks/src/lib.rs                       | 2 ++
+ codex-rs/code-mode-runtime/src/session_runtime/mod.rs | 2 +-
+ codex-rs/core/src/tools/registry.rs                   | 1 -
+ codex-rs/exec/src/main.rs                             | 2 ++
+ codex-rs/external-agent-migration/src/mcp.rs          | 5 ++---
+ codex-rs/shell-command/src/bash.rs                    | 7 ++-----
+ codex-rs/tui/src/main.rs                              | 2 ++
+ codex-rs/utils/stream-parser/src/inline_hidden_tag.rs | 2 +-
+ 14 files changed, 30 insertions(+), 19 deletions(-)
+
+diff --git a/MODULE.bazel b/MODULE.bazel
+index e1a6a7ff0563e0f31897e9d7078dd64c1dde3f74..c1acbf5611f02cadaecb599423190a6098431667 100644
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -2,7 +2,7 @@ module(name = "codex")
+ 
+ bazel_dep(name = "bazel_lib", version = "3.2.2")
+ bazel_dep(name = "bazel_skylib", version = "1.9.0")
+-bazel_dep(name = "platforms", version = "1.0.0")
++bazel_dep(name = "platforms", version = "1.1.0")
+ 
+ # Expose the public protobuf rules already used transitively by rules_rs.
+ bazel_dep(name = "protobuf", version = "34.0.bcr.1", repo_name = "com_google_protobuf")
+@@ -141,7 +141,7 @@ use_repo(osx, "macos_sdk")
+ 
+ # Needed to disable xcode...
+ bazel_dep(name = "apple_support", version = "2.1.0")
+-bazel_dep(name = "rules_cc", version = "0.2.18")
++bazel_dep(name = "rules_cc", version = "0.2.20")
+ 
+ # Windows voice jobs explicitly select the installed MSVC C toolchains.
+ cc_configure = use_extension("@rules_cc//cc:extensions.bzl", "cc_configure_extension")
+diff --git a/codex-rs/app-server/src/lib.rs b/codex-rs/app-server/src/lib.rs
+index d1a622ca8cc94ab626e8e377333c9d875cd18451..3669fbf8fc50431c84e6366f6133d2591059e834 100644
+--- a/codex-rs/app-server/src/lib.rs
++++ b/codex-rs/app-server/src/lib.rs
+@@ -1499,9 +1499,12 @@ fn test_user_config_file_from_env() -> Option<std::path::PathBuf> {
+ }
+ 
+ fn loader_overrides_with_test_user_config_file(
+-    mut loader_overrides: LoaderOverrides,
++    loader_overrides: LoaderOverrides,
+     test_user_config_file: Option<std::path::PathBuf>,
+ ) -> IoResult<LoaderOverrides> {
++    #[cfg(debug_assertions)]
++    let mut loader_overrides = loader_overrides;
++
+     #[cfg(debug_assertions)]
+     if let Some(path) = test_user_config_file {
+         let path = AbsolutePathBuf::from_absolute_path(path).map_err(|err| {
+diff --git a/codex-rs/app-server/src/main.rs b/codex-rs/app-server/src/main.rs
+index 4119cedfe413005e165ca8b00b86699dabe4458a..fa8663bd021f91a55cfb5774768ec4937c9bf582 100644
+--- a/codex-rs/app-server/src/main.rs
++++ b/codex-rs/app-server/src/main.rs
+@@ -4,7 +4,6 @@ use clap::Parser;
+ use codex_app_server::AppServerCodeModeHostArgs;
+ use codex_app_server::AppServerRuntimeOptions;
+ use codex_app_server::AppServerTransport;
+-use codex_app_server::PluginStartupTasks;
+ use codex_app_server::run_main_with_transport_options;
+ use codex_arg0::Arg0DispatchPaths;
+ use codex_arg0::arg0_dispatch_or_else;
+@@ -24,7 +23,9 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+ 
+ // Debug-only test hook: lets integration tests point the server at a temporary
+ // managed config file without writing to /etc.
++#[cfg(debug_assertions)]
+ const MANAGED_CONFIG_PATH_ENV_VAR: &str = "CODEX_APP_SERVER_MANAGED_CONFIG_PATH";
++#[cfg(debug_assertions)]
+ const DISABLE_MANAGED_CONFIG_ENV_VAR: &str = "CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG";
+ 
+ #[derive(Debug, Parser)]
+@@ -107,7 +108,7 @@ fn main() -> anyhow::Result<()> {
+         };
+         #[cfg(debug_assertions)]
+         if disable_plugin_startup_tasks_for_tests {
+-            runtime_options.plugin_startup_tasks = PluginStartupTasks::Skip;
++            runtime_options.plugin_startup_tasks = codex_app_server::PluginStartupTasks::Skip;
+         }
+         runtime_options.remote_control_startup_mode =
+             match (remote_control, remote_control_disabled) {
+diff --git a/codex-rs/app-server/src/message_processor.rs b/codex-rs/app-server/src/message_processor.rs
+index 796ecf2fc86a47c056cb934e6590c120d9836c32..e6faecd4bae75b02bc380a997237fdfefe06dcc7 100644
+--- a/codex-rs/app-server/src/message_processor.rs
++++ b/codex-rs/app-server/src/message_processor.rs
+@@ -1218,7 +1218,7 @@ impl MessageProcessor {
+                 .clients_revoke(params)
+                 .await
+                 .map(|response| Some(response.into())),
+-            ClientRequest::ConfigRequirementsRead { params: _, .. } => self
++            ClientRequest::ConfigRequirementsRead { .. } => self
+                 .config_processor
+                 .config_requirements_read()
+                 .await
+@@ -1277,7 +1277,7 @@ impl MessageProcessor {
+                 .unwatch(connection_id, params)
+                 .await
+                 .map(|response| Some(response.into())),
+-            ClientRequest::ModelProviderCapabilitiesRead { params: _, .. } => self
++            ClientRequest::ModelProviderCapabilitiesRead { .. } => self
+                 .config_processor
+                 .model_provider_capabilities_read()
+                 .await
+@@ -1686,7 +1686,7 @@ impl MessageProcessor {
+             ClientRequest::ThreadTimelineList { params, .. } => {
+                 self.thread_processor.thread_timeline_list(params).await
+             }
+-            ClientRequest::ThreadRealtimeListVoices { params: _, .. } => {
++            ClientRequest::ThreadRealtimeListVoices { .. } => {
+                 self.turn_processor.thread_realtime_list_voices().await
+             }
+             ClientRequest::ReviewStart { params, .. } => {
+diff --git a/codex-rs/cli/src/doctor.rs b/codex-rs/cli/src/doctor.rs
+index 3dc3d07b835f0272b1e91342afa63072a3a635ed..9fcd789d8c1d4a17b4b4f341eddf4bda47b40706 100644
+--- a/codex-rs/cli/src/doctor.rs
++++ b/codex-rs/cli/src/doctor.rs
+@@ -4015,6 +4015,10 @@ mod tests {
+     fn read_probe_file_rejects_unreadable_file() {
+         use std::os::unix::fs::PermissionsExt;
+ 
++        if unsafe { libc::geteuid() } == 0 {
++            return;
++        }
++
+         let file = tempfile::NamedTempFile::new().expect("create temp file");
+         std::fs::write(file.path(), "cert").expect("write temp file");
+         let mut permissions = std::fs::metadata(file.path())
+diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
+index bdd7771b3aadfd69f46698c14844a6d65e1e65ba..8ab8b00759dea1a2fb41d645826783d6e18bc195 100644
+--- a/codex-rs/cli/src/main.rs
++++ b/codex-rs/cli/src/main.rs
+@@ -1,3 +1,5 @@
++#![recursion_limit = "256"]
++
+ use clap::Args;
+ use clap::CommandFactory;
+ use clap::Parser;
+diff --git a/codex-rs/cloud-tasks/src/lib.rs b/codex-rs/cloud-tasks/src/lib.rs
+index 66436841663a58bcbd15be925d541b5d2c1325c1..1c3dea772f7b2d27cb397de9f0d3b938065397d6 100644
+--- a/codex-rs/cloud-tasks/src/lib.rs
++++ b/codex-rs/cloud-tasks/src/lib.rs
+@@ -13,7 +13,9 @@ use codex_cloud_tasks_client::TaskStatus;
+ use codex_git_utils::current_branch_name;
+ use codex_git_utils::default_branch_name;
+ use codex_http_client::ClientRouteClass;
++#[cfg(debug_assertions)]
+ use codex_http_client::HttpClientFactory;
++#[cfg(debug_assertions)]
+ use codex_http_client::OutboundProxyPolicy;
+ use codex_http_client::RouteAwareClientPool;
+ use codex_login::default_client::get_codex_user_agent;
+diff --git a/codex-rs/code-mode-runtime/src/session_runtime/mod.rs b/codex-rs/code-mode-runtime/src/session_runtime/mod.rs
+index 0d2f45392321f74fc8503b26d3275a1eb1e49dbb..9b27e72f3de4b80283049a9bbd347ea1dd68639d 100644
+--- a/codex-rs/code-mode-runtime/src/session_runtime/mod.rs
++++ b/codex-rs/code-mode-runtime/src/session_runtime/mod.rs
+@@ -153,7 +153,7 @@ impl SessionRuntime {
+     fn allocate_cell_id(&self) -> Result<CellId, Error> {
+         self.inner
+             .next_cell_id
+-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next_cell_id| {
++            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next_cell_id| {
+                 next_cell_id.checked_add(1)
+             })
+             .map(|cell_id| CellId::new(cell_id.to_string()))
+diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/registry.rs
+index 7d88650f59d9bf3cabbabfd346bbf8d9f0ca8495..9ac7b76ebd05469582f6eb78e5a4490b726854f6 100644
+--- a/codex-rs/core/src/tools/registry.rs
++++ b/codex-rs/core/src/tools/registry.rs
+@@ -13,7 +13,6 @@ use crate::memory_usage::shell_script_for_invocation;
+ use crate::session::session::Session;
+ use crate::session::turn_context::TurnContext;
+ use crate::tools::context::FunctionToolOutput;
+-use crate::tools::context::ToolCallSource;
+ use crate::tools::context::ToolCallState;
+ use crate::tools::context::ToolInvocation;
+ use crate::tools::context::ToolOutput;
+diff --git a/codex-rs/exec/src/main.rs b/codex-rs/exec/src/main.rs
+index 61eaecdd0a8526c49e798649f3810eec343200e4..41275d16f7346e92353c2fae1bf58794592cf657 100644
+--- a/codex-rs/exec/src/main.rs
++++ b/codex-rs/exec/src/main.rs
+@@ -1,3 +1,5 @@
++#![recursion_limit = "256"]
++
+ //! Entry-point for the `codex-exec` binary.
+ //!
+ //! When this CLI is invoked normally, it parses the standard `codex-exec` CLI
+diff --git a/codex-rs/external-agent-migration/src/mcp.rs b/codex-rs/external-agent-migration/src/mcp.rs
+index eb820ce247cd8642c64b997883636dd5b0e533f5..46889af75a4f5f827abf068fa7f5dc6403eaa8df 100644
+--- a/codex-rs/external-agent-migration/src/mcp.rs
++++ b/codex-rs/external-agent-migration/src/mcp.rs
+@@ -222,7 +222,8 @@ fn mcp_server_toml_table(
+         if let Some(env) = server_config.get("env").and_then(JsonValue::as_object) {
+             append_env_config(&mut table, env)?;
+         }
+-    } else if let Some(url) = server_config.get("url").and_then(json_string) {
++    } else {
++        let url = server_config.get("url").and_then(json_string)?;
+         if !matches!(
+             transport_type,
+             None | Some("http") | Some("streamable_http")
+@@ -236,8 +237,6 @@ fn mcp_server_toml_table(
+         if let Some(headers) = server_config.get("headers").and_then(JsonValue::as_object) {
+             append_header_config(&mut table, headers)?;
+         }
+-    } else {
+-        return None;
+     }
+ 
+     Some(table)
+diff --git a/codex-rs/shell-command/src/bash.rs b/codex-rs/shell-command/src/bash.rs
+index ddd5807bfce5d1a54796e7a557b77d589be14d35..d092127c556a170970f0b7971d8fa25c3a46f495 100644
+--- a/codex-rs/shell-command/src/bash.rs
++++ b/codex-rs/shell-command/src/bash.rs
+@@ -88,11 +88,8 @@ pub fn try_parse_word_only_commands_sequence(tree: &Tree, src: &str) -> Option<V
+ 
+     let mut commands = Vec::new();
+     for node in command_nodes {
+-        if let Some(words) = parse_plain_command_from_node(node, src) {
+-            commands.push(words);
+-        } else {
+-            return None;
+-        }
++        let words = parse_plain_command_from_node(node, src)?;
++        commands.push(words);
+     }
+     Some(commands)
+ }
+diff --git a/codex-rs/tui/src/main.rs b/codex-rs/tui/src/main.rs
+index 5a196d614a92b240758962ce0f07dfa60d8497be..704715702382dbd2af49e46fa64899128bf694b6 100644
+--- a/codex-rs/tui/src/main.rs
++++ b/codex-rs/tui/src/main.rs
+@@ -1,3 +1,5 @@
++#![recursion_limit = "256"]
++
+ use clap::Parser;
+ use codex_arg0::Arg0DispatchPaths;
+ use codex_arg0::arg0_dispatch_or_else;
+diff --git a/codex-rs/utils/stream-parser/src/inline_hidden_tag.rs b/codex-rs/utils/stream-parser/src/inline_hidden_tag.rs
+index 0e0d44b427b1efe75a0e87c252bf4ff9eabe2e21..ccb08d86377cb89e2adf7b5dcb3c961421996b1a 100644
+--- a/codex-rs/utils/stream-parser/src/inline_hidden_tag.rs
++++ b/codex-rs/utils/stream-parser/src/inline_hidden_tag.rs
+@@ -92,7 +92,7 @@ where
+             .iter()
+             .map(|spec| longest_suffix_prefix_len(pending, spec.open))
+             .max()
+-            .map_or(0, std::convert::identity)
++            .unwrap_or(0)
+     }
+ 
+     fn push_visible_prefix(out: &mut StreamTextChunk<ExtractedInlineTag<T>>, pending: &str) {

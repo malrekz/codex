@@ -3,9 +3,13 @@
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
+# PYTHONSAFEPATH intentionally omits the script directory. Trust only this
+# executable's resolved sibling directory, never the caller's working directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_contract import load_inventory
 
 
@@ -72,7 +76,7 @@ def load_instruction_inventory(
     bound_paths: dict[tuple[str, ...], str] = {}
 
     for asset in inventory.get("override_assets", []):
-        target = f"$CODEX_HOME/.mcr/override-instructions/{asset['target']}"
+        target = f"$CODEX_HOME/instructions/{asset['target']}"
         for binding in asset.get("config_bindings", []):
             path = tuple(binding["path"])
             kind = binding["kind"]

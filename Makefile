@@ -19,15 +19,18 @@ RUST_BINARY ?= codex
 RUST_PROFILE ?= release
 RUST_TARGET ?= x86_64-unknown-linux-gnu
 RUST_TARGET_DIR ?= $(if $(strip $(CARGO_TARGET_DIR)),$(CARGO_TARGET_DIR),codex-rs/target)
-PACKAGE_CARGO_FLAGS ?= --manifest-path $(RUST_MANIFEST_PATH) --locked --release -p $(RUST_PACKAGE) --bin $(RUST_BINARY)
-PACKAGE_BINARY_PATH ?= $(RUST_TARGET_DIR)/$(RUST_PROFILE)/$(RUST_BINARY)
+PACKAGE_CARGO_FLAGS ?= --manifest-path $(RUST_MANIFEST_PATH) --locked --target $(RUST_TARGET) --release -p $(RUST_PACKAGE) --bin $(RUST_BINARY)
+PACKAGE_BINARY_PATH ?= $(RUST_TARGET_DIR)/$(RUST_TARGET)/$(RUST_PROFILE)/$(RUST_BINARY)
 
 RELEASE_BUILD_SCRIPT ?= $(REPO_ROOT)/scripts/release/build-codex.sh
 RELEASE_BUILD_ROOT ?= /pool/build/codex
 RELEASE_CACHE_ROOT ?= /pool/cache/codex
 RELEASE_TARGET ?= $(RUST_TARGET)
-RELEASE_TARGET_CPU ?= skylake
-RELEASE_TOOLCHAIN ?= nightly
+RELEASE_TARGET_CPU ?= x86-64
+RELEASE_LINKER ?= auto
+RELEASE_CLANG ?=
+RELEASE_LINKER_PATH ?=
+RELEASE_TOOLCHAIN ?= $(shell python3 -c 'import tomllib; print(tomllib.load(open("codex-rs/rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
 RELEASE_BAZEL_TARGET ?= //bazel/release:release-binaries
 RELEASE_JOBS ?=
 # Keep memory-heavy Cargo release rustc processes serialized by default.
@@ -38,7 +41,7 @@ RELEASE_CARGO_JOBS ?= 1
 RELEASE_CARGO_LTO ?= thin
 RELEASE_CARGO_OPT_LEVEL ?= 3
 RELEASE_CARGO_DEBUG ?= none
-RELEASE_CARGO_CODEGEN_UNITS ?= 4
+RELEASE_CARGO_CODEGEN_UNITS ?= 1
 RELEASE_RUSTC_THREADS ?= 1
 RELEASE_BASE_REF ?= mcr/main
 VERSION ?=
@@ -56,6 +59,13 @@ RELEASE_BUILD_ARGS := --comp "$(COMP)" \
 	--target "$(RELEASE_TARGET)" \
 	--target-cpu "$(RELEASE_TARGET_CPU)"
 ifneq ($(filter both cargo,$(strip $(COMP))),)
+RELEASE_BUILD_ARGS += --linker "$(RELEASE_LINKER)"
+ifneq ($(strip $(RELEASE_CLANG)),)
+RELEASE_BUILD_ARGS += --clang "$(RELEASE_CLANG)"
+endif
+ifneq ($(strip $(RELEASE_LINKER_PATH)),)
+RELEASE_BUILD_ARGS += --linker-path "$(RELEASE_LINKER_PATH)"
+endif
 ifneq ($(strip $(RELEASE_TOOLCHAIN)),)
 RELEASE_BUILD_ARGS += --toolchain "$(RELEASE_TOOLCHAIN)"
 endif

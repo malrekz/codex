@@ -6,10 +6,11 @@ codex-code-mode-host
 codex-exec
 codex-file-search
 codex-linux-sandbox
-codex-mcp-server
+codex-network-proxy
 codex-responses-api-proxy
 codex-stdio-to-uds
 codex-tui
+codex-voice-host
 codex-write-config-schema
 custom_ca_probe
 exec-server

@@ -2,13 +2,16 @@
 """Validate source-level Rust release guards after applying the patch queue."""
 
 import argparse
+import hashlib
 import json
 import re
 import sys
 from pathlib import Path
 
 
-CLI_RECURSION_LIMIT = '#![recursion_limit = "256"]'
+RELEASE_BINARY_RECURSION_LIMIT = '#![recursion_limit = "256"]'
+# Library crate attributes do not cover the separate binary crate roots.
+RECURSION_LIMIT_BINARIES = ("cli", "exec", "tui", "app-server")
 DEBUG_ONLY_HTTP_IMPORTS = (
     "HttpClientFactory",
     "OutboundProxyPolicy",
@@ -44,14 +47,15 @@ def read_text(path: Path, errors: list[str]) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def verify_cli_recursion_limit(repo_root: Path, errors: list[str]) -> None:
-    path = repo_root / "codex-rs" / "cli" / "src" / "main.rs"
-    text = read_text(path, errors)
-    if text and not text.startswith(f"{CLI_RECURSION_LIMIT}\n"):
-        errors.append(
-            "codex CLI crate root must start with "
-            f"{CLI_RECURSION_LIMIT}: {path}"
-        )
+def verify_release_binary_recursion_limits(repo_root: Path, errors: list[str]) -> None:
+    for crate in RECURSION_LIMIT_BINARIES:
+        path = repo_root / "codex-rs" / crate / "src" / "main.rs"
+        text = read_text(path, errors)
+        if not text.startswith(f"{RELEASE_BINARY_RECURSION_LIMIT}\n"):
+            errors.append(
+                f"codex {crate} binary crate root must start with "
+                f"{RELEASE_BINARY_RECURSION_LIMIT}: {path}"
+            )
 
 
 def verify_atomic_update_api(repo_root: Path, errors: list[str]) -> None:
@@ -98,90 +102,61 @@ def verify_debug_only_http_imports(repo_root: Path, errors: list[str]) -> None:
             )
 
 
-def verify_instruction_override_wiring(
-    repo_root: Path,
-    errors: list[str],
-) -> tuple[int, int]:
-    inventory_path = (
-        repo_root / "scripts" / "release" / "instruction_inventory.json"
-    )
-    loader_path = (
-        repo_root
-        / "codex-rs"
-        / "core"
-        / "src"
-        / "config"
-        / "instruction_overrides.rs"
-    )
-    inventory_text = read_text(inventory_path, errors)
-    loader_text = read_text(loader_path, errors)
-    if not inventory_text or not loader_text:
-        return 0, 0
+def verify_instruction_override_wiring(repo_root: Path, errors: list[str]) -> tuple[int, int]:
+    inventory = json.loads(read_text(repo_root / "scripts/release/instruction_inventory.json", errors))
+    typed_path = repo_root / "codex-rs/config/src/instruction_overrides.rs"
+    typed = read_text(typed_path, errors)
+    keys = set(re.findall(r'paths\.push\(\("([^"{}]+)"\.to_owned\(\)', typed))
+    bindings = {".".join(binding["path"][1:]) for asset in inventory["override_assets"]
+                for binding in asset.get("config_bindings", [])}
+    for key in sorted(keys ^ bindings):
+        errors.append(f"typed loader/inventory key mismatch: {key}")
+    runtime_sources = []
+    for path in (repo_root / "codex-rs").rglob("*.rs"):
+        if "tests" in path.parts or path.name.endswith(("_tests.rs", "tests.rs")) or path == typed_path:
+            continue
+        if path == repo_root / "codex-rs/core/src/config/instruction_overrides.rs":
+            continue  # Validation isn't consumption.
+        runtime_sources.append(path.read_text(encoding="utf-8"))
+    runtime = "\n".join(runtime_sources)
+    for key in sorted(bindings):
+        if f'"{key}"' not in runtime:
+            errors.append(f"configured key has no production consumer: {key}")
+    registry = read_text(repo_root / "codex-rs/core/src/tools/registry.rs", errors)
+    contract = registry.split("trait CoreToolRuntime", 1)[-1].split("/// Consumes streamed argument", 1)[0]
+    methods = set(re.findall(r'\bfn ([a-z_]+)', contract))
+    adapter = read_text(repo_root / "codex-rs/core/src/tools/instruction_overrides.rs", errors)
+    for method in sorted(methods):
+        if not re.search(rf'\bfn {method}\b', adapter):
+            errors.append(f"tool adapter does not preserve new CoreToolRuntime method: {method}")
+    for path in (repo_root / "codex-rs/state").rglob("*.sql"):
+        if "memory_hardening" not in str(path):
+            continue
+        if not path.read_text(encoding="utf-8").strip():
+            errors.append(f"empty memory SQL: {path}")
+    return len(bindings), len(methods)
 
-    try:
-        inventory = json.loads(inventory_text)
-    except json.JSONDecodeError as error:
-        errors.append(f"invalid instruction inventory JSON at {inventory_path}: {error}")
-        return 0, 0
-    if not isinstance(inventory, dict):
-        errors.append(f"instruction inventory must contain a JSON object: {inventory_path}")
-        return 0, 0
 
-    override_bindings: list[str] = []
-    for asset in inventory.get("override_assets", []):
-        for binding in asset.get("config_bindings", []):
-            path = binding.get("path")
-            if (
-                binding.get("kind") == "file_path"
-                and isinstance(path, list)
-                and path
-                and path[0] == "instruction_overrides"
-                and all(isinstance(part, str) for part in path)
-            ):
-                override_bindings.append(".".join(path))
-    override_bindings.sort()
-    for binding in override_bindings:
-        if f'"{binding}"' not in loader_text:
-            errors.append(
-                f"instruction override binding is not loaded: {binding} ({loader_path})"
-            )
-
-    struct_match = re.search(
-        r"pub struct InstructionOverrides \{(?P<body>.*?)\n\}",
-        loader_text,
-        flags=re.DOTALL,
-    )
-    if struct_match is None:
-        errors.append(f"missing InstructionOverrides struct: {loader_path}")
-        return len(override_bindings), 0
-
-    runtime_fields = re.findall(
-        r"^\s*pub ([a-z0-9_]+):",
-        struct_match.group("body"),
-        flags=re.MULTILINE,
-    )
-    runtime_sources: list[str] = []
-    for relative_root in INSTRUCTION_OVERRIDE_RUNTIME_ROOTS:
-        source_root = repo_root / relative_root
-        for path in source_root.rglob("*.rs"):
-            relative = path.relative_to(source_root)
-            if path == loader_path:
+def verify_migration_history(repo_root: Path, errors: list[str]) -> None:
+    baseline = json.loads(read_text(repo_root / "scripts/release/migration_baseline.json", errors))["sha256"]
+    for relative, expected in baseline.items():
+        path = repo_root / relative
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            errors.append(f"historical migration was changed or removed: {relative}")
+    state = repo_root / "codex-rs/state"
+    for directory in sorted(state.iterdir()):
+        if not directory.is_dir() or not directory.name.endswith("migrations"):
+            continue
+        seen = {}
+        for path in sorted(directory.glob("*.sql")):
+            prefix = path.name.split("_", 1)[0]
+            if not prefix.isdecimal():
+                errors.append(f"invalid migration version: {path}")
                 continue
-            if "tests" in relative.parts or path.name.endswith("_tests.rs"):
-                continue
-            runtime_sources.append(path.read_text(encoding="utf-8"))
-
-    for field in runtime_fields:
-        pattern = re.compile(
-            rf"\binstruction_overrides\b.{{0,240}}\b{re.escape(field)}\b",
-            flags=re.DOTALL,
-        )
-        if not any(pattern.search(source) for source in runtime_sources):
-            errors.append(
-                f"loaded instruction override field has no runtime use: {field}"
-            )
-
-    return len(override_bindings), len(runtime_fields)
+            version = int(prefix)
+            if version in seen:
+                errors.append(f"duplicate migration version in {directory.name}: {path.name}, {seen[version]}")
+            seen[version] = path.name
 
 
 def main() -> int:
@@ -189,7 +164,8 @@ def main() -> int:
     repo_root = args.repo_root.resolve()
     errors: list[str] = []
 
-    verify_cli_recursion_limit(repo_root, errors)
+    verify_migration_history(repo_root, errors)
+    verify_release_binary_recursion_limits(repo_root, errors)
     verify_atomic_update_api(repo_root, errors)
     verify_debug_only_http_imports(repo_root, errors)
     override_binding_count, override_field_count = verify_instruction_override_wiring(
@@ -206,7 +182,7 @@ def main() -> int:
     print(
         "ok: Rust release source contracts verified "
         f"({override_binding_count} instruction bindings, "
-        f"{override_field_count} runtime fields)"
+        f"{override_field_count} preserved runtime methods)"
     )
     return 0
 

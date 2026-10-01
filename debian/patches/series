@@ -1,7 +1,6 @@
-0001-release-add-instruction-override-surfaces.patch
-0002-release-wire-instruction-override-plumbing.patch
-0003-release-add-composer-prompt-picker.patch
-0004-release-fold-in-compatibility-cleanups.patch
-0010-release-raise-rust-recursion-limits.patch
-0011-release-wire-hierarchical-agent-instructions.patch
-0012-release-restore-bazel-rule-and-align-deps.patch
+0001-config-add-typed-per-session-instruction-overrides-a.patch
+0002-core-wire-bounded-executor-loaded-steering-overrides.patch
+0003-memory-preserve-migration-history-and-harden-owned-m.patch
+0004-goals-select-steering-templates-without-changing-run.patch
+0005-tui-restore-bounded-prompt-picker-without-submitting.patch
+0006-build-rebase-remaining-compiler-and-Bazel-compatibil.patch

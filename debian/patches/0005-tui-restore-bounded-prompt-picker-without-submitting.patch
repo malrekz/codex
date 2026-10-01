@@ -1,0 +1,643 @@
+From 15501d08338129385b93eb3621a02e7449cac901 Mon Sep 17 00:00:00 2001
+From: Fork patch maintenance <fork-maintenance@localhost>
+Date: Wed, 30 Sep 2026 18:52:22 +0000
+Subject: [PATCH 5/6] tui: restore bounded prompt picker without submitting or
+ reverting new UI
+
+Draft replacement uses the current BottomPane setter, which already requests
+redraw. Do not call the removed ChatWidget plan-mode nudge hook. Cover picker
+dispatch and editable, unsubmitted draft insertion in Default and Plan modes.
+
+---
+ codex-rs/tui/src/app/event_dispatch.rs             |   3 +
+ codex-rs/tui/src/app/tests/transcript_composer.rs  |  53 ++++
+ codex-rs/tui/src/app_backtrack.rs                  |   2 +-
+ codex-rs/tui/src/app_event.rs                      |   3 +
+ codex-rs/tui/src/chatwidget.rs                     |   7 +
+ codex-rs/tui/src/chatwidget/slash_dispatch.rs      |  59 +++-
+ .../tui/src/chatwidget/tests/slash_commands.rs     |  28 ++
+ codex-rs/tui/src/lib.rs                            |   1 +
+ codex-rs/tui/src/prompt_files.rs                   | 310 +++++++++++++++++++++
+ codex-rs/tui/src/slash_command.rs                  |   4 +
+ 10 files changed, 468 insertions(+), 2 deletions(-)
+ create mode 100644 codex-rs/tui/src/prompt_files.rs
+
+diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event_dispatch.rs
+index 01c9626029b6c9c009a680351659380fbd8644dd..0f7645b178a2b2179b52d4f947758aa302d7f6ad 100644
+--- a/codex-rs/tui/src/app/event_dispatch.rs
++++ b/codex-rs/tui/src/app/event_dispatch.rs
+@@ -2990,6 +2990,9 @@ impl App {
+             AppEvent::OpenReviewCustomPrompt => {
+                 self.chat_widget.show_review_custom_prompt();
+             }
++            AppEvent::SetComposerText { text } => {
++                self.chat_widget.set_composer_text(text, Vec::new(), Vec::new());
++            }
+             AppEvent::SubmitUserMessageWithMode {
+                 text,
+                 collaboration_mode,
+diff --git a/codex-rs/tui/src/app/tests/transcript_composer.rs b/codex-rs/tui/src/app/tests/transcript_composer.rs
+index 7fe87885854fe63fdfc55bd6ef69e2ea90b0e38f..397f70012f3cd46a1a57fb37d7df0aeea781d804 100644
+--- a/codex-rs/tui/src/app/tests/transcript_composer.rs
++++ b/codex-rs/tui/src/app/tests/transcript_composer.rs
+@@ -11,6 +11,59 @@ use crossterm::event::KeyEvent;
+ use crossterm::event::KeyModifiers;
+ use pretty_assertions::assert_eq;
+ 
++#[tokio::test]
++async fn saved_prompt_event_replaces_draft_without_submitting_or_changing_mode() -> Result<()> {
++    let (mut app, _app_event_rx, mut op_rx) = make_test_app_with_channels().await;
++    let mut app_server = start_config_write_test_app_server(&app).await?;
++    let mut tui = crate::tui::test_support::make_test_tui()?;
++
++    for mode in [ModeKind::Default, ModeKind::Plan] {
++        app.chat_widget.set_collaboration_mask(CollaborationModeMask {
++            name: "Test mode".to_string(),
++            mode: Some(mode),
++            model: None,
++            reasoning_effort: None,
++            developer_instructions: None,
++        });
++        assert_eq!(app.chat_widget.active_collaboration_mode_kind(), mode);
++        app.chat_widget
++            .apply_external_edit("existing draft".to_string());
++        while op_rx.try_recv().is_ok() {}
++
++        app.handle_event(
++            &mut tui,
++            &mut app_server,
++            AppEvent::SetComposerText {
++                text: "!echo saved prompt".to_string(),
++            },
++        )
++        .await?;
++
++        assert_eq!(
++            (
++                app.chat_widget.composer_text_with_pending(),
++                app.chat_widget.active_collaboration_mode_kind(),
++            ),
++            ("!echo saved prompt".to_string(), mode),
++        );
++        assert!(!app.chat_widget.is_task_running_for_test());
++        assert!(matches!(
++            op_rx.try_recv(),
++            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
++        ));
++        app.chat_widget.insert_str(" edited");
++        assert_eq!(
++            app.chat_widget.composer_text_with_pending(),
++            "!echo saved prompt edited"
++        );
++        assert!(matches!(
++            op_rx.try_recv(),
++            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
++        ));
++    }
++    Ok(())
++}
++
+ fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
+     buffer
+         .content()
+diff --git a/codex-rs/tui/src/app_backtrack.rs b/codex-rs/tui/src/app_backtrack.rs
+index 4e63f0caef246cefd3be87e9cd082449a38cacd1..99d12eea4d6eda6ceb9535453f5b7c431aeb2b7f 100644
+--- a/codex-rs/tui/src/app_backtrack.rs
++++ b/codex-rs/tui/src/app_backtrack.rs
+@@ -598,7 +598,7 @@ pub(crate) fn backtrack_revert_before_turn_id(
+         }
+     }
+ 
+-    bail!("the selected prompt was not found in the persisted thread")
++    bail!("the selected prompt was not found in the persisted thread");
+ }
+ 
+ /// Returns whether a turn is the reconstructed inline-review child with duplicated prompt inputs.
+diff --git a/codex-rs/tui/src/app_event.rs b/codex-rs/tui/src/app_event.rs
+index dfedc797338421bdba2dd741d0894f2f6d0cc23a..8264b65db8a1929ded322d79c2d2fcec57374105 100644
+--- a/codex-rs/tui/src/app_event.rs
++++ b/codex-rs/tui/src/app_event.rs
+@@ -1473,6 +1473,9 @@ pub(crate) enum AppEvent {
+     /// Open the custom prompt option from the review popup.
+     OpenReviewCustomPrompt,
+ 
++    /// Insert a saved prompt without submitting it or executing anything.
++    SetComposerText { text: String },
++
+     /// Submit a user message with an explicit collaboration mask.
+     SubmitUserMessageWithMode {
+         text: String,
+diff --git a/codex-rs/tui/src/chatwidget.rs b/codex-rs/tui/src/chatwidget.rs
+index 021694a5c5ee049fa8c018426f697221b1ebfe98..770a2e9f35f059b0027835b3541026f6ff50b79d 100644
+--- a/codex-rs/tui/src/chatwidget.rs
++++ b/codex-rs/tui/src/chatwidget.rs
+@@ -1745,6 +1745,13 @@ impl ChatWidget {
+         self.bottom_pane.insert_str(text);
+     }
+ 
++    /// Replace the draft explicitly selected by the operator; do not send it.
++    pub(crate) fn set_composer_text(
++        &mut self, text: String, text_elements: Vec<TextElement>, local_image_paths: Vec<PathBuf>,
++    ) {
++        self.bottom_pane.set_composer_text(text, text_elements, local_image_paths);
++    }
++
+     pub(crate) fn set_remote_image_urls(&mut self, remote_image_urls: Vec<String>) {
+         self.bottom_pane.set_remote_image_urls(remote_image_urls);
+     }
+diff --git a/codex-rs/tui/src/chatwidget/slash_dispatch.rs b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
+index 5546acb9555580bc8476ec2ef7446815fcd7f856..40ad5363c2648b7d6f06ae1c1f087b8777f8bba5 100644
+--- a/codex-rs/tui/src/chatwidget/slash_dispatch.rs
++++ b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
+@@ -16,6 +16,7 @@ use crate::bottom_pane::slash_commands::SlashCommandItem;
+ use crate::bottom_pane::slash_commands::find_slash_command;
+ use crate::goal_display::GOAL_USAGE;
+ use crate::goal_files::GoalDraft;
++use crate::prompt_files;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ enum SlashCommandDispatchSource {
+@@ -129,6 +130,60 @@ impl ChatWidget {
+         self.request_side_conversation(parent_thread_id, /*user_message*/ None);
+     }
+ 
++    fn open_prompt_picker(&mut self) {
++        let prompts = prompt_files::discover_prompt_files(self.config.codex_home.as_path());
++        if prompts.is_empty() {
++            self.add_info_message(
++                "No saved prompts found.".to_string(),
++                Some(
++                    "Create Markdown files in `$CODEX_HOME/.prompt` with an optional top HTML comment for the picker description.".to_string(),
++                ),
++            );
++            return;
++        }
++
++        let items = prompts
++            .into_iter()
++            .map(|prompt| {
++                let description = prompt
++                    .description
++                    .clone()
++                    .or_else(|| prompt.disabled_reason.clone())
++                    .unwrap_or_else(|| "Insert prompt into composer".to_string());
++                let actions = prompt
++                    .content
++                    .into_iter()
++                    .map(|text| {
++                        let action: SelectionAction = Box::new(move |tx| {
++                            tx.send(AppEvent::SetComposerText { text: text.clone() });
++                        });
++                        action
++                    })
++                    .collect::<Vec<_>>();
++                SelectionItem {
++                    name: prompt.name.clone(),
++                    description: Some(description),
++                    actions,
++                    dismiss_on_select: true,
++                    is_disabled: prompt.disabled_reason.is_some(),
++                    disabled_reason: prompt.disabled_reason,
++                    search_value: Some(prompt.name),
++                    ..Default::default()
++                }
++            })
++            .collect();
++
++        self.bottom_pane.show_selection_view(SelectionViewParams {
++            title: Some("Select a prompt".to_string()),
++            subtitle: Some("Load prompt text from `$CODEX_HOME/.prompt`".to_string()),
++            footer_hint: Some(standard_popup_hint_line()),
++            items,
++            is_searchable: true,
++            search_placeholder: Some("Type to search prompts".to_string()),
++            ..Default::default()
++        });
++    }
++
+     fn emit_raw_output_mode_changed(&self, enabled: bool) {
+         self.app_event_tx
+             .send(AppEvent::RawOutputModeChanged { enabled });
+@@ -287,9 +342,10 @@ impl ChatWidget {
+                 self.app_event_tx
+                     .send(AppEvent::OpenDesktopThread { thread_id });
+             }
++            SlashCommand::Prompt => self.open_prompt_picker(),
+             SlashCommand::Init => {
+                 const INIT_PROMPT: &str = include_str!("../../assets/prompt_for_init_command.md");
+-                self.submit_user_message(INIT_PROMPT.to_string().into());
++                self.submit_user_message(self.config.instruction_overrides.text("tui.init_instructions_file", INIT_PROMPT).to_owned().into());
+             }
+             SlashCommand::Compact => {
+                 if self.blocks_direct_input {
+@@ -1260,6 +1316,7 @@ impl ChatWidget {
+                 }
+             }
+             SlashCommand::Feedback
++            | SlashCommand::Prompt
+             | SlashCommand::Warnings
+             | SlashCommand::Export
+             | SlashCommand::New
+diff --git a/codex-rs/tui/src/chatwidget/tests/slash_commands.rs b/codex-rs/tui/src/chatwidget/tests/slash_commands.rs
+index 5cada9f2f8317ea04348deb1df69c62531794daf..1b9104b1db5a014595b370ae4eb57de0809d5b5a 100644
+--- a/codex-rs/tui/src/chatwidget/tests/slash_commands.rs
++++ b/codex-rs/tui/src/chatwidget/tests/slash_commands.rs
+@@ -106,6 +106,34 @@ fn next_copy_selection(
+     selection
+ }
+ 
++#[tokio::test]
++async fn prompt_picker_selects_a_draft_without_submitting() {
++    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
++    let prompt_dir = crate::prompt_files::prompt_files_dir(&chat.config.codex_home);
++    std::fs::create_dir(&prompt_dir).expect("create prompt directory");
++    std::fs::write(
++        prompt_dir.join("saved.md"),
++        "<!-- Saved prompt -->\n!echo saved prompt",
++    )
++    .expect("write saved prompt");
++    chat.bottom_pane
++        .set_composer_text("existing draft".to_string(), Vec::new(), Vec::new());
++    while rx.try_recv().is_ok() {}
++    while op_rx.try_recv().is_ok() {}
++
++    chat.dispatch_command(SlashCommand::Prompt);
++    assert!(chat.has_active_view());
++    chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
++
++    match rx.try_recv() {
++        Ok(AppEvent::SetComposerText { text }) => assert_eq!(text, "!echo saved prompt"),
++        other => panic!("expected saved prompt draft event, got {other:?}"),
++    }
++    assert!(!chat.has_active_view());
++    assert_eq!(chat.bottom_pane.composer_text(), "existing draft");
++    assert_matches!(op_rx.try_recv(), Err(TryRecvError::Empty));
++}
++
+ #[tokio::test]
+ async fn service_tier_commands_lowercase_catalog_names() {
+     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(Some("gpt-5.5")).await;
+diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
+index b72a33c77640a410e5cc26dd46f0ee9fcb647258..e17138d656a301f9d24130f15542026e6cf2af55 100644
+--- a/codex-rs/tui/src/lib.rs
++++ b/codex-rs/tui/src/lib.rs
+@@ -180,6 +180,7 @@ mod named_session_lookup;
+ mod notifications;
+ #[cfg(any(not(debug_assertions), test))]
+ mod npm_registry;
++mod prompt_files;
+ pub(crate) mod onboarding;
+ mod oss_selection;
+ mod pager_overlay;
+diff --git a/codex-rs/tui/src/prompt_files.rs b/codex-rs/tui/src/prompt_files.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2fc0f1444aadfbc45a8840b3f4505fab344527b6
+--- /dev/null
++++ b/codex-rs/tui/src/prompt_files.rs
+@@ -0,0 +1,310 @@
++use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
++use std::fs;
++use std::io;
++use std::io::Read;
++#[cfg(unix)]
++use std::os::unix::fs::OpenOptionsExt;
++use std::path::Path;
++use std::path::PathBuf;
++
++pub(crate) const PROMPT_FILES_DIR_NAME: &str = ".prompt";
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub(crate) struct PromptFile {
++    pub(crate) name: String,
++    pub(crate) description: Option<String>,
++    pub(crate) content: Option<String>,
++    pub(crate) disabled_reason: Option<String>,
++}
++
++pub(crate) fn prompt_files_dir(codex_home: &Path) -> PathBuf {
++    codex_home.join(PROMPT_FILES_DIR_NAME)
++}
++
++const MAX_FILES: usize = 128;
++const MAX_DIRECTORY_ENTRIES: usize = 4096;
++const MAX_FILE_BYTES: usize = MAX_USER_INPUT_TEXT_CHARS * 4 + 16 * 1024;
++const MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
++
++fn diagnostic(reason: &str) -> Vec<PromptFile> {
++    vec![PromptFile {
++        name: "Prompt inventory".to_owned(), description: None, content: None,
++        disabled_reason: Some(reason.to_owned()),
++    }]
++}
++
++pub(crate) fn discover_prompt_files(codex_home: &Path) -> Vec<PromptFile> {
++    let dir = prompt_files_dir(codex_home);
++    match fs::symlink_metadata(&dir) {
++        Ok(metadata) if metadata.is_dir() => {},
++        Ok(_) => return diagnostic("The .prompt directory must not be a symlink or special file."),
++        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
++        Err(_) => return diagnostic("The .prompt directory could not be inspected."),
++    }
++    let Ok(entries) = fs::read_dir(&dir) else {
++        return diagnostic("The .prompt directory could not be read.");
++    };
++    let mut paths = Vec::new();
++    for (index, entry) in entries.enumerate() {
++        if index >= MAX_DIRECTORY_ENTRIES {
++            return diagnostic("The .prompt directory exceeds the 4096-entry discovery limit.");
++        }
++        let Ok(entry) = entry else {
++            return diagnostic("A .prompt directory entry could not be read.");
++        };
++        let path = entry.path();
++        if is_markdown_file(&path) {
++            paths.push(path);
++            if paths.len() > MAX_FILES {
++                return diagnostic("The .prompt directory exceeds the 128-prompt limit.");
++            }
++        }
++    }
++    paths.sort();
++    let mut prompts = Vec::new();
++    let mut remaining = MAX_TOTAL_BYTES;
++    for path in paths {
++        let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else { continue; };
++        let (description, content, disabled_reason) = match read_prompt_file(&path, &mut remaining) {
++            Ok(file_text) => {
++                let (description, prompt_text) = split_prompt_description(&file_text);
++                if prompt_text.trim().is_empty() {
++                    (description, None, Some("Prompt is empty after removing the description comment.".to_owned()))
++                } else if prompt_text.chars().count() > MAX_USER_INPUT_TEXT_CHARS {
++                    (description, None, Some(format!("Prompt exceeds the maximum composer length of {MAX_USER_INPUT_TEXT_CHARS} characters.")))
++                } else {
++                    (description, Some(prompt_text), None)
++                }
++            }
++            Err(error) => (None, None, Some(format!("Prompt could not be read: {error}"))),
++        };
++        prompts.push(PromptFile { name: name.to_owned(), description, content, disabled_reason });
++    }
++    prompts.sort_by(|left, right| left.name.cmp(&right.name));
++    let mut duplicate_names = std::collections::BTreeSet::new();
++    for pair in prompts.windows(2) {
++        if pair[0].name == pair[1].name { duplicate_names.insert(pair[0].name.clone()); }
++    }
++    for prompt in &mut prompts {
++        if duplicate_names.contains(&prompt.name) {
++            prompt.content = None;
++            prompt.disabled_reason = Some("Duplicate prompt name; rename one of the Markdown files.".to_owned());
++        }
++    }
++    prompts
++}
++
++fn read_prompt_file(path: &Path, remaining: &mut usize) -> io::Result<String> {
++    let metadata = fs::symlink_metadata(path)?;
++    if !metadata.is_file() {
++        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a regular non-symlink file"));
++    }
++    let limit = MAX_FILE_BYTES.min(*remaining);
++    if metadata.len() > limit as u64 {
++        return Err(io::Error::new(io::ErrorKind::InvalidInput, "prompt exceeds the per-file or total byte limit"));
++    }
++    let mut options = fs::OpenOptions::new();
++    options.read(true);
++    // Avoid both symlink replacement and a blocking FIFO substituted after metadata lookup.
++    #[cfg(unix)]
++    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
++    let file = options.open(path)?;
++    if !file.metadata()?.is_file() {
++        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a regular file"));
++    }
++    let mut bytes = Vec::new();
++    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
++    if bytes.len() > limit {
++        return Err(io::Error::new(io::ErrorKind::InvalidInput, "prompt grew beyond the byte limit"));
++    }
++    *remaining -= bytes.len();
++    let text = String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "prompt must be UTF-8"))?;
++    if text.contains('\0') {
++        return Err(io::Error::new(io::ErrorKind::InvalidData, "prompt must not contain NUL bytes"));
++    }
++    Ok(text)
++}
++
++fn is_markdown_file(path: &Path) -> bool {
++    path.extension()
++        .and_then(|ext| ext.to_str())
++        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
++}
++
++fn split_prompt_description(file_text: &str) -> (Option<String>, String) {
++    let Some(comment_body) = file_text.strip_prefix("<!--") else {
++        return (None, file_text.to_string());
++    };
++    let Some(comment_end) = comment_body.find("-->") else {
++        return (None, file_text.to_string());
++    };
++
++    let raw_description = &comment_body[..comment_end];
++    let description = normalize_description(raw_description);
++    let remaining = &comment_body[comment_end + 3..];
++    let prompt_text = remaining
++        .strip_prefix("\r\n")
++        .or_else(|| remaining.strip_prefix('\n'))
++        .or_else(|| remaining.strip_prefix('\r'))
++        .unwrap_or(remaining)
++        .to_string();
++    (description, prompt_text)
++}
++
++fn normalize_description(raw_description: &str) -> Option<String> {
++    let normalized = raw_description
++        .lines()
++        .map(str::trim)
++        .filter(|line| !line.is_empty())
++        .collect::<Vec<_>>()
++        .join(" ");
++    (!normalized.is_empty()).then(|| normalized.chars().take(512).collect())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::PROMPT_FILES_DIR_NAME;
++    use super::discover_prompt_files;
++    use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
++    use pretty_assertions::assert_eq;
++    use std::fs;
++    use tempfile::tempdir;
++
++    #[test]
++    fn discover_prompt_files_lists_markdown_without_extensions() {
++        let codex_home = tempdir().expect("temp codex home");
++        let prompt_dir = codex_home.path().join(PROMPT_FILES_DIR_NAME);
++        fs::create_dir_all(&prompt_dir).expect("create prompt dir");
++        fs::write(prompt_dir.join("zeta.md"), "zeta").expect("write zeta");
++        fs::write(prompt_dir.join("alpha.md"), "alpha").expect("write alpha");
++        fs::write(prompt_dir.join("skip.txt"), "skip").expect("write txt");
++
++        let prompts = discover_prompt_files(codex_home.path());
++
++        assert_eq!(
++            prompts
++                .into_iter()
++                .map(|prompt| {
++                    (
++                        prompt.name,
++                        prompt.description,
++                        prompt.content,
++                        prompt.disabled_reason,
++                    )
++                })
++                .collect::<Vec<_>>(),
++            vec![
++                ("alpha".to_string(), None, Some("alpha".to_string()), None),
++                ("zeta".to_string(), None, Some("zeta".to_string()), None),
++            ]
++        );
++    }
++
++    #[test]
++    fn discover_prompt_files_uses_top_html_comment_as_description() {
++        let codex_home = tempdir().expect("temp codex home");
++        let prompt_dir = codex_home.path().join(PROMPT_FILES_DIR_NAME);
++        fs::create_dir_all(&prompt_dir).expect("create prompt dir");
++        fs::write(
++            prompt_dir.join("review.md"),
++            "<!-- Review current diff for regressions. -->\nReview this diff.\n",
++        )
++        .expect("write prompt");
++
++        let prompts = discover_prompt_files(codex_home.path());
++
++        assert_eq!(prompts.len(), 1);
++        assert_eq!(prompts[0].name, "review");
++        assert_eq!(
++            prompts[0].description.as_deref(),
++            Some("Review current diff for regressions.")
++        );
++        assert_eq!(prompts[0].content.as_deref(), Some("Review this diff.\n"));
++        assert_eq!(prompts[0].disabled_reason, None);
++    }
++
++    #[test]
++    fn discover_prompt_files_disables_empty_prompt_after_comment() {
++        let codex_home = tempdir().expect("temp codex home");
++        let prompt_dir = codex_home.path().join(PROMPT_FILES_DIR_NAME);
++        fs::create_dir_all(&prompt_dir).expect("create prompt dir");
++        fs::write(prompt_dir.join("empty.md"), "<!-- Description only -->\n")
++            .expect("write prompt");
++
++        let prompts = discover_prompt_files(codex_home.path());
++
++        assert_eq!(prompts.len(), 1);
++        assert_eq!(prompts[0].name, "empty");
++        assert_eq!(prompts[0].content, None);
++        assert_eq!(
++            prompts[0].disabled_reason.as_deref(),
++            Some("Prompt is empty after removing the description comment.")
++        );
++    }
++
++    #[test]
++    fn discover_prompt_files_marks_oversized_prompts_disabled() {
++        let codex_home = tempdir().expect("temp codex home");
++        let prompt_dir = codex_home.path().join(PROMPT_FILES_DIR_NAME);
++        fs::create_dir_all(&prompt_dir).expect("create prompt dir");
++        let oversized = format!(
++            "<!-- desc -->\n{}",
++            "x".repeat(MAX_USER_INPUT_TEXT_CHARS + 1)
++        );
++        fs::write(prompt_dir.join("oversized.md"), oversized).expect("write oversized");
++
++        let prompts = discover_prompt_files(codex_home.path());
++
++        assert_eq!(prompts.len(), 1);
++        assert_eq!(prompts[0].name, "oversized");
++        assert_eq!(prompts[0].content, None);
++        assert_eq!(
++            prompts[0].disabled_reason,
++            Some(format!(
++                "Prompt exceeds the maximum composer length of {MAX_USER_INPUT_TEXT_CHARS} characters."
++            ))
++        );
++    }
++    #[test]
++    fn duplicate_names_and_nul_content_are_disabled() {
++        let home = tempdir().expect("home");
++        let directory = home.path().join(PROMPT_FILES_DIR_NAME);
++        fs::create_dir(&directory).expect("directory");
++        fs::write(directory.join("same.md"), "one").expect("file");
++        fs::write(directory.join("same.MD"), "two").expect("file");
++        fs::write(directory.join("nul.md"), b"bad\0text").expect("file");
++        let prompts = discover_prompt_files(home.path());
++        assert_eq!(prompts.len(), 3);
++        assert!(prompts.iter().all(|prompt| prompt.content.is_none() && prompt.disabled_reason.is_some()));
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn symlink_files_and_symlink_directory_are_never_read() {
++        use std::os::unix::fs::symlink;
++        let home = tempdir().expect("home");
++        let directory = home.path().join(PROMPT_FILES_DIR_NAME);
++        fs::create_dir(&directory).expect("directory");
++        let secret = home.path().join("private");
++        fs::write(&secret, "private content").expect("secret");
++        symlink(&secret, directory.join("link.md")).expect("symlink");
++        assert!(discover_prompt_files(home.path())[0].content.is_none());
++        fs::remove_dir_all(&directory).expect("remove directory");
++        symlink(home.path(), &directory).expect("directory symlink");
++        assert!(discover_prompt_files(home.path())[0].content.is_none());
++    }
++
++    #[test]
++    fn directory_prompt_count_is_bounded() {
++        let home = tempdir().expect("home");
++        let directory = home.path().join(PROMPT_FILES_DIR_NAME);
++        fs::create_dir(&directory).expect("directory");
++        for index in 0..=super::MAX_FILES {
++            fs::write(directory.join(format!("{index}.md")), "text").expect("file");
++        }
++        let prompts = discover_prompt_files(home.path());
++        assert_eq!(prompts.len(), 1);
++        assert!(prompts[0].disabled_reason.as_ref().expect("diagnostic").contains("128-prompt"));
++    }
++
++}
+diff --git a/codex-rs/tui/src/slash_command.rs b/codex-rs/tui/src/slash_command.rs
+index 85eabb59dcc1ba7ee22de8172f4e90ce3af0e49d..de7b160f5fea0a4eea34290a040a3bf001aed7b2 100644
+--- a/codex-rs/tui/src/slash_command.rs
++++ b/codex-rs/tui/src/slash_command.rs
+@@ -36,6 +36,7 @@ pub enum SlashCommand {
+     Worktree,
+     App,
+     Init,
++    Prompt,
+     Compact,
+     Recap,
+     Plan,
+@@ -92,6 +93,7 @@ impl SlashCommand {
+             SlashCommand::Feedback => "send logs to maintainers",
+             SlashCommand::New => "start a new chat during a conversation",
+             SlashCommand::Init => "create an AGENTS.md file with instructions for Codex",
++            SlashCommand::Prompt => "load a saved composer prompt from $CODEX_HOME/.prompt",
+             SlashCommand::Compact => "summarize conversation to prevent hitting the context limit",
+             SlashCommand::Recap => "summarize the current conversation now",
+             SlashCommand::Review => "review my current changes and find issues",
+@@ -232,6 +234,7 @@ impl SlashCommand {
+                 | SlashCommand::Rollout
+                 | SlashCommand::Copy
+                 | SlashCommand::Raw
++                | SlashCommand::Prompt
+         )
+     }
+ 
+@@ -262,6 +265,7 @@ impl SlashCommand {
+             | SlashCommand::MemoryDrop
+             | SlashCommand::MemoryUpdate => false,
+             SlashCommand::Diff
++            | SlashCommand::Prompt
+             | SlashCommand::Resume
+             | SlashCommand::Model
+             | SlashCommand::Permissions

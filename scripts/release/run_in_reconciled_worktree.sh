@@ -24,66 +24,27 @@ if [ "$#" -eq 0 ]; then
   exit 1
 fi
 
-read_toolchain_channel() {
-  local toolchain_file="$1"
-
-  python3 - "${toolchain_file}" <<'PY'
-import sys
-import tomllib
-
-with open(sys.argv[1], "rb") as handle:
-    data = tomllib.load(handle)
-
-channel = data["toolchain"].get("channel")
-if not channel:
-    raise SystemExit("missing toolchain.channel")
-print(channel)
-PY
-}
-
-sync_lockfile_if_needed() {
+verify_locked_metadata() {
   local manifest_path="$1"
   local lockfile_path
-  local toolchain_file
-  local toolchain_channel
   local before_hash
   local after_hash
 
   lockfile_path="$(dirname "${manifest_path}")/Cargo.lock"
   [ -f "${lockfile_path}" ] || return 0
-  toolchain_file="$(dirname "${manifest_path}")/rust-toolchain.toml"
 
   before_hash="$(sha256sum "${lockfile_path}" | awk '{print $1}')"
-  if [ -f "${toolchain_file}" ]; then
-    toolchain_channel="$(read_toolchain_channel "${toolchain_file}")"
-    if ! cargo +"${toolchain_channel}" metadata \
-      --manifest-path "${manifest_path}" \
-      --format-version 1 \
-      --offline \
-      >/dev/null 2>&1; then
-      printf 'INFO: offline Cargo.lock refresh missed cached dependencies; retrying online\n' >&2
-      cargo +"${toolchain_channel}" metadata \
-        --manifest-path "${manifest_path}" \
-        --format-version 1 \
-        >/dev/null
-    fi
-  else
-    if ! cargo metadata \
-      --manifest-path "${manifest_path}" \
-      --format-version 1 \
-      --offline \
-      >/dev/null 2>&1; then
-      printf 'INFO: offline Cargo.lock refresh missed cached dependencies; retrying online\n' >&2
-      cargo metadata \
-        --manifest-path "${manifest_path}" \
-        --format-version 1 \
-        >/dev/null
-    fi
+  if ! "${RUST_RUNNER[@]}" -- cargo metadata \
+    --manifest-path "${manifest_path}" --format-version 1 --locked --offline \
+    >/dev/null 2>&1; then
+    printf 'INFO: offline locked metadata failed; retrying with registry access\n' >&2
+    "${RUST_RUNNER[@]}" -- cargo metadata \
+      --manifest-path "${manifest_path}" --format-version 1 --locked >/dev/null
   fi
   after_hash="$(sha256sum "${lockfile_path}" | awk '{print $1}')"
 
   if [ "${before_hash}" != "${after_hash}" ]; then
-    printf 'INFO: refreshed Cargo.lock in reconciled worktree\n' >&2
+    die "Cargo.lock changed during locked metadata validation"
   fi
 }
 
@@ -105,7 +66,10 @@ trap cleanup EXIT INT TERM
   --worktree-dir "${WORKTREE_DIR}" >/dev/null
 
 cd -- "${WORKTREE_DIR}"
+RUST_RUNNER=(python3 "${WORKTREE_DIR}/scripts/release/rust_toolchain.py" --repo-root "${WORKTREE_DIR}")
+# Report a toolchain error once, before the offline/online metadata fallback.
+"${RUST_RUNNER[@]}" --check
 if [ -f codex-rs/Cargo.toml ]; then
-  sync_lockfile_if_needed "${WORKTREE_DIR}/codex-rs/Cargo.toml"
+  verify_locked_metadata "${WORKTREE_DIR}/codex-rs/Cargo.toml"
 fi
-"$@"
+"${RUST_RUNNER[@]}" -- "$@"
