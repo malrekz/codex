@@ -272,6 +272,20 @@ class BuildPipelineTest(unittest.TestCase):
                 # reapply must update that input without retouching other inputs.
                 patch_file.write_bytes(patch_original.replace(original_comment, changed_comment))
                 (checkout / 'discard-me').write_bytes(b'stale untracked input')
+                # Exercise the user's commit/push workflow using a local remote,
+                # then inject a stale backlink independently of those operations.
+                for git_args in (
+                    ['add', 'scripts/release', 'patches/release', 'debian', 'bazel', '.bazelrc', 'Makefile'],
+                    ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                     'commit', '-qm', 'release overlay update'],
+                    ['init', '--bare', '-q', str(root / 'remote.git')],
+                    ['push', str(root / 'remote.git'), 'HEAD:refs/heads/release'],
+                ):
+                    committed = command(['git', '-C', str(repo), *git_args])
+                    self.assertEqual(committed.returncode, 0, committed.stderr)
+                admin = Path(command(['git', '-C', str(checkout), 'rev-parse',
+                                      '--absolute-git-dir']).stdout.strip())
+                (admin / 'gitdir').write_text(str(cache / 'previous-checkout/.git') + '\n', encoding='utf-8')
             result = command(args + ['--cargo-codegen-units', units], env=env)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertNotIn('EncodingWarning', result.stderr)
@@ -300,6 +314,7 @@ class BuildPipelineTest(unittest.TestCase):
                     sentinel.write_bytes(b'compiler cache must survive')
                     sentinels.append(sentinel)
             else:
+                self.assertIn('Repairing same-repository release worktree path links', result.stderr)
                 self.assertEqual(checkout.stat().st_ino, inode)
                 self.assertFalse((checkout / 'discard-me').exists())
                 for name, stamp in stamps.items():
@@ -352,10 +367,14 @@ class BuildPipelineTest(unittest.TestCase):
             'FIXTURE_REPO': str(repo),
         }
         start = len(records)
+        # A missing reverse link must also recover in the Bazel-only path.
+        # Do not call repository-wide Git repair or replace the stable workspace.
+        (admin / 'gitdir').unlink()
         # A Bazel-only build must not probe Cargo's system GStreamer packages.
         result = command(bazel_args + ['--jobs', '2'],
                          env=bazel_env | {'FIXTURE_NATIVE_FAILURE': '1'})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Repairing same-repository release worktree path links', result.stderr)
         published = (output / 'latest').resolve(strict=True)
         manifest = json.loads((published / 'build-manifest.json').read_text(encoding='utf-8'))
         self.assertEqual(manifest['artifact_backend'], 'bazel')
@@ -450,6 +469,23 @@ class BuildPipelineTest(unittest.TestCase):
             self.assertEqual(sentinel.read_bytes(), b'compiler cache must survive')
         self.assertEqual(len(command(['git', '-C', str(repo), 'worktree', 'list', '--porcelain']).stdout.split('worktree ')) - 1, 2)
         self.assertEqual(list(cache.glob('checkout.*')), [])
+        # Losing this linked-worktree registration must preserve its contents,
+        # then run both backends at the same fixed path with all caches intact.
+        previous_gitfile = (checkout / '.git').read_bytes()
+        shutil.rmtree(admin)
+        result = command(both_args, env=bazel_env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('original checkout and gitfile preserved under', result.stderr)
+        backups = list(cache.glob('checkout.recovery.*'))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual((backups[0] / 'checkout').stat().st_ino, inode)
+        self.assertEqual((backups[0] / 'original.gitfile').read_bytes(), previous_gitfile)
+        self.assertFalse((backups[0] / 'checkout/.git').exists())
+        self.assertNotEqual(checkout.stat().st_ino, inode)
+        self.assertTrue(expected_base.is_dir())
+        for sentinel in sentinels:
+            self.assertEqual(sentinel.read_bytes(), b'compiler cache must survive')
+        self.assertEqual(len(command(['git', '-C', str(repo), 'worktree', 'list', '--porcelain']).stdout.split('worktree ')) - 1, 2)
         self.assertEqual(command(['git', '-C', str(repo), 'diff', '--', 'codex-rs']).stdout, original)
 
 

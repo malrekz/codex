@@ -19,6 +19,10 @@ class WorkspaceError(RuntimeError):
     pass
 
 
+class MissingWorktreeMetadata(WorkspaceError):
+    """An owned gitfile points to missing metadata in this repository only."""
+
+
 def info(message: str) -> None:
     print(f"INFO: {message}", file=sys.stderr)
 
@@ -109,24 +113,123 @@ def worktrees(repo: Path) -> dict[Path, dict[str, str]]:
                 name, _, value = os.fsdecode(field).partition(" ")
                 fields[name] = value
         if "worktree" in fields:
-            records[Path(fields["worktree"])] = fields
+            path = Path(fields["worktree"]).resolve()
+            if path in records:
+                raise WorkspaceError(f"multiple Git worktree registrations resolve to {path}")
+            records[path] = fields
     return records
+
+
+def read_git_path(path: Path, prefix: bytes = b"") -> Path:
+    entry = owned(path, directory=False)
+    if entry.st_size > 8192:
+        raise WorkspaceError(f"oversized Git path file: {path}")
+    value = path.read_bytes().removesuffix(b"\n")
+    if not value.startswith(prefix):
+        raise WorkspaceError(f"invalid Git path file: {path}")
+    value = value[len(prefix):]
+    if not value or b"\0" in value or b"\n" in value:
+        raise WorkspaceError(f"invalid Git path file: {path}")
+    return (path.parent / os.fsdecode(value)).resolve()
+
+
+def write_git_path(path: Path, value: bytes) -> None:
+    # Only validated, single-worktree path links are replaced. `git worktree
+    # repair PATH` also repairs OTHER worktrees, even with an explicit PATH.
+    fd, temporary = tempfile.mkstemp(prefix=".release-link.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(value + b"\n")
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def worktree_metadata(repo: Path, path: Path, *, repair: bool = False) -> Path:
+    """Validate both Git path links; repair only provably same-repository links."""
+    owned(path, directory=True)
+    dotgit = path / ".git"
+    if not os.path.lexists(dotgit):
+        raise WorkspaceError(f"unmanaged release checkout has no Git file; left untouched: {path}")
+    forward = read_git_path(dotgit, b"gitdir: ")
+    common = Path(os.fsdecode(git(repo, "rev-parse", "--path-format=absolute",
+                                 "--git-common-dir").rstrip(b"\n"))).resolve()
+    owned(common, directory=True)
+    registry = common / "worktrees"
+    git_dir = forward
+    if forward.parent != registry:
+        # A relocated source repository can leave the gitfile pointing at its
+        # old location. Require the surviving reverse link to prove identity;
+        # an existing foreign repository or merely matching basename is NOT enough.
+        git_dir = registry / forward.name
+        if (forward.parent.name != "worktrees" or os.path.lexists(forward)
+                or not os.path.lexists(git_dir)):
+            raise WorkspaceError(f"release gitfile points outside this repository: {dotgit} -> {forward}")
+        owned(registry, directory=True)
+        owned(git_dir, directory=True)
+        if read_git_path(git_dir / "gitdir") != dotgit:
+            raise WorkspaceError(f"cannot establish relocated worktree identity: {path}")
+    elif not os.path.lexists(git_dir):
+        # Do not reset an orphan in place: its detached/attached state is lost.
+        # The caller preserves the whole directory before creating a replacement.
+        if os.path.lexists(registry):
+            owned(registry, directory=True)
+        raise MissingWorktreeMetadata(f"linked-worktree metadata is missing: {git_dir}")
+    owned(registry, directory=True)
+    owned(git_dir, directory=True)
+    if read_git_path(git_dir / "commondir") != common:
+        raise WorkspaceError(f"release worktree belongs to a different repository: {path}")
+    for name, label in (("locked", "worktree lock"), ("index.lock", "index lock"), ("HEAD.lock", "HEAD lock")):
+        if os.path.lexists(git_dir / name):
+            raise WorkspaceError(f"Git {label} exists; refusing to reset {path}")
+    owned(git_dir / "HEAD", directory=False)
+    if os.path.lexists(git_dir / "index"):
+        owned(git_dir / "index", directory=False)
+    # Inspect the proven administrative directory, not the potentially stale
+    # forward link. Never detach a branch or overwrite an in-progress operation.
+    selectors = (f"--git-dir={git_dir}", f"--work-tree={path}")
+    head = git(repo, *selectors, "rev-parse", "--symbolic-full-name", "HEAD").strip()
+    if head != b"HEAD":
+        raise WorkspaceError(f"release worktree is attached to {os.fsdecode(head)}; refusing to reset {path}")
+    git(repo, *selectors, "rev-parse", "--verify", "HEAD^{commit}")
+    for name in ("rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"):
+        if os.path.lexists(git_dir / name):
+            raise WorkspaceError(f"Git operation {name} exists; refusing to reset {path}")
+    backlink = git_dir / "gitdir"
+    previous = read_git_path(backlink) if os.path.lexists(backlink) else None
+    if previous is not None and previous != dotgit:
+        if previous.name != ".git" or os.path.lexists(previous.parent):
+            raise WorkspaceError(f"release metadata still names another existing worktree: {previous}")
+    if forward != git_dir or previous != dotgit:
+        if not repair:
+            raise WorkspaceError(f"release worktree path links need repair: {path}")
+        # A record at path with a different backlink belongs to another admin
+        # directory. Do not overwrite either registration to resolve ambiguity.
+        if previous != dotgit and path in worktrees(repo):
+            raise WorkspaceError(f"conflicting Git worktree registration for {path}")
+        info(f"Repairing same-repository release worktree path links for {path}")
+        if previous != dotgit:
+            write_git_path(backlink, os.fsencode(dotgit))
+        if forward != git_dir:
+            write_git_path(dotgit, b"gitdir: " + os.fsencode(git_dir))
+    return git_dir
 
 
 def validate_worktree(repo: Path, path: Path, records: dict[Path, dict[str, str]]) -> None:
     owned(path, directory=True)
     record = records.get(path)
-    if record is None or "detached" not in record or "locked" in record or "prunable" in record:
-        raise WorkspaceError(f"refusing unregistered, attached, locked or stale release worktree: {path}")
-    owned(path / ".git", directory=False)
-    common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
-    if git(path, "rev-parse", "--path-format=absolute", "--git-common-dir").strip() != common:
-        raise WorkspaceError(f"release worktree belongs to a different repository: {path}")
-    if Path(os.fsdecode(git(path, "rev-parse", "--show-toplevel").strip())) != path:
+    if record is None:
+        raise WorkspaceError(f"release worktree is not registered with this repository: {path}")
+    if "locked" in record:
+        raise WorkspaceError(f"release worktree is locked ({record['locked'] or 'no reason given'}): {path}")
+    if "detached" not in record:
+        raise WorkspaceError(f"release worktree is not detached ({record.get('branch', 'invalid HEAD')}): {path}")
+    if "prunable" in record:
+        raise WorkspaceError(f"release worktree has stale registration ({record['prunable']}): {path}")
+    worktree_metadata(repo, path)
+    if Path(os.fsdecode(git(path, "rev-parse", "--show-toplevel").rstrip(b"\n"))).resolve() != path:
         raise WorkspaceError(f"release worktree root does not match its registration: {path}")
-    git_dir = Path(os.fsdecode(git(path, "rev-parse", "--absolute-git-dir").strip()))
-    if (git_dir / "index.lock").exists():
-        raise WorkspaceError(f"Git index lock exists; refusing to reset {path}")
     if any(line.startswith(b"160000 ") for line in git(path, "ls-files", "--stage", "-z").split(b"\0")):
         raise WorkspaceError(f"release workspace reuse does not support submodules: {path}")
 
@@ -215,7 +318,34 @@ def prepare(repo: Path, cache: Path, base_ref: str) -> Path:
         # rather than creating a second checkout when one is already available.
         checkout.rmdir()
     if os.path.lexists(checkout):
-        validate_worktree(repo, checkout, records)
+        try:
+            worktree_metadata(repo, checkout, repair=True)
+        except MissingWorktreeMetadata as error:
+            if checkout in records:
+                raise WorkspaceError(f"conflicting Git worktree registration for {checkout}") from error
+            # A replaced/pruned .git directory can orphan the cache checkout.
+            # Preserve all its contents (including the original gitfile), never
+            # guess its former branch, and never touch target/ or bazel/.
+            backup = Path(tempfile.mkdtemp(prefix="checkout.recovery.", dir=cache))
+            saved = backup / "checkout"
+            checkout.rename(saved)
+            try:
+                # Keep the old gitfile inert: Git may reuse its administrative
+                # basename for the new worktree. Preserve it outside the saved
+                # tree so it cannot accidentally select the new HEAD/index.
+                (saved / ".git").rename(backup / "original.gitfile")
+                info(f"{error}; original checkout and gitfile preserved under {backup}")
+                info(f"Creating replacement detached release checkout {checkout} from {base_ref}")
+                git(repo, "worktree", "add", "--detach", str(checkout), commit)
+            except (WorkspaceError, OSError):
+                if not os.path.lexists(checkout):
+                    if (backup / "original.gitfile").exists():
+                        (backup / "original.gitfile").rename(saved / ".git")
+                    saved.rename(checkout)
+                    backup.rmdir()
+                    info(f"Replacement failed; original checkout restored at {checkout}")
+                raise
+        validate_worktree(repo, checkout, worktrees(repo))
         info(f"Reusing fixed release checkout {checkout}")
     else:
         # Remove only this missing checkout's registration, never globally prune

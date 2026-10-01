@@ -173,6 +173,222 @@ class ReleaseWorkspaceTest(unittest.TestCase):
             self.prepare("absent")
         self.assertEqual((self.checkout / "src/lib.rs").read_text(encoding="utf-8"), "retain on invalid ref\n")
 
+    def test_commit_push_amend_and_gc_keep_fixed_checkout_reusable(self) -> None:
+        self.prepare()
+        inode = self.checkout.stat().st_ino
+        remote = self.root / "remote.git"
+        self.git(self.repo, "init", "--bare", "-q", str(remote))
+        for index in range(2):
+            (self.repo / "src/lib.rs").write_text(f"commit {index}\n", encoding="utf-8")
+            self.git(self.repo, "-c", "user.name=Fixture", "-c", "user.email=f@example.invalid",
+                     "commit", "-qam", "advance base", *(["--amend"] if index else []))
+            self.git(self.repo, "push", "--force", str(remote), "mcr/main")
+            self.git(self.repo, "gc", "--prune=now")
+            head = self.git(self.repo, "rev-parse", "HEAD")
+            self.prepare()
+            self.assertEqual(self.checkout.stat().st_ino, inode)
+            self.assertEqual(self.git(self.checkout, "rev-parse", "HEAD"), head)
+            self.assertEqual(self.git(self.repo, "rev-parse", "HEAD"), head)
+            self.assertEqual(self.git(self.repo, "status", "--porcelain"), b"")
+        self.assertEqual(list(self.cache.glob("checkout.recovery.*")), [])
+
+    def test_repairs_missing_or_stale_backlink_without_touching_other_worktrees(self) -> None:
+        self.prepare()
+        admin = workspace.worktree_metadata(self.repo, self.checkout)
+        inode = self.checkout.stat().st_ino
+        other = self.linked("other")
+        other_admin = workspace.worktree_metadata(self.repo, other)
+        unrelated = other_admin / "gitdir"
+        unrelated.write_bytes(os.fsencode(self.root / "unrelated-missing" / ".git") + b"\n")
+        original_unrelated = unrelated.read_bytes()
+        for missing in (True, False):
+            with self.subTest(missing=missing):
+                backlink = admin / "gitdir"
+                if missing:
+                    backlink.unlink()
+                else:
+                    backlink.write_bytes(os.fsencode(self.cache / "previous-checkout" / ".git") + b"\n")
+                self.assertNotIn(self.checkout, workspace.worktrees(self.repo))
+                self.prepare()
+                self.assertEqual(self.checkout.stat().st_ino, inode)
+                self.assertEqual(workspace.read_git_path(backlink), self.checkout / ".git")
+                self.assertEqual(unrelated.read_bytes(), original_unrelated)
+                self.assertEqual((other / "src/lib.rs").read_bytes(), b"original\n")
+
+    def test_repairs_relocated_source_without_repairing_unrelated_gitfiles(self) -> None:
+        self.prepare()
+        other = self.linked("other")
+        other_gitfile = (other / ".git").read_bytes()
+        inode = self.checkout.stat().st_ino
+        moved = self.root / "relocated-source"
+        self.repo.rename(moved)
+        self.repo = moved
+        self.prepare()
+        self.assertEqual(self.checkout.stat().st_ino, inode)
+        self.assertEqual((other / ".git").read_bytes(), other_gitfile)
+        self.assertEqual(workspace.read_git_path(self.checkout / ".git", b"gitdir: ").parent,
+                         self.repo / ".git/worktrees")
+
+    def test_repairs_relocated_cache_in_place(self) -> None:
+        self.prepare()
+        inode = self.checkout.stat().st_ino
+        moved = self.root / "relocated-cache"
+        self.cache.rename(moved)
+        self.cache = moved
+        self.checkout = moved / "checkout"
+        self.prepare()
+        self.assertEqual(self.checkout.stat().st_ino, inode)
+        self.assertIn(self.checkout, workspace.worktrees(self.repo))
+
+    def test_path_alias_and_relative_gitfile_do_not_cause_false_rejection(self) -> None:
+        self.prepare()
+        admin = workspace.worktree_metadata(self.repo, self.checkout)
+        alias = self.root / "cache-alias"
+        alias.symlink_to(self.cache, target_is_directory=True)
+        (admin / "gitdir").write_bytes(os.fsencode(alias / "checkout/.git") + b"\n")
+        (self.checkout / ".git").write_bytes(
+            b"gitdir: " + os.fsencode(os.path.relpath(admin, self.checkout)) + b"\n")
+        original_gitfile = (self.checkout / ".git").read_bytes()
+        self.prepare()
+        self.assertIn(self.checkout, workspace.worktrees(self.repo))
+        self.assertEqual((self.checkout / ".git").read_bytes(), original_gitfile)
+
+    def test_orphan_is_preserved_before_recreation_and_not_adopted_again(self) -> None:
+        self.prepare()
+        admin = workspace.worktree_metadata(self.repo, self.checkout)
+        self.git(self.checkout, "switch", "-qc", "saved-branch")
+        branch = self.git(self.repo, "rev-parse", "saved-branch")
+        (self.checkout / "src/lib.rs").write_bytes(b"keep orphan edits\n")
+        (self.checkout / "local-only").write_bytes(b"keep untracked data")
+        gitfile = (self.checkout / ".git").read_bytes()
+        inode = self.checkout.stat().st_ino
+        for name in ("target", "bazel"):
+            (self.cache / name).mkdir()
+            (self.cache / name / "keep").write_bytes(b"cached output")
+        shutil.rmtree(admin)
+        self.prepare()
+        backups = list(self.cache.glob("checkout.recovery.*"))
+        self.assertEqual(len(backups), 1)
+        backup = backups[0]
+        self.assertEqual((backup / "checkout").stat().st_ino, inode)
+        self.assertEqual((backup / "original.gitfile").read_bytes(), gitfile)
+        self.assertFalse((backup / "checkout/.git").exists())
+        self.assertEqual((backup / "checkout/src/lib.rs").read_bytes(), b"keep orphan edits\n")
+        self.assertEqual((backup / "checkout/local-only").read_bytes(), b"keep untracked data")
+        self.assertEqual((self.checkout / "src/lib.rs").read_bytes(), b"original\n")
+        self.assertEqual(self.git(self.repo, "rev-parse", "saved-branch"), branch)
+        inode = self.checkout.stat().st_ino
+        self.prepare()
+        self.assertEqual(self.checkout.stat().st_ino, inode)
+        self.assertEqual(list(self.cache.glob("checkout.recovery.*")), backups)
+        for name in ("target", "bazel"):
+            self.assertEqual((self.cache / name / "keep").read_bytes(), b"cached output")
+
+    def test_failed_orphan_replacement_rolls_back_without_losing_files(self) -> None:
+        self.prepare()
+        admin = workspace.worktree_metadata(self.repo, self.checkout)
+        inode = self.checkout.stat().st_ino
+        gitfile = (self.checkout / ".git").read_bytes()
+        (self.checkout / "keep").write_bytes(b"recover me")
+        shutil.rmtree(admin)
+        real_git = workspace.git
+
+        def fail_add(repo: Path, *args: str) -> bytes:
+            if args[:2] == ("worktree", "add"):
+                raise workspace.WorkspaceError("injected add failure")
+            return real_git(repo, *args)
+
+        with patch.object(workspace, "git", side_effect=fail_add):
+            with self.assertRaisesRegex(workspace.WorkspaceError, "injected add failure"):
+                self.prepare()
+        self.assertEqual(self.checkout.stat().st_ino, inode)
+        self.assertEqual((self.checkout / ".git").read_bytes(), gitfile)
+        self.assertEqual((self.checkout / "keep").read_bytes(), b"recover me")
+        self.assertEqual(list(self.cache.glob("checkout.recovery.*")), [])
+
+    def test_stale_registration_does_not_bypass_locks_or_active_operations(self) -> None:
+        self.prepare()
+        admin = workspace.worktree_metadata(self.repo, self.checkout)
+        backlink = admin / "gitdir"
+        backlink.write_bytes(os.fsencode(self.cache / "missing" / ".git") + b"\n")
+        original = backlink.read_bytes()
+        (self.checkout / "keep").write_bytes(b"not disposable yet")
+        for name in ("locked", "index.lock", "HEAD.lock", "rebase-merge", "rebase-apply",
+                     "sequencer", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"):
+            with self.subTest(name=name):
+                control = admin / name
+                control.touch()
+                try:
+                    with self.assertRaisesRegex(workspace.WorkspaceError, "refusing to reset"):
+                        self.prepare()
+                    self.assertEqual(backlink.read_bytes(), original)
+                    self.assertEqual((self.checkout / "keep").read_bytes(), b"not disposable yet")
+                finally:
+                    control.unlink()
+        self.git(self.checkout, "switch", "-qc", "attached")
+        with self.assertRaisesRegex(workspace.WorkspaceError, "attached.*refs/heads/attached"):
+            self.prepare()
+        self.assertEqual(backlink.read_bytes(), original)
+
+    def test_foreign_linked_worktree_is_not_repaired_or_replaced(self) -> None:
+        foreign = self.root / "foreign"
+        self.git(self.repo, "clone", "-q", str(self.repo), str(foreign))
+        self.git(foreign, "worktree", "add", "--detach", str(self.checkout), "HEAD")
+        gitfile = (self.checkout / ".git").read_bytes()
+        with self.assertRaisesRegex(workspace.WorkspaceError, "outside this repository"):
+            self.prepare()
+        self.assertEqual((self.checkout / ".git").read_bytes(), gitfile)
+        self.assertEqual(list(self.cache.glob("checkout.recovery.*")), [])
+
+    def test_metadata_for_existing_other_checkout_cannot_be_repurposed(self) -> None:
+        self.prepare()
+        other = self.linked("other")
+        original = (self.checkout / ".git").read_bytes()
+        (self.checkout / ".git").write_bytes((other / ".git").read_bytes())
+        try:
+            with self.assertRaisesRegex(workspace.WorkspaceError, "another existing worktree"):
+                self.prepare()
+        finally:
+            (self.checkout / ".git").write_bytes(original)
+        self.assertEqual((other / "src/lib.rs").read_bytes(), b"original\n")
+
+    def test_duplicate_registration_is_rejected_without_mutation(self) -> None:
+        self.prepare()
+        other = self.linked("other")
+        admin = workspace.worktree_metadata(self.repo, other)
+        (admin / "gitdir").write_bytes(os.fsencode(self.checkout / ".git") + b"\n")
+        (self.checkout / "keep").write_bytes(b"retain")
+        with self.assertRaisesRegex(workspace.WorkspaceError, "multiple Git worktree registrations"):
+            self.prepare()
+        self.assertEqual((self.checkout / "keep").read_bytes(), b"retain")
+
+    def test_repair_rejects_unsafe_control_files(self) -> None:
+        self.prepare()
+        admin = workspace.worktree_metadata(self.repo, self.checkout)
+        for control in (self.checkout / ".git", admin / "gitdir", admin / "commondir", admin / "HEAD", admin / "index"):
+            data = control.read_bytes()
+            for kind in ("symlink", "hardlink", "writable"):
+                with self.subTest(file=control.name, kind=kind):
+                    external = self.root / "external-control"
+                    external.write_bytes(data)
+                    control.unlink()
+                    if kind == "symlink":
+                        control.symlink_to(external)
+                    elif kind == "hardlink":
+                        os.link(external, control)
+                    else:
+                        control.write_bytes(data)
+                        control.chmod(0o666)
+                    try:
+                        with self.assertRaises(workspace.WorkspaceError):
+                            self.prepare()
+                        self.assertEqual(external.read_bytes(), data)
+                    finally:
+                        control.unlink()
+                        control.write_bytes(data)
+                        control.chmod(0o600)
+                        external.unlink()
+
     def test_empty_or_missing_checkout_can_be_created(self) -> None:
         self.checkout.mkdir()
         self.prepare()
