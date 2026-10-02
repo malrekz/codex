@@ -39,6 +39,7 @@ python3 -m py_compile \
   scripts/release/codex_version.py \
   scripts/release/release_contract.py \
   scripts/release/test_release_tools.py \
+  scripts/release/test_release_patches.py \
   scripts/release/rust_toolchain.py \
   scripts/release/test_rust_toolchain.py \
   scripts/release/linux_linker.py \
@@ -50,6 +51,7 @@ python3 -m py_compile \
   scripts/release/test_linux_build_deps.py \
   scripts/release/release_workspace.py \
   scripts/release/test_release_workspace.py
+python3 scripts/release/test_release_patches.py
 python3 scripts/release/test_release_tools.py
 python3 scripts/release/test_rust_toolchain.py
 python3 scripts/release/test_linux_linker.py

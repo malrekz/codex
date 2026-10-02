@@ -606,10 +606,10 @@ index 0000000000000000000000000000000000000000..2fc0f1444aadfbc45a8840b3f4505fab
 +
 +}
 diff --git a/codex-rs/tui/src/slash_command.rs b/codex-rs/tui/src/slash_command.rs
-index 85eabb59dcc1ba7ee22de8172f4e90ce3af0e49d..de7b160f5fea0a4eea34290a040a3bf001aed7b2 100644
+index 945041b64447c320f95e808b187125964ce879d9..9fe8acecee21a62dced02f4fb74fce8a47897d5d 100644
 --- a/codex-rs/tui/src/slash_command.rs
 +++ b/codex-rs/tui/src/slash_command.rs
-@@ -36,6 +36,7 @@ pub enum SlashCommand {
+@@ -37,6 +37,7 @@ pub enum SlashCommand {
      Worktree,
      App,
      Init,
@@ -617,7 +617,7 @@ index 85eabb59dcc1ba7ee22de8172f4e90ce3af0e49d..de7b160f5fea0a4eea34290a040a3bf0
      Compact,
      Recap,
      Plan,
-@@ -92,6 +93,7 @@ impl SlashCommand {
+@@ -93,6 +94,7 @@ impl SlashCommand {
              SlashCommand::Feedback => "send logs to maintainers",
              SlashCommand::New => "start a new chat during a conversation",
              SlashCommand::Init => "create an AGENTS.md file with instructions for Codex",
@@ -625,7 +625,7 @@ index 85eabb59dcc1ba7ee22de8172f4e90ce3af0e49d..de7b160f5fea0a4eea34290a040a3bf0
              SlashCommand::Compact => "summarize conversation to prevent hitting the context limit",
              SlashCommand::Recap => "summarize the current conversation now",
              SlashCommand::Review => "review my current changes and find issues",
-@@ -232,6 +234,7 @@ impl SlashCommand {
+@@ -234,6 +236,7 @@ impl SlashCommand {
                  | SlashCommand::Rollout
                  | SlashCommand::Copy
                  | SlashCommand::Raw
@@ -633,11 +633,11 @@ index 85eabb59dcc1ba7ee22de8172f4e90ce3af0e49d..de7b160f5fea0a4eea34290a040a3bf0
          )
      }
  
-@@ -262,6 +265,7 @@ impl SlashCommand {
+@@ -264,6 +267,7 @@ impl SlashCommand {
              | SlashCommand::MemoryDrop
              | SlashCommand::MemoryUpdate => false,
              SlashCommand::Diff
 +            | SlashCommand::Prompt
              | SlashCommand::Resume
              | SlashCommand::Model
-             | SlashCommand::Permissions
+             | SlashCommand::Daybreak

@@ -9,8 +9,9 @@ Apply the 256 compile-time recursion limit to the standalone exec and TUI
 binary crate roots as well as the CLI. The library crate attributes do not
 cover downstream monomorphization of the in-process app-server futures.
 
-Remove the unused ToolCallSource import and compile debug-only app-server
-environment-variable constants only where their consumers are enabled.
+Compile debug-only app-server environment-variable constants only where their
+consumers are enabled. The upstream tree already removed the unused
+ToolCallSource import, so do not try to remove it a second time.
 
 ---
  MODULE.bazel                                          | 4 ++--
@@ -21,13 +22,12 @@ environment-variable constants only where their consumers are enabled.
  codex-rs/cli/src/main.rs                              | 2 ++
  codex-rs/cloud-tasks/src/lib.rs                       | 2 ++
  codex-rs/code-mode-runtime/src/session_runtime/mod.rs | 2 +-
- codex-rs/core/src/tools/registry.rs                   | 1 -
  codex-rs/exec/src/main.rs                             | 2 ++
  codex-rs/external-agent-migration/src/mcp.rs          | 5 ++---
  codex-rs/shell-command/src/bash.rs                    | 7 ++-----
  codex-rs/tui/src/main.rs                              | 2 ++
  codex-rs/utils/stream-parser/src/inline_hidden_tag.rs | 2 +-
- 14 files changed, 30 insertions(+), 19 deletions(-)
+ 13 files changed, 30 insertions(+), 18 deletions(-)
 
 diff --git a/MODULE.bazel b/MODULE.bazel
 index e1a6a7ff0563e0f31897e9d7078dd64c1dde3f74..c1acbf5611f02cadaecb599423190a6098431667 100644
@@ -183,18 +183,6 @@ index 0d2f45392321f74fc8503b26d3275a1eb1e49dbb..9b27e72f3de4b80283049a9bbd347ea1
                  next_cell_id.checked_add(1)
              })
              .map(|cell_id| CellId::new(cell_id.to_string()))
-diff --git a/codex-rs/core/src/tools/registry.rs b/codex-rs/core/src/tools/registry.rs
-index 7d88650f59d9bf3cabbabfd346bbf8d9f0ca8495..9ac7b76ebd05469582f6eb78e5a4490b726854f6 100644
---- a/codex-rs/core/src/tools/registry.rs
-+++ b/codex-rs/core/src/tools/registry.rs
-@@ -13,7 +13,6 @@ use crate::memory_usage::shell_script_for_invocation;
- use crate::session::session::Session;
- use crate::session::turn_context::TurnContext;
- use crate::tools::context::FunctionToolOutput;
--use crate::tools::context::ToolCallSource;
- use crate::tools::context::ToolCallState;
- use crate::tools::context::ToolInvocation;
- use crate::tools::context::ToolOutput;
 diff --git a/codex-rs/exec/src/main.rs b/codex-rs/exec/src/main.rs
 index 61eaecdd0a8526c49e798649f3810eec343200e4..41275d16f7346e92353c2fae1bf58794592cf657 100644
 --- a/codex-rs/exec/src/main.rs

@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Exercise the real Debian queue against HEAD using disposable Git indexes.
+
+No checkout, branch, real index, compiler, remote, or GitOps installation is
+modified. These are patch integration tests, not Rust compilation tests.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_contract import extract_patch_targets, resolve_patch_series
+
+ROOT = Path(__file__).resolve().parents[2]
+SLASH_COMMAND = "codex-rs/tui/src/slash_command.rs"
+REGISTRY = "codex-rs/core/src/tools/registry.rs"
+
+
+class ReleasePatchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory(prefix="codex-patch-tests-")
+        self.addCleanup(self.directory.cleanup)
+        self.temp = Path(self.directory.name)
+        # Inherited Git overrides must not select another index or repository.
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.env.update({
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C",
+        })
+        self.head = self.git("rev-parse", "HEAD").stdout
+        real_index = Path(os.fsdecode(self.git("rev-parse", "--git-path", "index").stdout).strip())
+        if not real_index.is_absolute():
+            real_index = ROOT / real_index
+        self.real_index = real_index
+        self.index_bytes = real_index.read_bytes() if real_index.exists() else None
+        self.patches, _, _ = resolve_patch_series(
+            ROOT / "debian/patches", ROOT / "debian/patches/series", strict=True,
+        )
+        self.assertTrue(self.patches, "the release queue must not be empty")
+        self.target_paths = sorted({path for patch in self.patches for path in extract_patch_targets(patch)})
+        self.source_before = self.source_snapshot()
+        self.env["GIT_INDEX_FILE"] = str(self.temp / "index")
+        self.git("read-tree", "HEAD")
+
+    def tearDown(self) -> None:
+        self.assertEqual(self.git("rev-parse", "HEAD").stdout, self.head)
+        current = self.real_index.read_bytes() if self.real_index.exists() else None
+        self.assertEqual(current, self.index_bytes, "the caller's index was changed")
+        self.assertEqual(self.source_snapshot(), self.source_before, "the caller's source was changed")
+
+    def source_snapshot(self) -> dict[str, tuple[int, bytes] | None]:
+        snapshot = {}
+        for relative in self.target_paths:
+            path = ROOT / relative
+            if path.is_symlink():
+                snapshot[relative] = (path.lstat().st_mode, os.fsencode(os.readlink(path)))
+            elif path.exists():
+                snapshot[relative] = (path.stat().st_mode, hashlib.sha256(path.read_bytes()).digest())
+            else:
+                snapshot[relative] = None
+        return snapshot
+
+    def git(self, *args: str, success: bool = True) -> subprocess.CompletedProcess[bytes]:
+        result = subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", *args],
+            cwd=ROOT, env=self.env, capture_output=True, check=False, timeout=60,
+        )
+        if success:
+            self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
+        return result
+
+    def apply(self, patch: Path, *, strict: bool = True, reverse: bool = False) -> None:
+        flags = (["--whitespace=error-all"] if strict else []) + (["--reverse"] if reverse else [])
+        self.git("apply", "--cached", "--check", *flags, "--", str(patch))
+        self.git("apply", "--cached", *flags, "--", str(patch))
+
+    def before_patch(self, prefix: str) -> Path:
+        matches = [patch for patch in self.patches if patch.name.startswith(prefix)]
+        self.assertEqual(len(matches), 1, f"expected exactly one patch starting with {prefix}")
+        for patch in self.patches[:self.patches.index(matches[0])]:
+            self.apply(patch)
+        return matches[0]
+
+    def test_gitops_and_strict_application_have_identical_reversible_trees(self) -> None:
+        base = self.git("write-tree").stdout
+        results = []
+        for strict in (False, True):
+            with self.subTest(strict=strict):
+                for patch in self.patches:
+                    self.apply(patch, strict=strict)
+                results.append(self.git("write-tree").stdout)
+                self.assertNotEqual(results[-1], base)
+                for patch in reversed(self.patches):
+                    self.apply(patch, strict=strict, reverse=True)
+                self.assertEqual(self.git("write-tree").stdout, base)
+        self.assertEqual(*results)
+
+    def test_prompt_rebase_preserves_every_existing_slash_command(self) -> None:
+        patch = self.before_patch("0005-")
+        before = self.git("show", f":{SLASH_COMMAND}").stdout
+        self.apply(patch)
+        after = self.git("show", f":{SLASH_COMMAND}").stdout
+        additions = (
+            b"    Prompt,\n",
+            b'            SlashCommand::Prompt => "load a saved composer prompt from $CODEX_HOME/.prompt",\n',
+            b"                | SlashCommand::Prompt\n",
+            b"            | SlashCommand::Prompt\n",
+        )
+        for line in additions:
+            self.assertEqual(after.count(line), 1)
+            after = after.replace(line, b"", 1)
+        self.assertEqual(after, before)
+
+    def test_stale_prompt_context_fails_atomically(self) -> None:
+        patch = self.before_patch("0005-")
+        data = patch.read_bytes()
+        current = b"             | SlashCommand::Model\n             | SlashCommand::Daybreak\n"
+        stale = b"             | SlashCommand::Model\n             | SlashCommand::Permissions\n"
+        self.assertEqual(data.count(current), 1)
+        candidate = self.temp / "stale-prompt.patch"
+        candidate.write_bytes(data.replace(current, stale, 1))
+        before = self.git("write-tree").stdout
+        result = self.git("apply", "--cached", "--", str(candidate), success=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(SLASH_COMMAND.encode(), result.stderr)
+        self.assertEqual(self.git("write-tree").stdout, before)
+        self.apply(patch)
+
+    def test_build_patch_preserves_already_correct_upstream_registry(self) -> None:
+        patch = self.before_patch("0006-")
+        before = self.git("show", f":{REGISTRY}").stdout
+        self.assertNotIn(b"use crate::tools::context::ToolCallSource;", before)
+        self.assertNotIn(REGISTRY, extract_patch_targets(patch))
+        self.apply(patch)
+        self.assertEqual(self.git("show", f":{REGISTRY}").stdout, before)
+
+    def test_reintroduced_absorbed_hunk_fails_atomically(self) -> None:
+        patch = self.before_patch("0006-")
+        stale = (
+            f"diff --git a/{REGISTRY} b/{REGISTRY}\n"
+            f"--- a/{REGISTRY}\n+++ b/{REGISTRY}\n"
+            "@@ -13,7 +13,6 @@\n"
+            " use crate::session::session::Session;\n"
+            " use crate::session::turn_context::TurnContext;\n"
+            " use crate::tools::context::FunctionToolOutput;\n"
+            "-use crate::tools::context::ToolCallSource;\n"
+            " use crate::tools::context::ToolCallState;\n"
+            " use crate::tools::context::ToolInvocation;\n"
+            " use crate::tools::context::ToolOutput;\n"
+        ).encode()
+        candidate = self.temp / "stale-build.patch"
+        candidate.write_bytes(patch.read_bytes() + b"\n" + stale)
+        before = self.git("write-tree").stdout
+        result = self.git("apply", "--cached", "--", str(candidate), success=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(REGISTRY.encode(), result.stderr)
+        self.assertEqual(self.git("write-tree").stdout, before)
+        self.apply(patch)
+
+
+if __name__ == "__main__":
+    unittest.main()
