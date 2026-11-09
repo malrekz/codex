@@ -269,7 +269,7 @@ fn loading_and_failure_preserve_search_query_and_caret() {
     view.history = TranscriptHistoryState::Complete;
     assert!(!view.advance_search(&cells));
     view.handle_key(KeyCode::Esc.into(), &cells);
-    insta::assert_snapshot!(view.footer(/*width*/ 32, MotionMode::Reduced).unwrap().text.to_string(), @"No matches · esc latest");
+    assert!(!view.has_active_interaction());
     view.handle_key(
         KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
         &cells,
@@ -289,7 +289,7 @@ fn reading_a_find_result_shows_history_loading_and_failure() {
     view.begin_search();
     view.paste_search("needle");
     assert!(!view.advance_search(&cells));
-    view.handle_key(KeyCode::Esc.into(), &cells);
+    view.handle_key(KeyCode::Enter.into(), &cells);
 
     let mut hints = Vec::new();
     for history in [
@@ -305,7 +305,7 @@ fn reading_a_find_result_shows_history_loading_and_failure() {
     insta::assert_snapshot!(hints.join("\n"), @"
     ↑ Loading earlier messages… · esc latest
     Retry history: ⌥</⌃home.  esc latest
-    ctrl+p older · ctrl+n newer · esc latest
+    Find · ctrl+p older · ctrl+n newer · esc latest
     ");
 }
 
@@ -432,6 +432,50 @@ impl HistoryCell for ActivityCell {
 
     fn activity_ids(&self) -> Vec<String> {
         vec!["sample-activity".into()]
+    }
+}
+
+#[test]
+fn patch_disclosure_preserves_manual_scrolling() {
+    let cells: Vec<Arc<dyn HistoryCell>> = vec![
+        Arc::new(PlainHistoryCell::new(vec!["older output".into(); 20])),
+        Arc::new(ActivityCell::default()),
+        Arc::new(PlainHistoryCell::new(vec!["tail".into()])),
+    ];
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 32, /*height*/ 10,
+    );
+    for scroll_before_click in [false, true] {
+        let mut view = TranscriptView::default();
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf, &cells);
+        if scroll_before_click {
+            view.scroll(&cells, /*rows*/ -1);
+            view.render(area, &mut buf, &cells);
+        }
+        let (column, row) = crate::transcript_view::tests::text(&buf)
+            .lines()
+            .enumerate()
+            .find_map(|(row, line)| line.find("+ Show details").map(|column| (column, row)))
+            .expect("activity disclosure");
+        view.handle_selection_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: column as u16,
+                row: row as u16,
+                modifiers: KeyModifiers::NONE,
+            },
+            &cells,
+            Some((codex_protocol::ThreadId::new(), "patch")),
+        );
+        assert!(view.is_activity_focused());
+        if !scroll_before_click {
+            view.scroll(&cells, /*rows*/ -1);
+        }
+        let position = view.position;
+        view.sync_patch_approval(/*current*/ None);
+        assert_eq!(view.position, position);
+        assert!(!view.is_following());
     }
 }
 

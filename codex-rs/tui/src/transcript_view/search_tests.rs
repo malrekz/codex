@@ -31,6 +31,87 @@ fn finish_scan(view: &mut TranscriptView, cells: &[Arc<dyn HistoryCell>]) {
 }
 
 #[test]
+fn search_match_separates_user_prompts_only_while_visible() {
+    use crate::history_cell::ReasoningSummaryCell;
+    use crate::history_cell::new_user_prompt;
+    use std::path::Path;
+
+    crate::terminal_palette::with_test_default_colors(
+        crate::terminal_probe::DefaultColors {
+            fg: (235, 235, 235),
+            bg: (18, 20, 30),
+        },
+        || {
+            let prompt = |text| {
+                Arc::new(new_user_prompt(text, Vec::new(), Vec::new(), Vec::new()))
+                    as Arc<dyn HistoryCell>
+            };
+            let cells: Vec<Arc<dyn HistoryCell>> = vec![
+                prompt("first".into()),
+                Arc::new(ReasoningSummaryCell::new(
+                    "Reasoning".into(),
+                    "needle detail".into(),
+                    Path::new("."),
+                    /*transcript_only*/ true,
+                )),
+                prompt("needle second".into()),
+            ];
+            let area = Rect::new(
+                /*x*/ 0, /*y*/ 0, /*width*/ 30, /*height*/ 12,
+            );
+            let mut view = TranscriptView::default();
+            view.render(area, &mut Buffer::empty(area), &cells);
+            view.begin_search();
+            view.paste_search("needle");
+            finish_scan(&mut view, &cells);
+            assert_eq!(view.search.current.as_ref().unwrap().anchor.index, 2);
+
+            view.handle_key(
+                KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+                &cells,
+            );
+            finish_scan(&mut view, &cells);
+            assert_eq!(view.search.current.as_ref().unwrap().anchor.index, 1);
+            assert!(view.current_layout(&cells, /*index*/ 2).unwrap().separated);
+
+            view.handle_key(
+                KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+                &cells,
+            );
+            finish_scan(&mut view, &cells);
+            assert_eq!(view.search.current.as_ref().unwrap().anchor.index, 2);
+            let mut buffer = Buffer::empty(area);
+            view.render(area, &mut buffer, &cells);
+            let rendered = crate::transcript_view::tests::text(&buffer);
+            let rows = rendered.lines().collect::<Vec<_>>();
+            let first = rows.iter().position(|row| row.contains("› first")).unwrap();
+            let second = rows
+                .iter()
+                .position(|row| row.contains("› needle second"))
+                .unwrap();
+            let background = buffer[(area.width - 1, first as u16)].bg;
+            assert_ne!(background, ratatui::style::Color::Reset);
+            let joined = (first..=second)
+                .map(|row| {
+                    let marker = if buffer[(area.width - 1, row as u16)].bg == background {
+                        '#'
+                    } else {
+                        '.'
+                    };
+                    format!("{marker}|{}|", rows[row])
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            insta::assert_snapshot!(joined, @r"
+            #|› first|
+            #||
+            #|› needle second|
+            ");
+        },
+    );
+}
+
+#[test]
 fn find_keeps_context_and_allows_reading_without_losing_the_query() {
     let cells = vec![
         cell("earlier needle"),
@@ -62,10 +143,10 @@ fn find_keeps_context_and_allows_reading_without_losing_the_query() {
     let scrolled = view.position;
     assert_ne!(scrolled, matched);
     assert_eq!(view.search.editor.text(), "needle");
-    view.handle_key(KeyCode::Esc.into(), &cells);
+    view.handle_key(KeyCode::Enter.into(), &cells);
     insta::assert_snapshot!(
         view.footer(/*width*/ 80, crate::motion::MotionMode::Reduced).unwrap().text.to_string(),
-        @"ctrl+p older · ctrl+n newer · esc latest"
+        @"Find · ctrl+p older · ctrl+n newer · esc latest"
     );
     assert_eq!(
         (
@@ -75,13 +156,16 @@ fn find_keeps_context_and_allows_reading_without_losing_the_query() {
         ),
         (scrolled, false, true),
     );
-    assert!(view.handle_key(KeyCode::Enter.into(), &cells).is_none());
+    assert!(matches!(
+        view.handle_key(KeyCode::Enter.into(), &cells),
+        Some(ViewAction::Changed)
+    ));
     view.begin_search();
     assert_eq!(
         (view.position, view.search.editor.text()),
         (scrolled, "needle")
     );
-    view.handle_key(KeyCode::Esc.into(), &cells);
+    view.handle_key(KeyCode::Enter.into(), &cells);
     view.handle_key(
         KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
         &cells,
@@ -194,7 +278,7 @@ fn paging_away_from_a_live_match_does_not_restart_find() {
     let scrolled = view.position;
     assert!(view.held_reading.is_none());
     finish_scan(&mut view, &cells);
-    view.handle_key(KeyCode::Esc.into(), &cells);
+    view.handle_key(KeyCode::Enter.into(), &cells);
     assert_eq!(
         (
             view.position,
@@ -233,8 +317,10 @@ fn reading_without_a_match_searches_from_the_visible_entry_in_each_direction() {
         };
         view.begin_search();
         view.paste_search("needle");
-        // Close the query before its initial scan has found a match.
-        view.handle_key(KeyCode::Esc.into(), &cells);
+        finish_scan(&mut view, &cells);
+        view.handle_key(KeyCode::Enter.into(), &cells);
+        view.jump_to_entry(&cells, /*index*/ 1);
+        view.restart_search();
         view.handle_key(
             KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL),
             &cells,
@@ -262,7 +348,7 @@ fn resizing_a_read_find_result_preserves_relative_navigation() {
     view.begin_search();
     view.paste_search("needle");
     finish_scan(&mut view, &cells);
-    view.handle_key(KeyCode::Esc.into(), &cells);
+    view.handle_key(KeyCode::Enter.into(), &cells);
     view.prepare_width(/*width*/ 20);
     let mut resized = Buffer::empty(view.area);
     view.render(view.area, &mut resized, &cells);
@@ -314,7 +400,7 @@ fn reading_a_find_result_loads_older_context() {
     finish_scan(&mut view, &cells);
     view.handle_key(KeyCode::PageUp.into(), &cells);
     assert!(view.needs_history(&cells));
-    view.handle_key(KeyCode::Esc.into(), &cells);
+    view.handle_key(KeyCode::Enter.into(), &cells);
     view.handle_key(KeyCode::PageUp.into(), &cells);
     assert!(view.needs_history(&cells));
     assert_eq!(view.search.editor.text(), "needle");
@@ -618,7 +704,7 @@ fn previous_match_continues_through_regrouped_pages_without_revisiting_newer_hit
         ),
         (EntryKey::cell(&middle), true),
     );
-    insta::assert_snapshot!(view.search.status_line(/*width*/ 80, view.history).to_string(), @"Searching earlier history… · full transcript · esc close");
+    insta::assert_snapshot!(view.search.status_line(/*width*/ 80, view.history).to_string(), @"Searching earlier history… · full transcript · esc cancel");
 
     let oldest = cell("needle oldest");
     cells.insert(/*index*/ 0, Arc::clone(&oldest));
@@ -710,7 +796,7 @@ fn enter_preserves_the_initial_scan_and_each_older_page_until_the_first_match() 
     view.begin_search();
     view.paste_search("LONG T0000 USER");
     view.handle_search_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &cells);
-    insta::assert_snapshot!(view.search.status_line(/*width*/ 80, view.history).to_string(), @"Searching… · full transcript · esc close");
+    insta::assert_snapshot!(view.search.status_line(/*width*/ 80, view.history).to_string(), @"Searching… · full transcript · esc cancel");
     assert!(view.advance_search(&cells));
     let Progress::Scanning(before) = view.search.progress else {
         panic!("initial scan should still have unread text");
@@ -747,7 +833,7 @@ fn enter_preserves_the_initial_scan_and_each_older_page_until_the_first_match() 
     ));
     finish_scan(&mut view, &cells);
     assert!(view.search.needs_history(view.history));
-    insta::assert_snapshot!(view.search.status_line(/*width*/ 80, view.history).to_string(), @"Searching earlier history… · full transcript · esc close");
+    insta::assert_snapshot!(view.search.status_line(/*width*/ 80, view.history).to_string(), @"Searching earlier history… · full transcript · esc cancel");
 
     for page in ["middle page without a hit", "LONG T0000 USER"] {
         view.handle_search_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &cells);
@@ -800,9 +886,20 @@ fn search_scans_a_page_inserted_after_the_retained_session_header() {
     view.paste_search("needle");
     finish_scan(&mut view, &cells);
     assert!(view.search.needs_history(view.history));
-    cells.insert(/*index*/ 1, cell("older NEEDLE"));
+    view.search.saved_select = Some(SavedSelectSearch {
+        query: "needle".to_string(),
+        current: None,
+        progress: view.search.progress,
+        page_start: view.search.page_start,
+    });
+    view.search.progress = Progress::Restart;
+    cells.insert(/*index*/ 1, cell("older messages"));
+    view.history = TranscriptHistoryState::Partial;
+    view.history_loaded(&cells, 1..2);
+    cells.insert(/*index*/ 1, cell("oldest NEEDLE"));
     view.history = TranscriptHistoryState::Complete;
     view.history_loaded(&cells, 1..2);
+    assert!(view.search.restore_saved_select());
     finish_scan(&mut view, &cells);
     let found = view
         .search
@@ -816,9 +913,55 @@ fn search_scans_a_page_inserted_after_the_retained_session_header() {
             found.anchor.offset,
             found.end
         ),
-        (EntryKey::cell(&cells[1]), 1, 6, 12)
+        (EntryKey::cell(&cells[1]), 1, 7, 13)
     );
     assert!(Arc::ptr_eq(&cells[0], &header));
+}
+
+#[test]
+fn search_finds_the_first_older_entry_after_replaying_the_session_header() {
+    let header = || -> Arc<dyn HistoryCell> {
+        Arc::new(crate::history_cell::SessionHeaderHistoryCell::new(
+            "test model".to_string(),
+            /*reasoning_effort*/ None,
+            std::path::PathBuf::from("/project"),
+            "test",
+        ))
+    };
+    let parked = vec![header(), cell("recent needle")];
+    let mut view = TranscriptView {
+        history: TranscriptHistoryState::Partial,
+        ..TranscriptView::default()
+    };
+    view.begin_search();
+    view.paste_search("needle");
+    finish_scan(&mut view, &parked);
+    view.handle_key(KeyCode::Enter.into(), &parked);
+
+    let mut replayed = vec![header(), cell("recent needle")];
+    view.restore_after_replay(
+        &parked, &replayed, /*replay_may_have_output*/ false, /*replayed_live*/ None,
+    );
+    view.handle_key(
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &replayed,
+    );
+    finish_scan(&mut view, &replayed);
+    assert!(view.needs_history(&replayed));
+
+    let oldest = cell("oldest needle");
+    replayed.splice(1..1, [Arc::clone(&oldest), cell("older messages")]);
+    view.history = TranscriptHistoryState::Complete;
+    view.history_loaded(&replayed, 1..3);
+    assert!(Arc::ptr_eq(
+        &view.snapshot().expect("held reading").cells[0],
+        &parked[0]
+    ));
+    finish_scan(&mut view, &replayed);
+    assert_eq!(
+        view.search.current.as_ref().map(|found| found.anchor.key),
+        Some(EntryKey::cell(&oldest)),
+    );
 }
 
 #[test]
@@ -841,7 +984,10 @@ fn next_previous_highlight_and_cancel_share_the_transcript_position() {
         view.search.current.as_ref().map(|found| found.anchor.index),
         Some(1)
     );
-    view.handle_search_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &cells);
+    view.handle_search_key(
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &cells,
+    );
     finish_scan(&mut view, &cells);
     assert_eq!(
         view.search.current.as_ref().map(|found| found.anchor.index),
@@ -862,14 +1008,18 @@ fn next_previous_highlight_and_cancel_share_the_transcript_position() {
             true, true, true, true, true, true, false, false, false, false
         ]
     );
-    insta::assert_snapshot!(view.search.status_line(/*width*/ 80, view.history).to_string(), @"enter/⌃p older · ⌃n newer · full transcript · esc close");
+    insta::assert_snapshot!(view.search.status_line(/*width*/ 80, view.history).to_string(), @"enter accept · ⌃p older · ⌃n newer · full transcript · esc cancel");
     view.handle_search_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), &cells);
     assert!(matches!(view.search.progress, Progress::Found));
-    view.handle_search_key(
-        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
-        &cells,
+    view.handle_key(KeyCode::Esc.into(), &cells);
+    assert_eq!(
+        (
+            view.position,
+            view.search.is_active(),
+            view.search.editor.text()
+        ),
+        (original, false, ""),
     );
-    assert_eq!((view.position, view.search.is_active()), (original, false));
 }
 
 #[test]
@@ -909,7 +1059,7 @@ fn legacy_search_shortcuts_navigate_in_both_directions_without_wrapping() {
             (2, true)
         ],
     );
-    insta::assert_snapshot!(view.search.status_line(/*width*/ 80, view.history).to_string(), @"No more matches · enter/⌃p older · ⌃n newer · full transcript · esc close");
+    insta::assert_snapshot!(view.search.status_line(/*width*/ 80, view.history).to_string(), @"No more matches · enter accept · ⌃p older · ⌃n newer · esc cancel");
 }
 
 #[test]
@@ -947,7 +1097,10 @@ fn find_expands_only_the_match_and_preserves_manual_disclosures() {
     finish_scan(&mut view, &cells);
     for (key, expected) in [
         (None, [false, false, true, true]),
-        (Some(KeyCode::Enter.into()), [false, true, false, true]),
+        (
+            Some(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
+            [false, true, false, true],
+        ),
         (
             Some(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL)),
             [false, false, true, true],
@@ -975,7 +1128,7 @@ fn find_expands_only_the_match_and_preserves_manual_disclosures() {
         "find_selective_expansion",
         crate::transcript_view::tests::text(&buffer)
     );
-    view.handle_key(KeyCode::Esc.into(), &cells);
+    view.handle_key(KeyCode::Enter.into(), &cells);
     // Reading keeps the result and lets the normal activity controls open another block.
     view.handle_key(KeyCode::F(4).into(), &cells);
     view.handle_key(KeyCode::Home.into(), &cells);
@@ -1066,7 +1219,7 @@ fn find_searches_hidden_live_content_and_collapses_it_when_leaving_the_match() {
             view.layout(&cells, /*index*/ 1).unwrap().text(),
             "hidden live needle"
         );
-        view.handle_key(KeyCode::Esc.into(), &cells);
+        view.handle_key(KeyCode::Enter.into(), &cells);
         view.prepare_width(/*width*/ 20);
         assert_eq!(
             view.layout(&cells, /*index*/ 1).unwrap().text(),
@@ -1226,7 +1379,7 @@ fn find_reveals_hidden_command_output_and_restores_compact_presentation() {
     assert!(!view.is_detailed());
     let mut found = Buffer::empty(view.area);
     view.render(view.area, &mut found, &cells);
-    view.handle_search_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &cells);
+    view.handle_search_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &cells);
     let mut reading = Buffer::empty(view.area);
     view.render(view.area, &mut reading, &cells);
     assert_eq!(reading, found);
@@ -1320,7 +1473,7 @@ fn failed_history_waits_for_explicit_retry_and_empty_query_cancels_loading() {
         view.search
             .status_line(/*width*/ 32, view.history)
             .to_string(),
-        "⌃p retry · esc close",
+        "⌃p retry · esc cancel",
     );
     view.handle_search_key(
         KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
@@ -1435,7 +1588,10 @@ fn live_match_stays_displayed_after_commit_and_a_fresh_query_searches_current_co
         (found.anchor.key, found.anchor.offset..found.end),
         (EntryKey::Live, 8..14)
     );
-    view.handle_search_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &cells);
+    view.handle_search_key(
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &cells,
+    );
     finish_scan(&mut view, &cells);
     assert!(view.held_reading.is_none());
     assert_eq!(
@@ -1628,7 +1784,7 @@ fn bounded_query_paste_keeps_the_suffix_and_whole_graphemes() {
         (view.search.editor.text(), view.search.query_truncated),
         (full.as_str(), true)
     );
-    insta::assert_snapshot!(view.search.status_line(/*width*/ 100, view.history).to_string(), @"Searching… · full transcript · esc close · query limited to 4 KiB");
+    insta::assert_snapshot!(view.search.status_line(/*width*/ 100, view.history).to_string(), @"Searching… · full transcript · esc cancel · query limited to 4 KiB");
     view.handle_search_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE), &[]);
     assert_eq!(view.search.editor.text(), &full[..full.len() - 1]);
 }

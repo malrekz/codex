@@ -1,16 +1,18 @@
 //! Composes collected evidence into ordered sections with explicit delivery.
-//! Profiles retain the host-selected transcript slice; composition owns
-//! framing, message boundaries and section placement, without retaining history.
+//! Preparation owns request selection; composition adds framing, message boundaries
+//! and placement without selecting or shortening synchronous evidence.
 //! Each content item keeps its selection policy until transport conversion.
 //! Long text splits losslessly only after admission, preserving whole-entry selection.
 //! Action-specific attestations follow the transcript so they do not invalidate
 //! the reusable history prefix when previous decisions or tool evidence change.
-//! Async retained context also follows the transcript so its rolling window cannot
-//! invalidate that prefix. Sync retains its existing section order.
+//! Async retained context initially follows the transcript. Independent snapshot
+//! preparation moves retained user instructions ahead of it, leaving assistant context here.
+//! Stateful reviewers retain their existing section order.
 
 use codex_context_fragments::ContextualUserFragment;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
+use codex_protocol::models::AudioReference;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseItem;
@@ -22,9 +24,13 @@ use crate::BudgetPriority;
 use crate::Budgeted;
 use crate::ContextSection;
 use crate::ConversationTranscriptEntry;
+use crate::Retention;
 use crate::SectionError;
 use crate::TranscriptContent;
+use crate::TranscriptFormat;
+use crate::TranscriptRecord;
 use crate::TruncationObservation;
+use crate::retained_instructions::RetainedInstructionKind;
 
 /// Consumer framing after the host has selected a full or delta transcript.
 pub enum ContextPresentation<'a> {
@@ -35,7 +41,7 @@ pub enum ContextPresentation<'a> {
 }
 
 /// Host-selected transcript entries and omission notice, before request admission.
-pub struct RenderedTranscript {
+pub struct PreparedTranscript {
     pub items: Vec<Budgeted<TranscriptContent>>,
     pub omission_note: Option<String>,
     pub truncations: Vec<TruncationObservation>,
@@ -50,11 +56,95 @@ pub struct CollectedContext {
 /// One section's delivery; separate messages retain their roles and annotations.
 #[derive(Clone, PartialEq)]
 pub(crate) enum SectionDelivery {
-    UserContent(Vec<Budgeted<ContentItem>>),
+    UserContent(Vec<Budgeted<SectionContent>>),
     Message(Budgeted<Box<ResponseItemEnvelope>>),
 }
 
-/// Rendered evidence with a stable identity, independent of its source type.
+impl SectionDelivery {
+    /// Ordinary sections keep native content; only transcript entries need a record.
+    pub(crate) fn user_content(items: Vec<Budgeted<ContentItem>>) -> Self {
+        Self::UserContent(
+            items
+                .into_iter()
+                .map(|item| item.map(SectionContent::Other))
+                .collect(),
+        )
+    }
+}
+
+/// JSON stays structured during admission; line mode keeps whole-entry truncation.
+#[derive(Clone, PartialEq)]
+pub(crate) enum SectionContent {
+    Transcript(TranscriptRecord),
+    Other(ContentItem),
+}
+
+impl From<TranscriptRecord> for SectionContent {
+    fn from(record: TranscriptRecord) -> Self {
+        match record.format() {
+            TranscriptFormat::Line => Self::Other(record.into_content_item()),
+            TranscriptFormat::Json => Self::Transcript(record),
+        }
+    }
+}
+
+impl From<ContentItem> for SectionContent {
+    fn from(item: ContentItem) -> Self {
+        Self::Other(item)
+    }
+}
+
+impl From<String> for SectionContent {
+    fn from(text: String) -> Self {
+        Self::Other(ContentItem::InputText { text })
+    }
+}
+
+impl SectionContent {
+    pub(crate) fn evidence_bytes(&self) -> usize {
+        match self {
+            Self::Transcript(record) => record.rendered().text_bytes,
+            Self::Other(item) => match item {
+                ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
+                    text.len()
+                }
+                ContentItem::InputImage {
+                    image: ImageReference::Inline { image_url },
+                    ..
+                } => image_url.len(),
+                ContentItem::InputAudio {
+                    audio: AudioReference::Inline { audio_url },
+                } => audio_url.len(),
+                ContentItem::InputImage {
+                    image: ImageReference::File { .. },
+                    ..
+                }
+                | ContentItem::InputAudio {
+                    audio: AudioReference::File { .. },
+                } => 0,
+            },
+        }
+    }
+
+    pub(crate) fn replace_text(&mut self, text: String) -> Option<String> {
+        match self {
+            Self::Transcript(record) => Some(record.replace_text(text)),
+            Self::Other(ContentItem::InputText { text: body }) => {
+                Some(std::mem::replace(body, text))
+            }
+            _ => None,
+        }
+    }
+
+    fn into_content_item(self) -> ContentItem {
+        match self {
+            Self::Transcript(record) => record.into_content_item(),
+            Self::Other(item) => item,
+        }
+    }
+}
+
+/// Prepared evidence with a stable identity, independent of its source type.
 #[derive(Clone, PartialEq)]
 pub(crate) struct SectionOutput {
     pub id: &'static str,
@@ -68,7 +158,48 @@ pub struct ComposedContext {
     pub truncations: Vec<TruncationObservation>,
 }
 
+const PERMISSIONS_SECTION_ORDER: usize = 5;
+
 impl CollectedContext {
+    /// Reports captured images without preparing or copying their payloads.
+    pub fn has_images(&self) -> bool {
+        let has_inline_image = |item: &UserInput| {
+            matches!(
+                item,
+                UserInput::Image {
+                    image: ImageReference::Inline { .. },
+                    ..
+                }
+            )
+        };
+        self.sections.iter().any(|section| match section {
+            ContextSection::TranscriptImages(images) => !images.images.is_empty(),
+            ContextSection::NodeReplEvidence(evidence) => match &evidence.content {
+                crate::node_repl::NodeReplEvidenceContent::Collected {
+                    responses, mode, ..
+                } => {
+                    *mode == crate::NodeReplReviewEvidenceMode::Multimodal
+                        && responses
+                            .iter()
+                            .any(|response| response.items.iter().any(has_inline_image))
+                }
+                crate::node_repl::NodeReplEvidenceContent::Prepared(items) => {
+                    items.iter().any(|item| has_inline_image(&item.content))
+                }
+            },
+            ContextSection::ConversationTranscript { .. }
+            | ContextSection::RootConversation { .. }
+            | ContextSection::TrustedUserAnswers { .. }
+            | ContextSection::RetainedUserInstructions { .. }
+            | ContextSection::SenderUserMessages { .. }
+            | ContextSection::PlannedAction(_)
+            | ContextSection::PreviousReviews(_)
+            | ContextSection::TrustedTool(_)
+            | ContextSection::TrustedSkills(_)
+            | ContextSection::PermissionContext { .. } => false,
+        })
+    }
+
     /// All collected entries, before the host applies retention or a delta cursor.
     pub fn transcript_entries(&self) -> &[ConversationTranscriptEntry] {
         self.sections
@@ -80,11 +211,41 @@ impl CollectedContext {
             .unwrap_or_default()
     }
 
-    /// Frames the selected transcript and renders all sections through one contract.
+    /// Compatibility entrypoint for callers without unprepared scheduled messages.
+    /// Synchronous scheduler evidence requires `prepare_sync_context` before slicing.
     pub fn compose(
+        mut self,
+        presentation: ContextPresentation<'_>,
+        transcript: PreparedTranscript,
+    ) -> Result<ComposedContext, SectionError> {
+        match presentation {
+            ContextPresentation::SyncFull { .. } | ContextPresentation::SyncDelta { .. } => {
+                if self
+                    .transcript_entries()
+                    .iter()
+                    .any(|entry| matches!(entry.content, TranscriptContent::ScheduledMessage(_)))
+                {
+                    return Err(SectionError::UnsupportedDelivery {
+                        section: "sync_preparation",
+                    });
+                }
+                crate::preparation::prepare_sync_sections(
+                    &mut self,
+                    crate::ContextBudgeting::Fixed,
+                )?;
+                self.compose_prepared(presentation, transcript)
+            }
+            ContextPresentation::Async | ContextPresentation::AsyncDelta => {
+                self.compose_prepared(presentation, transcript)
+            }
+        }
+    }
+
+    /// Frames prepared sections in their existing delivery order.
+    pub(crate) fn compose_prepared(
         self,
         presentation: ContextPresentation<'_>,
-        mut transcript: RenderedTranscript,
+        mut transcript: PreparedTranscript,
     ) -> Result<ComposedContext, SectionError> {
         let (action, intro, start, end, session_id) = match presentation {
             ContextPresentation::SyncFull { session_id } => (
@@ -157,8 +318,13 @@ impl CollectedContext {
                         ResponseItemEnvelope::new(ContextualUserFragment::into(skills)),
                     ))),
                 ),
-                ContextSection::RootConversation { items } => {
-                    (1, "root_conversation", text_content(items))
+                ContextSection::RootConversation { content } => {
+                    let crate::RootConversationContent::Prepared(items) = content else {
+                        return Err(SectionError::UnsupportedDelivery {
+                            section: "root_conversation",
+                        });
+                    };
+                    (1, "root_conversation", SectionDelivery::user_content(items))
                 }
                 ContextSection::SenderUserMessages { items } => {
                     (1, "sender_user_messages", text_content(items))
@@ -166,47 +332,65 @@ impl CollectedContext {
                 ContextSection::RetainedUserInstructions { items } => (
                     if session_id.is_some() { 2 } else { 9 },
                     "retained_user_instructions",
-                    SectionDelivery::UserContent(
+                    SectionDelivery::user_content(
                         items
                             .into_iter()
                             .map(|item| Budgeted {
+                                verified_answer: false,
+                                protected: matches!(
+                                    item.kind,
+                                    RetainedInstructionKind::Framing
+                                        | RetainedInstructionKind::HostNotice
+                                ),
                                 content: ContentItem::InputText {
                                     text: format!("{}\n", item.content),
                                 },
-                                retention: item.retention,
+                                retention: match item.kind {
+                                    RetainedInstructionKind::UserInstruction
+                                    | RetainedInstructionKind::HostNotice
+                                    | RetainedInstructionKind::Framing => Retention::Required,
+                                    RetainedInstructionKind::AssistantContext => {
+                                        Retention::Optional(BudgetPriority::Commentary)
+                                    }
+                                },
                                 source: item.source,
                             })
                             .collect(),
                     ),
                 ),
-                ContextSection::TrustedUserAnswers { items } => {
-                    (3, "trusted_user_answers", text_content(items))
-                }
+                ContextSection::TrustedUserAnswers { items } => (
+                    3,
+                    "trusted_user_answers",
+                    SectionDelivery::user_content(
+                        items
+                            .into_iter()
+                            .map(|item| {
+                                let content = ContentItem::InputText { text: item.text };
+                                if item.protected {
+                                    Budgeted::protected(content)
+                                } else {
+                                    Budgeted::verified_answer(content)
+                                }
+                            })
+                            .collect(),
+                    ),
+                ),
                 ContextSection::ConversationTranscript { .. } => {
                     let transcript =
                         transcript.take().ok_or(SectionError::UnsupportedDelivery {
                             section: "conversation_transcript",
                         })?;
-                    let mut items = vec![Budgeted::required(start.to_owned())];
+                    let mut items = vec![Budgeted::protected(start.to_owned().into())];
                     for (index, entry) in transcript.items.into_iter().enumerate() {
-                        let text = match entry.content {
-                            TranscriptContent::AgentMessage(message) => {
+                        let content = match entry.content {
+                            TranscriptContent::NativeMessage(message) => {
                                 sections.push((
                                     4,
                                     SectionOutput {
                                         id: "conversation_transcript",
-                                        delivery: SectionDelivery::UserContent(
-                                            std::mem::take(&mut items)
-                                                .into_iter()
-                                                .map(|item| Budgeted {
-                                                    content: ContentItem::InputText {
-                                                        text: item.content,
-                                                    },
-                                                    retention: item.retention,
-                                                    source: item.source,
-                                                })
-                                                .collect(),
-                                        ),
+                                        delivery: SectionDelivery::UserContent(std::mem::take(
+                                            &mut items,
+                                        )),
                                     },
                                 ));
                                 sections.push((
@@ -214,6 +398,8 @@ impl CollectedContext {
                                     SectionOutput {
                                         id: "conversation_transcript",
                                         delivery: SectionDelivery::Message(Budgeted {
+                                            protected: entry.protected,
+                                            verified_answer: entry.verified_answer,
                                             content: Box::new(ResponseItemEnvelope::new(*message)),
                                             retention: entry.retention,
                                             source: entry.source,
@@ -222,48 +408,71 @@ impl CollectedContext {
                                 ));
                                 continue;
                             }
-                            TranscriptContent::Text(text) if session_id.is_some() => {
-                                let prefix = if index == 0 { "" } else { "\n" };
-                                format!("{prefix}{text}\n")
+                            TranscriptContent::ScheduledMessage(_) => {
+                                return Err(SectionError::UnsupportedDelivery {
+                                    section: "sync_preparation",
+                                });
                             }
-                            TranscriptContent::Text(text) => text,
+                            TranscriptContent::Text(text) => ContentItem::InputText {
+                                text: if session_id.is_some() {
+                                    format!("{}{text}\n", if index == 0 { "" } else { "\n" })
+                                } else {
+                                    text
+                                },
+                            }
+                            .into(),
+                            TranscriptContent::Record(mut record) => {
+                                if session_id.is_some() {
+                                    record.frame_for_sync(if index == 0 { "" } else { "\n" });
+                                }
+                                record.into()
+                            }
                         };
                         items.push(Budgeted {
-                            content: text,
+                            protected: entry.protected,
+                            verified_answer: entry.verified_answer,
+                            content,
                             retention: entry.retention,
                             source: entry.source,
                         });
                     }
-                    items.push(Budgeted::required(end.to_owned()));
+                    items.push(Budgeted::protected(end.to_owned().into()));
                     if let Some(session_id) = session_id {
-                        items.push(Budgeted::required(format!(
-                            "Reviewed Codex session id: {session_id}\n"
-                        )));
+                        items.push(Budgeted::protected(
+                            format!("Reviewed Codex session id: {session_id}\n").into(),
+                        ));
                     }
                     if let Some(note) = transcript.omission_note {
-                        items.push(Budgeted::required(format!("\n{note}\n")));
+                        items.push(Budgeted::protected(format!("\n{note}\n").into()));
                     }
                     (
                         4,
                         "conversation_transcript",
-                        SectionDelivery::UserContent(
-                            items
-                                .into_iter()
-                                .map(|item| Budgeted {
-                                    content: ContentItem::InputText { text: item.content },
-                                    retention: item.retention,
-                                    source: item.source,
-                                })
-                                .collect(),
-                        ),
+                        SectionDelivery::UserContent(items),
                     )
                 }
                 ContextSection::PermissionContext { items } => {
-                    (5, "permissions", text_content(items))
+                    let (start, end) = crate::PermissionContext::type_markers();
+                    let items = items
+                        .into_iter()
+                        .map(|text| {
+                            if text == start || text == end {
+                                Budgeted::protected(text.into())
+                            } else {
+                                Budgeted::required(text.into())
+                            }
+                        })
+                        .collect();
+                    (
+                        PERMISSIONS_SECTION_ORDER,
+                        "permissions",
+                        SectionDelivery::UserContent(items),
+                    )
                 }
                 ContextSection::TranscriptImages(images) => {
                     if images.omitted_bytes > 0 {
                         truncations.push(TruncationObservation {
+                            source: None,
                             component: "transcript_image",
                             original_bytes: images.omitted_bytes,
                             retained_bytes: 0,
@@ -272,7 +481,7 @@ impl CollectedContext {
                     (
                         if session_id.is_some() { 9 } else { 12 },
                         "transcript_images",
-                        SectionDelivery::UserContent(
+                        SectionDelivery::user_content(
                             images
                                 .images
                                 .into_iter()
@@ -282,47 +491,89 @@ impl CollectedContext {
                     )
                 }
                 ContextSection::NodeReplEvidence(evidence) => {
-                    let items = evidence
-                        .items
+                    let crate::node_repl::NodeReplEvidenceContent::Prepared(items) =
+                        evidence.content
+                    else {
+                        return Err(SectionError::UnsupportedDelivery {
+                            section: "node_repl_evidence",
+                        });
+                    };
+                    let items = items
                         .into_iter()
-                        .filter_map(|item| match item {
-                            UserInput::Text { text, .. } => {
-                                Some(Ok(Budgeted::required(ContentItem::InputText { text })))
-                            }
-                            UserInput::Image {
-                                image: ImageReference::Inline { image_url },
-                                detail,
-                            } => Some(Ok(Budgeted::optional(
-                                ContentItem::InputImage {
+                        .filter_map(|item| {
+                            let Budgeted {
+                                content,
+                                protected,
+                                verified_answer,
+                                source,
+                                retention,
+                            } = item;
+                            let content = match content {
+                                UserInput::Text { text, .. } => ContentItem::InputText { text },
+                                UserInput::Image {
+                                    image: ImageReference::Inline { image_url },
+                                    detail,
+                                } => ContentItem::InputImage {
                                     image: ImageReference::Inline { image_url },
                                     detail,
                                 },
-                                BudgetPriority::Image,
-                            ))),
-                            UserInput::Image {
-                                image: ImageReference::File { .. },
-                                ..
-                            } => None,
-                            _ => Some(Err(SectionError::UnsupportedDelivery {
-                                section: "node_repl_evidence",
-                            })),
+                                UserInput::Image {
+                                    image: ImageReference::File { .. },
+                                    ..
+                                } => return None,
+                                _ => {
+                                    return Some(Err(SectionError::UnsupportedDelivery {
+                                        section: "node_repl_evidence",
+                                    }));
+                                }
+                            };
+                            Some(Ok(Budgeted {
+                                content,
+                                protected,
+                                verified_answer,
+                                source,
+                                retention,
+                            }))
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     (
                         10,
                         "node_repl_evidence",
-                        SectionDelivery::UserContent(items),
+                        SectionDelivery::user_content(items),
                     )
                 }
                 ContextSection::PlannedAction(planned) => {
-                    let mut items = planned
-                        .render(action)
-                        .into_iter()
-                        .map(|text| Budgeted::required(ContentItem::InputText { text }))
-                        .collect::<Vec<_>>();
-                    if let Some(text) = planned.tool_descriptions {
+                    if let crate::PlannedActionKind::ToolCall(call) = &planned.kind {
+                        sections.push((
+                            11,
+                            SectionOutput {
+                                id: "planned_action",
+                                delivery: SectionDelivery::UserContent(
+                                    planned.render_content(action),
+                                ),
+                            },
+                        ));
+                        sections.push((
+                            11,
+                            SectionOutput {
+                                id: "planned_action",
+                                delivery: SectionDelivery::Message(Budgeted::protected(Box::new(
+                                    ResponseItemEnvelope::new(call.as_ref().clone()),
+                                ))),
+                            },
+                        ));
+                        continue;
+                    }
+                    let mut items = planned.render_content(action);
+                    if let Some(descriptions) = planned.tool_descriptions {
+                        if descriptions.text.is_empty() {
+                            return Err(SectionError::UnsupportedDelivery {
+                                section: "guardian_tool_descriptions",
+                            });
+                        }
+                        let text = descriptions.render().into_text().unwrap_or_default();
                         items.push(Budgeted::optional(
-                            ContentItem::InputText { text },
+                            ContentItem::InputText { text }.into(),
                             BudgetPriority::ToolDescription,
                         ));
                     }
@@ -340,7 +591,7 @@ impl CollectedContext {
 }
 
 fn text_content(items: Vec<String>) -> SectionDelivery {
-    SectionDelivery::UserContent(
+    SectionDelivery::user_content(
         items
             .into_iter()
             .map(|text| Budgeted::required(ContentItem::InputText { text }))
@@ -368,7 +619,7 @@ impl ComposedContext {
                 });
             };
             for item in content {
-                inputs.push(match item.content {
+                inputs.push(match item.content.into_content_item() {
                     ContentItem::InputText { text } => {
                         inputs.extend(bounded_text_parts(&text).map(|part| UserInput::Text {
                             text: part.to_owned(),
@@ -410,7 +661,7 @@ impl ComposedContext {
             match section.delivery {
                 SectionDelivery::UserContent(content) => {
                     for item in content {
-                        match item.content {
+                        match item.content.into_content_item() {
                             ContentItem::InputText { text } => {
                                 user_content.extend(bounded_text_parts(&text).map(|part| {
                                     ContentItem::InputText {
@@ -429,7 +680,11 @@ impl ComposedContext {
                             std::mem::take(&mut metadata),
                         ));
                     }
+                    let output = crate::native_tool_call::evidence_output(&message.content.item);
                     messages.push(*message.content);
+                    if let Some(output) = output {
+                        messages.push(ResponseItemEnvelope::new(output));
+                    }
                 }
             }
         }
@@ -444,7 +699,7 @@ impl SectionOutput {
     fn extend_delivery_metadata(&self, metadata: &mut CodexHarnessMetadata) {
         if let SectionDelivery::UserContent(items) = &self.delivery {
             if self.id == "retained_user_instructions"
-                && items.iter().any(|item| matches!(&item.content, ContentItem::InputText { text }
+                && items.iter().any(|item| matches!(&item.content, SectionContent::Other(ContentItem::InputText { text })
                     if text.strip_suffix('\n').is_some_and(|text| text == crate::retained_instructions::START || text == crate::retained_instructions::LEGACY_START)))
             {
                 metadata.guardian_source_order_guidance = true;
@@ -473,13 +728,19 @@ fn delivered_message(
     }
 }
 
+/// Delivery cap below the 10K-token context-item guidance, also applied to native calls.
+/// The estimate uses four bytes per token, so each UTF-8-safe text part is at most 36KB.
+pub const MAX_TEXT_PART_ESTIMATED_TOKENS: usize = 9_000;
+
 /// Bounds individual text parts without changing source text or entry identity.
 /// Budget estimates include the extra wire framing before transport conversion.
 pub(super) fn bounded_text_parts(text: &str) -> impl Iterator<Item = &str> {
     let mut remaining = Some(text);
     std::iter::from_fn(move || {
         let text = remaining.take()?;
-        let end = text.floor_char_boundary(TruncationPolicy::Tokens(9_000).byte_budget());
+        let end = text.floor_char_boundary(
+            TruncationPolicy::Tokens(MAX_TEXT_PART_ESTIMATED_TOKENS).byte_budget(),
+        );
         if end < text.len() {
             remaining = Some(&text[end..]);
         }
@@ -489,6 +750,8 @@ pub(super) fn bounded_text_parts(text: &str) -> impl Iterator<Item = &str> {
 
 pub(super) fn user_message(content: Vec<ContentItem>) -> ResponseItem {
     ResponseItem::Message {
+        status: None,
+        encrypted_content: None,
         id: None,
         role: "user".to_owned(),
         content,

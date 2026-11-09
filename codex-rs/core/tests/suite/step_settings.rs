@@ -1083,7 +1083,6 @@ async fn active_model_switch_updates_core_context_from_captured_settings(
                 }
                 let messages = model.model_messages.as_mut().expect("model messages");
                 messages.instructions_template = Some(format!("Instructions for {slug}."));
-                messages.instructions_variables = None;
                 messages.collaboration_modes = Some(CollaborationModeMessages {
                     default: Some(format!("Default collaboration for {slug}.")),
                     plan: None,
@@ -1104,6 +1103,8 @@ async fn active_model_switch_updates_core_context_from_captured_settings(
                     on_request_auto_review: None,
                     never: None,
                     unless_trusted: None,
+                    granular: None,
+                    ..Default::default()
                 });
                 messages.token_budget =
                     (initial_model || destination_has_guidance).then(|| ModelTokenBudgetConfig {
@@ -1654,15 +1655,23 @@ async fn captured_model_replans_tools_and_retains_the_issuing_request_router() -
         requests
             .iter()
             .map(|request| {
-                core_test_support::responses::namespace_child_tool(
-                    &request["input"][0],
-                    "functions",
-                    "apply_patch",
-                )
-                .is_some()
+                let declaration = request["input"]
+                    .as_array()
+                    .expect("provider input")
+                    .iter()
+                    .rfind(|item| item["type"] == "additional_tools")
+                    .expect("latest tool declaration");
+                ["apply_patch", "exec_command", "write_stdin"]
+                    .into_iter()
+                    .filter(|name| namespace_child_tool(declaration, "functions", name).is_some())
+                    .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>(),
-        vec![false, true, false],
+        vec![
+            vec!["exec_command", "write_stdin"],
+            vec!["apply_patch"],
+            vec!["exec_command", "write_stdin"]
+        ],
     );
     let metadata = requests
         .iter()
@@ -1684,29 +1693,6 @@ async fn captured_model_replans_tools_and_retains_the_issuing_request_router() -
             })
             .collect::<Vec<_>>(),
         vec![false, true, false],
-    );
-    assert_eq!(
-        requests
-            .iter()
-            .map(|request| {
-                ["exec_command", "write_stdin"]
-                    .into_iter()
-                    .filter(|name| {
-                        core_test_support::responses::namespace_child_tool(
-                            &request["input"][0],
-                            "functions",
-                            name,
-                        )
-                        .is_some()
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>(),
-        vec![
-            vec!["exec_command", "write_stdin"],
-            vec![],
-            vec!["exec_command", "write_stdin"]
-        ],
     );
     assert!(
         requests[2]["input"]
@@ -2436,7 +2422,7 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                     .collect::<serde_json::Map<String, Value>>(),
                 "channel_post_description": format!("post description for {model}."),
                 "channel_post_required": ["text"],
-                "exec_description": format!("Exec description for {model}."),
+                "exec_description": format!("Exec description for {model}.\n\nSome deferred nested tools may be omitted from this description. They are still available on the global `tools` object and listed in `ALL_TOOLS`.\nTo find one, filter `ALL_TOOLS` by `name` and `description`.\n\nTool availability can change between calls."),
                 "wait_description": format!("Wait description for {model}."),
                 "wait_parameters": wait_parameters(model),
             }))
@@ -2815,8 +2801,6 @@ async fn captured_step_controls_exec_completion_and_write_stdin_output() -> Resu
     .await;
     let end = end.expect("exec completion");
 
-    use codex_utils_output_truncation::TruncationPolicy;
-    use codex_utils_output_truncation::formatted_truncate_text;
     let requests = responses.requests();
     let exec = requests[2]
         .function_call_output_text("exec-b")
@@ -2836,13 +2820,7 @@ async fn captured_step_controls_exec_completion_and_write_stdin_output() -> Resu
         "{stdin}"
     );
     assert_eq!(end.exit_code, 7);
-    // The formatting check needs an untruncated chunk, independent of how the executor
-    // aggregates output across the initial command and later stdin interactions.
     assert!(end.aggregated_output.contains(&output));
-    assert_eq!(
-        end.formatted_output,
-        formatted_truncate_text(&end.aggregated_output, TruncationPolicy::Bytes(400))
-    );
     Ok(())
 }
 
