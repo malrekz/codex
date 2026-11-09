@@ -118,6 +118,9 @@ class ReleaseToolsTest(unittest.TestCase):
     def test_make_compilation_backend_routing(self) -> None:
         environment = os.environ.copy()
         environment.pop("COMP", None)
+        environment.pop("RELEASE_JOBS", None)
+        environment.pop("RELEASE_TOOLCHAIN", None)
+        environment.pop("RUSTUP_TOOLCHAIN", None)
         environment.pop("RELEASE_CARGO_CODEGEN_UNITS", None)
         environment.pop("RELEASE_CARGO_DEBUG", None)
         environment.pop("RELEASE_CARGO_JOBS", None)
@@ -125,7 +128,7 @@ class ReleaseToolsTest(unittest.TestCase):
         environment.pop("RELEASE_CARGO_OPT_LEVEL", None)
         environment.pop("RELEASE_RUSTC_THREADS", None)
         cases = (
-            (None, "both", True, True),
+            (None, "cargo", True, False),
             ("both", "both", True, True),
             ("bazel", "bazel", False, True),
             ("cargo", "cargo", True, False),
@@ -137,7 +140,6 @@ class ReleaseToolsTest(unittest.TestCase):
                 "-n",
                 "build",
                 "VERSION=1.2.3",
-                "RELEASE_TOOLCHAIN=nightly",
                 "RELEASE_BAZEL_TARGET=//bazel/release:release-binaries",
             ]
             if requested_mode is not None:
@@ -154,6 +156,8 @@ class ReleaseToolsTest(unittest.TestCase):
                 output = result.stdout
                 self.assertIn(f'--comp "{expected_mode}"', output)
                 self.assertIn('--version "1.2.3"', output)
+                self.assertIn('--target-cpu "native"', output)
+                self.assertIn('--jobs "2"', output)
                 self.assertEqual('--toolchain "nightly"' in output, has_cargo)
                 self.assertEqual(
                     '--bazel-target "//bazel/release:release-binaries"' in output,
@@ -163,10 +167,7 @@ class ReleaseToolsTest(unittest.TestCase):
                     '--rustc-threads "1"' in output,
                     has_cargo,
                 )
-                self.assertEqual(
-                    '--cargo-jobs "1"' in output,
-                    has_cargo,
-                )
+                self.assertEqual('--cargo-jobs "2"' in output, has_cargo)
                 self.assertEqual(
                     '--cargo-lto "thin"' in output,
                     has_cargo,
@@ -185,6 +186,37 @@ class ReleaseToolsTest(unittest.TestCase):
                 )
                 self.assertIn("codex.tar.gz", output)
                 self.assertIn("config.schema.json", output)
+
+    def test_make_backend_aliases_select_the_requested_backend(self) -> None:
+        for target, expected in (("build-cargo", "cargo"), ("build-bazel", "bazel"),
+                                 ("build-both", "both")):
+            with self.subTest(target=target):
+                result = subprocess.run(
+                    ["make", "--no-print-directory", "-n", target, "VERSION=1.2.3"],
+                    cwd=ROOT,
+                    check=True,
+                    capture_output=True,
+                    encoding="utf-8",
+                )
+                self.assertIn(f'--comp "{expected}"', result.stdout)
+
+    def test_make_rustup_toolchain_is_forwarded_to_release_wrapper(self) -> None:
+        result = subprocess.run(
+            [
+                "make",
+                "--no-print-directory",
+                "-n",
+                "build",
+                "VERSION=1.2.3",
+                "RUSTUP_TOOLCHAIN=1.95.0",
+            ],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            encoding="utf-8",
+        )
+
+        self.assertIn('--toolchain "1.95.0"', result.stdout)
 
     def test_make_rustc_threads_override(self) -> None:
         result = subprocess.run(
@@ -223,7 +255,7 @@ class ReleaseToolsTest(unittest.TestCase):
         )
 
         self.assertIn('--jobs "2"', default_result.stdout)
-        self.assertIn('--cargo-jobs "1"', default_result.stdout)
+        self.assertIn('--cargo-jobs "2"', default_result.stdout)
 
         override_result = subprocess.run(
             [

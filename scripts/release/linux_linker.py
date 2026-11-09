@@ -159,7 +159,7 @@ def configure_environment(inherited: dict[str, str]) -> dict[str, str]:
     """Idempotently bind release-owned flags; preserve unrelated caller flags."""
     selection = select_linker(inherited)
     env = dict(inherited)
-    cpu = env.get("RELEASE_TARGET_CPU", "x86-64")
+    cpu = env.get("RELEASE_TARGET_CPU", "native")
     if re.fullmatch(r"[A-Za-z0-9._+-]+", cpu) is None:
         raise LinkerError("RELEASE_TARGET_CPU contains unsupported characters")
     owned = {
@@ -233,7 +233,7 @@ def verify_elf(path: Path, backend: str, env: dict[str, str]) -> None:
         if reader is None:
             raise LinkerError("readelf or llvm-readelf is required to verify linker identity")
         comment = run_output([reader, "-p", ".comment", str(path)], env)
-        marker = r"\bmold\b" if backend == "mold" else r"Linker: LLD\b"
+        marker = r"\bmold\b" if backend == "mold" else r"Linker:\s+(?:Debian\s+)?LLD\b"
         if re.search(marker, comment) is None:
             raise LinkerError(f"{path}: .comment does not identify the selected {backend} linker")
 

@@ -21,7 +21,8 @@ QUALIFIED = f"{PIN}-{TARGET}"
 TOOL = r'''
 import json, os, pathlib, sys
 name = pathlib.Path(sys.argv[0]).name
-version = os.environ.get("FAKE_" + name.upper() + "_VERSION", "1.95.0")
+default_version = "1.95.0-nightly" if os.environ.get("FAKE_NIGHTLY") == "1" else "1.95.0"
+version = os.environ.get("FAKE_" + name.upper() + "_VERSION", default_version)
 if sys.argv[1:] == ["--version"]:
     print(name + " " + version + " (abcdef123 2026-01-01)")
     sys.exit(0)
@@ -45,7 +46,8 @@ sys.exit(int(os.environ.get("FAKE_COMMAND_STATUS", "0")))
 '''
 RUSTUP = r'''
 import os, pathlib, sys
-expected = ["which", "--toolchain", "1.95.0-x86_64-unknown-linux-gnu"]
+expected_toolchain = os.environ.get("FAKE_EXPECTED_TOOLCHAIN", "1.95.0-x86_64-unknown-linux-gnu")
+expected = ["which", "--toolchain", expected_toolchain]
 if len(sys.argv) != 5 or sys.argv[1:4] != expected:
     sys.exit("unexpected rustup invocation; tests prohibit installation/fallback")
 if os.environ.get("RUSTUP_AUTO_INSTALL") != "0":
@@ -156,8 +158,18 @@ class RustToolchainTest(unittest.TestCase):
         result = self.invoke("--toolchain", PIN, "--check", RELEASE_RUST_TOOLCHAIN="nightly")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_nightly_selection_is_accepted_without_auto_install(self) -> None:
+        for channel in ("nightly", "nightly-2026-09-30"):
+            qualified = f"{channel}-{TARGET}"
+            result = self.invoke(
+                "--toolchain", channel, "--check",
+                FAKE_NIGHTLY="1", FAKE_EXPECTED_TOOLCHAIN=qualified,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(qualified, result.stderr)
+
     def test_floating_and_mismatched_selections_fail_before_tool_execution(self) -> None:
-        for channel in ("nightly", "nightly-2026-09-30", "stable", "beta", "1.96.0", ""):
+        for channel in ("stable", "beta", ""):
             with self.subTest(channel=channel):
                 result = self.invoke("--toolchain", channel, "--", "cargo", "build")
                 self.assertEqual(result.returncode, 1)

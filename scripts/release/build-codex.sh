@@ -15,16 +15,16 @@ RELEASE_RUST_REPO_ROOT="${REPO_ROOT}"
 DEFAULT_BUILD_ROOT="/pool/build/codex"
 DEFAULT_CACHE_ROOT="/pool/cache/codex"
 DEFAULT_TARGET="x86_64-unknown-linux-gnu"
-DEFAULT_RUST_CHANNEL="$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["toolchain"]["channel"])' "${REPO_ROOT}/codex-rs/rust-toolchain.toml")"
-DEFAULT_TARGET_CPU="x86-64"
+DEFAULT_RUST_CHANNEL="nightly"
+DEFAULT_TARGET_CPU="native"
 DEFAULT_BAZEL_TARGET="//bazel/release:release-binaries"
-DEFAULT_BUILD_JOBS="1"
+DEFAULT_BUILD_JOBS="2"
 DEFAULT_CARGO_LTO="thin"
 DEFAULT_CARGO_OPT_LEVEL="3"
 DEFAULT_CARGO_DEBUG="none"
 DEFAULT_CARGO_CODEGEN_UNITS="1"
 DEFAULT_RUSTC_THREADS="1"
-DEFAULT_COMP="both"
+DEFAULT_COMP="cargo"
 BAZEL_COMPILATION_MODE="opt"
 RELEASE_ARCHIVE_NAME="codex.tar.gz"
 
@@ -38,7 +38,7 @@ under /pool/build/codex.
 
 Options:
   --comp MODE           Compilation backend: both, bazel, or cargo.
-                        Default: both
+                        Default: cargo
   --base-ref REF       Git ref to checkout before applying release patches.
                        Defaults to the first available ref in:
                        origin/gitlab/mcr/main, gitlab/mcr/main, mcr/main.
@@ -46,9 +46,9 @@ Options:
   --cache-root DIR     Persistent build cache and fixed checkout root.
                        Default: /pool/cache/codex
   --target TRIPLE      Rust target triple. Default: x86_64-unknown-linux-gnu
-  --toolchain CHANNEL  Must match the exact stable rust-toolchain.toml pin.
-                       Floating/nightly toolchains are rejected.
-  --target-cpu CPU     Set -C target-cpu for release builds. Default: x86-64
+  --toolchain CHANNEL  Exact stable version or nightly channel/date.
+                       Default: nightly; rustup auto-install remains disabled.
+  --target-cpu CPU     Set -C target-cpu for release builds. Default: native
   --linker MODE        Cargo ELF linker: auto, mold, lld, or system.
                        Auto prefers Clang+mold, then Clang+LLD.
   --clang PATH         Absolute Clang driver path (otherwise discover on PATH).
@@ -58,10 +58,10 @@ Options:
   --bazel-target LABEL Bazel-mode release target. Defaults to
                        //bazel/release:release-binaries, which covers every
                        binary in the release manifest.
-  --rustc-threads N    Legacy option, validated but unused on pinned stable Rust.
+  --rustc-threads N    Legacy option, validated but not a Rust compiler knob.
                        Compiler concurrency is controlled with --cargo-jobs.
   --jobs N             Limit jobs for each selected compilation backend.
-                       Default: 1
+                       Default: 2
   --cargo-jobs N       Limit Cargo jobs independently from Bazel jobs.
                        Defaults to --jobs when omitted.
   --cargo-lto MODE     Cargo release-profile LTO mode: off, false, thin,
@@ -88,9 +88,9 @@ It does not compile from the active workspace tree. Instead it:
  10) writes a tarball containing every release binary and config.schema.json
  11) verifies and publishes the tarball, retaining checkout/ and all backend caches
 
-`both` preserves the historical flow: Bazel validates the full optimized release
-target and Cargo produces the archive payload. `bazel` and `cargo` initialize and
-run only their selected compilation backend. Persistent backend caches remain
+`cargo` is the default and produces the complete release archive from the Cargo
+workspace. `bazel` runs the hermetic Bazel release target, while `both` runs Bazel
+validation and Cargo publication for comparison. Persistent backend caches remain
 under the configured cache root for subsequent builds. Concurrent release runs
 using the same cache root are rejected before reconciliation or compilation.
 Checkout-local edits and untracked/ignored files are discarded on the next run;
@@ -221,7 +221,7 @@ ensure_rust_toolchain() {
   local toolchain="$1"
   local target="$2"
 
-  info "Validating pinned Rust toolchain ${toolchain}"
+  info "Validating selected Rust toolchain ${toolchain}"
   run python3 "${REPO_ROOT}/scripts/release/rust_toolchain.py" \
     --repo-root "${RELEASE_RUST_REPO_ROOT}" --toolchain "${toolchain}" --check --check-linker
   run_with_release_rust "${toolchain}" rustc --target "${target}" --print cfg >/dev/null
@@ -1291,7 +1291,7 @@ run python3 -m json.tool "${CONFIG_SCHEMA_PATH}" >/dev/null
 
 if [ "${RUN_CARGO}" = "true" ]; then
   # Cargo produces the archive payload in both/cargo modes. Its compiler flags
-  # include -C target-cpu=x86-64 by default.
+  # include the selected native target CPU by default.
   info "Fetching locked Rust dependencies"
   run_with_release_rust "${RUST_CHANNEL}" cargo fetch \
     --locked \

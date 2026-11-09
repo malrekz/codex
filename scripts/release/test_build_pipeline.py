@@ -225,6 +225,7 @@ class BuildPipelineTest(unittest.TestCase):
                    RUSTY_V8_ARCHIVE=str(root / 'unused-v8-archive'),
                    RUSTY_V8_SRC_BINDING_PATH=str(root / 'unused-v8-binding'))
         args = [str(repo / 'scripts/release/build-codex.sh'), '--comp', 'cargo', '--base-ref', 'HEAD',
+                '--toolchain', '1.95.0',
                 '--version', '0.159.0', '--cache-root', str(cache), '--build-root', str(output),
                 '--target-cpu', 'skylake', '--linker', 'lld']
         original = command(['git', '-C', str(repo), 'diff', '--', 'codex-rs']).stdout

@@ -26,15 +26,15 @@ RELEASE_BUILD_SCRIPT ?= $(REPO_ROOT)/scripts/release/build-codex.sh
 RELEASE_BUILD_ROOT ?= /pool/build/codex
 RELEASE_CACHE_ROOT ?= /pool/cache/codex
 RELEASE_TARGET ?= $(RUST_TARGET)
-RELEASE_TARGET_CPU ?= x86-64
+RELEASE_TARGET_CPU ?= native
 RELEASE_LINKER ?= auto
 RELEASE_CLANG ?=
 RELEASE_LINKER_PATH ?=
-RELEASE_TOOLCHAIN ?= $(shell python3 -c 'import tomllib; print(tomllib.load(open("codex-rs/rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+RELEASE_TOOLCHAIN ?= $(if $(strip $(RUSTUP_TOOLCHAIN)),$(RUSTUP_TOOLCHAIN),nightly)
 RELEASE_BAZEL_TARGET ?= //bazel/release:release-binaries
-RELEASE_JOBS ?=
-# Keep memory-heavy Cargo release rustc processes serialized by default.
-RELEASE_CARGO_JOBS ?= 1
+# Keep release memory use bounded and deterministic across hosts.
+RELEASE_JOBS ?= 2
+RELEASE_CARGO_JOBS ?= $(RELEASE_JOBS)
 # Preserve the performance-oriented upstream release profile explicitly while
 # bounding compiler concurrency separately with RELEASE_CARGO_JOBS and
 # RELEASE_RUSTC_THREADS.
@@ -45,7 +45,7 @@ RELEASE_CARGO_CODEGEN_UNITS ?= 1
 RELEASE_RUSTC_THREADS ?= 1
 RELEASE_BASE_REF ?= mcr/main
 VERSION ?=
-COMP ?= both
+COMP ?= cargo
 RELEASE_ARCHIVE_NAME ?= codex.tar.gz
 RELEASE_LATEST_DIR := $(RELEASE_BUILD_ROOT)/latest
 RELEASE_ARCHIVE_PATH := $(RELEASE_LATEST_DIR)/$(RELEASE_ARCHIVE_NAME)
@@ -118,7 +118,7 @@ STAGE_BUNDLE_BASENAME ?= $(RUST_BINARY)-$(PACKAGE_VERSION)-$(RUST_TARGET)
 STAGE_BUNDLE_PATH ?= $(STAGE_ARTIFACT_DIR)/$(STAGE_BUNDLE_BASENAME).tar.gz
 STAGE_CHECKSUM_PATH ?= $(STAGE_BUNDLE_PATH).sha256
 
-.PHONY: verify test build stage publish \
+.PHONY: verify test build build-cargo build-bazel build-both stage publish \
 	package-build package-install package-clean publish-gitlab-bundle
 
 verify:
@@ -138,6 +138,17 @@ build:
 	test -f "$(RELEASE_CONFIG_SCHEMA_PATH)"
 	install -d -m 0755 "$(BUILD_ARTIFACT_DIR)"
 	install -m 0755 "$(RELEASE_LATEST_DIR)/bin/$(RUST_BINARY)" "$(BUILD_ARTIFACT_PATH)"
+
+# Explicit backend entry points. Recursive Make expands RELEASE_BUILD_ARGS only
+# after the requested backend is set, while retaining the shared release recipe.
+build-cargo:
+	$(MAKE) build COMP=cargo
+
+build-bazel:
+	$(MAKE) build COMP=bazel
+
+build-both:
+	$(MAKE) build COMP=both
 
 stage:
 	test -f "$(RELEASE_ARCHIVE_PATH)" || { \

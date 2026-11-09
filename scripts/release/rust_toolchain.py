@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Run release tools with the repository's installed, exact GNU Rust toolchain.
+"""Run release tools with the repository's installed GNU Rust toolchain.
 
 Selecting Cargo through rustup alone does not override Cargo's RUSTC/RUSTDOC
 settings. Resolve and bind all three executables so build.rs compiler detection
-cannot accidentally use the operator's floating nightly. No toolchain install,
+cannot accidentally use an ambient or mismatched toolchain. No toolchain install,
 registry edit, lockfile update, or global environment change is performed.
 """
 from __future__ import annotations
@@ -23,6 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import linux_linker
 
 TARGET = "x86_64-unknown-linux-gnu"
+STABLE_CHANNEL = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+NIGHTLY_CHANNEL = re.compile(r"nightly(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?")
 
 
 class ToolchainError(Exception):
@@ -48,20 +50,34 @@ def output(command: list[str], env: dict[str, str]) -> str:
     return result.stdout.strip()
 
 
+def resolve_channel(
+    pinned: str, selection: str | None
+) -> tuple[str, str, bool]:
+    """Return channel, target-qualified rustup name, and whether it is nightly."""
+    channel = pinned if selection is None else selection
+    suffix = f"-{TARGET}"
+    if channel.endswith(suffix):
+        channel = channel[: -len(suffix)]
+        qualified = selection or channel
+    else:
+        qualified = f"{channel}{suffix}"
+
+    if STABLE_CHANNEL.fullmatch(channel) or NIGHTLY_CHANNEL.fullmatch(channel):
+        return channel, qualified, channel.startswith("nightly")
+    raise ToolchainError(
+        f"unsupported release toolchain {selection!r}; use an exact stable version "
+        "or nightly (optionally nightly-YYYY-MM-DD), each with the x86_64 GNU target"
+    )
+
+
 def release_environment(
     repo_root: Path, requested: str | None, inherited: dict[str, str]
 ) -> tuple[dict[str, str], dict[str, str]]:
-    channel = pinned_channel(repo_root)
-    qualified = f"{channel}-{TARGET}"
     selection = requested if requested is not None else inherited.get("RELEASE_RUST_TOOLCHAIN")
-    if selection is not None and selection not in {channel, qualified}:
-        raise ToolchainError(
-            f"unsupported release toolchain {selection!r}; repository requires {channel} "
-            f"({TARGET}). Remove the override or select {channel}. "
-            "Floating/nightly overrides are not supported by this locked release."
-        )
+    pinned = pinned_channel(repo_root)
+    channel, qualified, nightly = resolve_channel(pinned, selection)
     if inherited.get("RUSTC_BOOTSTRAP") not in {None, "", "-1"}:
-        raise ToolchainError("release builds require stable Rust; unset RUSTC_BOOTSTRAP")
+        raise ToolchainError("release builds reject RUSTC_BOOTSTRAP; unset RUSTC_BOOTSTRAP")
 
     env = dict(inherited)
     # A fully qualified name also avoids an operator's rustup default-host override.
@@ -97,18 +113,22 @@ def release_environment(
 
     verbose = output([tools["rustc"], "-vV"], env)
     fields = dict(line.split(": ", 1) for line in verbose.splitlines() if ": " in line)
-    if fields.get("release") != channel or fields.get("host") != TARGET:
+    release = fields.get("release", "")
+    release_matches = release.endswith("-nightly") if nightly else release == channel
+    if not release_matches or fields.get("host") != TARGET:
         raise ToolchainError(
             f"resolved rustc does not match {qualified}: "
-            f"release={fields.get('release')!r}, host={fields.get('host')!r}"
+            f"release={release!r}, host={fields.get('host')!r}"
         )
-    # allocative 0.3.6 uses this output, not the Cargo version, to enable its
-    # nightly-only impl. Reject a mislabeled custom toolchain as well.
     for name in ("rustc", "cargo", "rustdoc"):
         version = output([tools[name], "--version"], env)
         words = version.split()
-        if words[:2] != [name, channel] or "nightly" in version or "dev" in version:
-            raise ToolchainError(f"resolved {name} is not stable {channel}: {version!r}")
+        if nightly:
+            matches = bool(words) and words[0] == name and "nightly" in version and "dev" not in version
+        else:
+            matches = words[:2] == [name, channel] and "nightly" not in version and "dev" not in version
+        if not matches:
+            raise ToolchainError(f"resolved {name} does not match {qualified}: {version!r}")
     env = linux_linker.configure_environment(env)
     return env, tools
 
@@ -122,7 +142,10 @@ def exec_command(command: list[str], env: dict[str, str], tools: dict[str, str])
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
-    parser.add_argument("--toolchain", help="must match the repository's exact stable pin")
+    parser.add_argument(
+        "--toolchain",
+        help="exact stable version or nightly channel/date for x86_64-unknown-linux-gnu",
+    )
     parser.add_argument("--check", action="store_true", help="verify installed tools without running a command")
     parser.add_argument("--check-linker", action="store_true", help="with --check, link C and ThinLTO Rust probes")
     parser.add_argument("--print-build-env", action="store_true", help="emit release-owned NUL-separated environment assignments")
