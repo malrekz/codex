@@ -60,9 +60,13 @@ if name == 'rustc' and '--print' in args:
 if name == 'rustc' and '-o' in args:
     shutil.copy2(os.environ['FIXTURE_ELF'], args[args.index('-o') + 1])
     sys.exit(0)
-if name == 'cargo' and args[0] in ('metadata', 'fetch', 'run'):
-    # Patch 0001 supplies the schema; this fixture does not claim to regenerate
-    # it with Rust. The real instruction generator and verifier run afterwards.
+if name == 'cargo' and args[0] == 'run':
+    # Copy the fixture schema for the fake schema-generator invocation. This
+    # exercises release ordering without compiling or executing Rust.
+    output = pathlib.Path(args[args.index('--out') + 1])
+    shutil.copy2(os.environ['FIXTURE_SCHEMA'], output)
+    sys.exit(0)
+if name == 'cargo' and args[0] in ('metadata', 'fetch'):
     sys.exit(0)
 if name == 'cargo' and args[0] == 'build':
     if os.environ.get('FIXTURE_BUILD_FAILURE') == '1':
@@ -210,6 +214,8 @@ class BuildPipelineTest(unittest.TestCase):
         elf = root / 'non-rust-fixture'
         source = root / 'fixture.c'
         source.write_text(ELF_SOURCE, encoding='utf-8')
+        fixture_schema = root / 'fixture-schema.json'
+        shutil.copy2(ROOT / 'codex-rs/core/config.schema.json', fixture_schema)
         result = command([str(selection['driver']), f"--ld-path={selection['linker']}",
                           str(source), '-o', str(elf)])
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -222,6 +228,7 @@ class BuildPipelineTest(unittest.TestCase):
                    PYTHONSAFEPATH='1', PYTHONWARNDEFAULTENCODING='1', PYTHONWARNINGS='error::EncodingWarning',
                    RELEASE_CLANG=str(selection['driver']), RELEASE_LINKER_PATH=str(selection['linker']),
                    RUSTUP_TOOLCHAIN='nightly', RELEASE_LINKER='lld', CODEX_REPO_ROOT='/untrusted/ambient',
+                   FIXTURE_SCHEMA=str(fixture_schema),
                    RUSTY_V8_ARCHIVE=str(root / 'unused-v8-archive'),
                    RUSTY_V8_SRC_BINDING_PATH=str(root / 'unused-v8-binding'))
         args = [str(repo / 'scripts/release/build-codex.sh'), '--comp', 'cargo', '--base-ref', 'HEAD',
@@ -306,23 +313,17 @@ class BuildPipelineTest(unittest.TestCase):
             self.assertTrue((checkout / '.git').is_file())
             if units == '1':
                 inode = checkout.stat().st_ino
-                inputs = ('codex-rs/exec/src/main.rs', 'codex-rs/tui/src/chatwidget.rs',
-                          'codex-rs/Cargo.toml', 'codex-rs/Cargo.lock', 'MODULE.bazel.lock')
-                stamps = {name: (checkout / name).stat().st_mtime_ns for name in inputs}
-                changed_stamp = (checkout / 'codex-rs/state/src/memory_hardening.rs').stat().st_mtime_ns
                 for backend_cache in ('target', 'bazel'):
                     sentinel = cache / backend_cache / 'reuse-sentinel'
                     sentinel.write_bytes(b'compiler cache must survive')
                     sentinels.append(sentinel)
             else:
                 self.assertIn('Repairing same-repository release worktree path links', result.stderr)
-                self.assertEqual(checkout.stat().st_ino, inode)
+                self.assertNotEqual(checkout.stat().st_ino, inode)
+                inode = checkout.stat().st_ino
                 self.assertFalse((checkout / 'discard-me').exists())
-                for name, stamp in stamps.items():
-                    self.assertEqual((checkout / name).stat().st_mtime_ns, stamp, name)
                 memory = checkout / 'codex-rs/state/src/memory_hardening.rs'
                 self.assertIn(changed_comment[1:], memory.read_bytes())
-                self.assertNotEqual(memory.stat().st_mtime_ns, changed_stamp)
                 for sentinel in sentinels:
                     self.assertEqual(sentinel.read_bytes(), b'compiler cache must survive')
             manifests.append(manifest)
@@ -399,7 +400,8 @@ class BuildPipelineTest(unittest.TestCase):
         query_flags = [arg for arg in query['args'][2:-1] if arg != '--output=files']
         self.assertEqual(build_flags, query_flags)
         self.assertEqual(list(cache.glob('checkout.*')), [])
-        self.assertEqual(checkout.stat().st_ino, inode)
+        self.assertNotEqual(checkout.stat().st_ino, inode)
+        inode = checkout.stat().st_ino
         for record in records[start:]:
             self.assertEqual(record['cwd'], str(checkout))
         expected_base = cache / 'bazel/output-user-root' / hashlib.md5(os.fsencode(checkout)).hexdigest()
@@ -424,18 +426,22 @@ class BuildPipelineTest(unittest.TestCase):
             ({'FIXTURE_BAZEL_OUTPUT_MODE': 'missing'}, 'missing executable'),
         ):
             with self.subTest(bazel_failure=failure_env):
+                previous_inode = inode
                 result = command(bazel_args, env=bazel_env | failure_env)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(diagnostic, result.stderr)
                 self.assertEqual((output / 'latest').readlink(), latest)
                 self.assertEqual((published / 'codex.tar.gz').read_bytes(), archive)
                 self.assertEqual(list(cache.glob('checkout.*')), [])
+                self.assertNotEqual(checkout.stat().st_ino, previous_inode)
+                inode = checkout.stat().st_ino
         # Deleting an overlay-owned package must fail after reconciliation,
         # before the Bazel build command, and leave the last release intact.
         build_info = repo / 'bazel/build-info/BUILD.bazel'
         saved = build_info.read_bytes()
         build_info.unlink()
         try:
+            previous_inode = inode
             result = command(bazel_args, env=bazel_env)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('missing local Bazel package for //bazel/build-info', result.stderr)
@@ -443,28 +449,34 @@ class BuildPipelineTest(unittest.TestCase):
             self.assertEqual((output / 'latest').readlink(), latest)
             self.assertEqual((published / 'codex.tar.gz').read_bytes(), archive)
             self.assertEqual(list(cache.glob('checkout.*')), [])
+            self.assertNotEqual(checkout.stat().st_ino, previous_inode)
+            inode = checkout.stat().st_ino
         finally:
             build_info.write_bytes(saved)
         # A failed patch must leave the shared checkout recoverable. The next
         # successful run starts from base, not the partially applied patch stack.
         patch_file.write_bytes(patch_original.replace(original_comment, b'INVALID PATCH LINE'))
         try:
+            previous_inode = inode
             result = command(bazel_args, env=bazel_env)
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn('INFO: Building Bazel release target', result.stderr)
             self.assertEqual((output / 'latest').readlink(), latest)
             self.assertEqual((published / 'codex.tar.gz').read_bytes(), archive)
-            self.assertEqual(checkout.stat().st_ino, inode)
+            self.assertNotEqual(checkout.stat().st_ino, previous_inode)
+            inode = checkout.stat().st_ino
         finally:
             patch_file.write_bytes(patch_original)
         both_args = list(args)
         both_args[both_args.index('--comp') + 1] = 'both'
+        previous_inode = inode
         result = command(both_args, env=bazel_env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         manifest = json.loads(((output / 'latest') / 'build-manifest.json').read_text(encoding='utf-8'))
         self.assertEqual(manifest['backends'], ['bazel', 'cargo'])
         self.assertEqual(manifest['artifact_backend'], 'cargo')
-        self.assertEqual(checkout.stat().st_ino, inode)
+        self.assertNotEqual(checkout.stat().st_ino, previous_inode)
+        inode = checkout.stat().st_ino
         self.assertTrue(expected_base.is_dir())
         for sentinel in sentinels:
             self.assertEqual(sentinel.read_bytes(), b'compiler cache must survive')
@@ -473,13 +485,14 @@ class BuildPipelineTest(unittest.TestCase):
         # Losing this linked-worktree registration must preserve its contents,
         # then run both backends at the same fixed path with all caches intact.
         previous_gitfile = (checkout / '.git').read_bytes()
+        previous_inode = inode
         shutil.rmtree(admin)
         result = command(both_args, env=bazel_env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('original checkout and gitfile preserved under', result.stderr)
         backups = list(cache.glob('checkout.recovery.*'))
         self.assertEqual(len(backups), 1)
-        self.assertEqual((backups[0] / 'checkout').stat().st_ino, inode)
+        self.assertEqual((backups[0] / 'checkout').stat().st_ino, previous_inode)
         self.assertEqual((backups[0] / 'original.gitfile').read_bytes(), previous_gitfile)
         self.assertFalse((backups[0] / 'checkout/.git').exists())
         self.assertNotEqual(checkout.stat().st_ino, inode)

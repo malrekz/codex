@@ -17,6 +17,12 @@ The series is applied in this order and each patch depends on the previous one:
 | `0005` | Bounded `.prompt` discovery, draft-only prompt insertion, `/prompt` compatibility, `/init` instruction resolution, and current TUI composer coverage. |
 | `0006` | Current Bazel module and compiler-compatibility edits that remain absent from the supplied source tree. |
 
+The protected Bazel overlay restores the release Starlark archive rule and
+hermetic `dsymutil` shim before a Bazel reconciliation. `release-bins.txt` and
+`bazel/release/BUILD.bazel` are checked as one contract containing every
+discovered non-Windows Cargo binary; only the two Windows sandbox packages are
+excluded.
+
 Do not apply individual patches in isolation. A disposable archive of the
 upstream commit must pass strict zero-fuzz checks for every entry:
 
@@ -26,14 +32,20 @@ git apply --whitespace=error debian/patches/<patch>
 git apply --reverse --check --whitespace=error debian/patches/<patch>
 ```
 
-The release build scripts create or reconcile a temporary patched checkout,
-apply this series, validate the inventory, export completed instruction content,
-run source contracts and memory SQL checks, and only then proceed to schema or
-compiler steps. The completed export is written atomically to:
+The release build scripts validate, delete, and recreate the fixed release
+checkout for each Makefile build, then apply this series, validate the inventory,
+export completed instruction content, run source contracts and memory SQL checks,
+and only then proceed to schema or compiler steps. Before export, the invoking source repository's
+`.mcr/completed/` directory is force-recreated so stale output cannot survive.
+The completed export is written to:
 
 ```
-${CHECKOUT_DIR}/.mcr/completed/config-instructions/
+${REPO_ROOT}/.mcr/completed/config-instructions/
+${REPO_ROOT}/.mcr/completed/config.schema.json
 ```
+
+The instruction bytes are read from the patched `${CHECKOUT_DIR}`; only the
+completed output is published into the unpatched repository that ran `make`.
 
 The validation run for this maintenance task intentionally did not invoke
 `make build`: Rust compilation, Cargo build/test, `rustc`, `rustup` compilation,

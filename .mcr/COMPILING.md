@@ -11,19 +11,22 @@ The normal command is:
 make build VERSION=0.167.0
 ```
 
-That command uses the Cargo backend, applies the release overlay to a reusable
-detached checkout, validates the patched source contracts, exports the completed
-instruction files, generates the config schema, builds every binary listed in
+That command uses the Cargo backend, deletes and recreates the fixed detached
+release checkout, applies the release overlay, validates the patched source
+contracts, exports the completed instruction files, generates the config schema,
+and builds every binary listed in
 `scripts/release/release-bins.txt`, verifies the ELF outputs, and publishes the
 archive under `/pool/build/codex/latest/`.
 
-The production `/pool/cache/codex` and `/pool/build/codex` roots are
+The production `/pool/cache/mcramer` and `/pool/build` parent roots are
 pre-provisioned. The release workflow does not `chmod` or `chown` those roots;
-it creates or updates only owned child entries such as the checkout lock,
-`checkout/`, compiler caches, staging directories, and release artifacts. It
-creates or adopts the detached Git worktree at
-`/pool/cache/codex/checkout`, resets it to the selected base ref, copies the
-allowed release overlay, and applies the ordered patch series. The source
+it creates or updates only the owned `/pool/cache/mcramer/codex` and
+`/pool/build/codex` child entries, such as the checkout lock, `checkout/`,
+compiler caches, staging directories, and release artifacts. Each Makefile
+release target deletes the validated detached Git worktree at
+`/pool/cache/mcramer/codex/checkout`, recreates it from the selected base ref,
+copies the allowed release overlay, and applies the ordered patch series.
+Sibling Cargo and Bazel caches remain intact. The source
 manifest that must exist before starting is the one in the cloned repository
 (`codex-rs/Cargo.toml`); the cache checkout manifest is created by this
 reconciliation step. The cache and build roots must be absolute, owned,
@@ -92,6 +95,9 @@ make build-both VERSION=0.167.0
 `build-cargo` is equivalent to `make build COMP=cargo`; `build-bazel` is
 equivalent to `make build COMP=bazel`; and `build-both` runs Bazel validation and
 Cargo publication for comparison. The normal `build` target does not run Bazel.
+The release manifest contains every discovered non-Windows Cargo binary,
+including test and helper binaries; the Bazel release filegroup is checked
+against the same set. Only the two Windows sandbox packages are excluded.
 
 Limit concurrency for a memory-constrained host, or request exactly two Cargo
 jobs, with:
@@ -127,7 +133,7 @@ The release-related Make variables and their defaults are:
 ```text
 RELEASE_BUILD_SCRIPT=$(REPO_ROOT)/scripts/release/build-codex.sh
 RELEASE_BUILD_ROOT=/pool/build/codex
-RELEASE_CACHE_ROOT=/pool/cache/codex
+RELEASE_CACHE_ROOT=/pool/cache/mcramer/codex
 RELEASE_TARGET=x86_64-unknown-linux-gnu
 RELEASE_TARGET_CPU=native
 RELEASE_LINKER=auto
@@ -159,7 +165,7 @@ are the defaults used when the option is omitted:
 --comp MODE                         [cargo]  cargo, bazel, or both
 --base-ref REF                      [first available mcr/main mirror]
 --build-root DIR                    [/pool/build/codex]
---cache-root DIR                    [/pool/cache/codex]
+--cache-root DIR                    [/pool/cache/mcramer/codex]
 --target TRIPLE                     [x86_64-unknown-linux-gnu]
 --toolchain CHANNEL                 [nightly; exact stable or dated nightly]
 --target-cpu CPU                    [native]
@@ -184,7 +190,7 @@ JOBS=2
 scripts/release/build-codex.sh \
   --comp cargo \
   --build-root /pool/build/codex \
-  --cache-root /pool/cache/codex \
+  --cache-root /pool/cache/mcramer/codex \
   --target x86_64-unknown-linux-gnu \
   --target-cpu native \
   --linker auto \
@@ -212,7 +218,7 @@ rustup and supplies the selected absolute Clang/ELF linker through
 
 ```sh
 JOBS=2
-CHECKOUT_DIR="${RELEASE_CACHE_ROOT:-/pool/cache/codex}/checkout"
+CHECKOUT_DIR="${RELEASE_CACHE_ROOT:-/pool/cache/mcramer/codex}/checkout"
 cargo build \
   --manifest-path "${CHECKOUT_DIR}/codex-rs/Cargo.toml" \
   --workspace \
@@ -226,18 +232,33 @@ cargo build \
   --bin bwrap \
   --bin codex \
   --bin codex-app-server \
+  --bin codex-app-server-test-client \
+  --bin codex-app-server-test-notify-capture \
   --bin codex-code-mode-host \
   --bin codex-exec \
+  --bin codex-exec-server \
+  --bin codex-execpolicy \
   --bin codex-file-search \
   --bin codex-linux-sandbox \
+  --bin codex-message-board-mcp \
   --bin codex-network-proxy \
+  --bin codex-plugin-test-helper \
   --bin codex-responses-api-proxy \
   --bin codex-stdio-to-uds \
+  --bin codex-thread-manager-sample \
   --bin codex-tui \
   --bin codex-voice-host \
   --bin codex-write-config-schema \
   --bin custom_ca_probe \
   --bin exec-server \
+  --bin logs_client \
+  --bin md-events \
+  --bin rmcp_test_server \
+  --bin test_mcp_2026_discovery_stdio_server \
+  --bin test_mcp_2026_stdio_server \
+  --bin test_notify_capture \
+  --bin test_stdio_server \
+  --bin test_streamable_http_server \
   --bin write_hooks_schema_fixtures
 ```
 
@@ -245,8 +266,8 @@ The wrapper sets these release environment values before invoking Cargo:
 
 ```text
 RUSTUP_TOOLCHAIN=nightly-x86_64-unknown-linux-gnu
-CARGO_HOME=/pool/cache/codex/cargo-home
-CARGO_TARGET_DIR=/pool/cache/codex/target
+CARGO_HOME=/pool/cache/mcramer/codex/cargo-home
+CARGO_TARGET_DIR=/pool/cache/mcramer/codex/target
 CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu
 CARGO_NET_GIT_FETCH_WITH_CLI=true
 CARGO_INCREMENTAL=0
@@ -287,16 +308,20 @@ cargo run --locked \
 `make build-bazel VERSION=0.167.0` selects the hermetic LLVM toolchain from
 `.bazelrc` and runs the release target below. The target owns the complete
 release binary set; the wrapper resolves its outputs and then runs the same
-publication checks.
+publication checks. The protected Bazel overlay supplies the checked-in
+`bazel/rules/runtime_package.bzl` archive rule and the hermetic
+`bazel/tools/dsymutil` shim before patch application. `ensure_bazel` downloads
+only the pinned Bazel executable into the selected cache root when `bazel` or
+`both` is requested; Cargo mode does not install or invoke Bazel.
 
 ```sh
 JOBS=2
 bazel \
-  --output_user_root=/pool/cache/codex/bazel/output-user-root \
+  --output_user_root=/pool/cache/mcramer/codex/bazel/output-user-root \
   build \
-  --disk_cache=/pool/cache/codex/bazel/disk-cache \
-  --repository_cache=/pool/cache/codex/bazel/repository-cache \
-  --repo_contents_cache=/pool/cache/codex/bazel/repository-contents-cache \
+  --disk_cache=/pool/cache/mcramer/codex/bazel/disk-cache \
+  --repository_cache=/pool/cache/mcramer/codex/bazel/repository-cache \
+  --repo_contents_cache=/pool/cache/mcramer/codex/bazel/repository-contents-cache \
   --compilation_mode=opt \
   --config=release-linux \
   --jobs "${JOBS}" \
@@ -309,11 +334,11 @@ The matching output query is:
 ```sh
 JOBS=2
 bazel \
-  --output_user_root=/pool/cache/codex/bazel/output-user-root \
+  --output_user_root=/pool/cache/mcramer/codex/bazel/output-user-root \
   cquery \
-  --disk_cache=/pool/cache/codex/bazel/disk-cache \
-  --repository_cache=/pool/cache/codex/bazel/repository-cache \
-  --repo_contents_cache=/pool/cache/codex/bazel/repository-contents-cache \
+  --disk_cache=/pool/cache/mcramer/codex/bazel/disk-cache \
+  --repository_cache=/pool/cache/mcramer/codex/bazel/repository-cache \
+  --repo_contents_cache=/pool/cache/mcramer/codex/bazel/repository-contents-cache \
   --compilation_mode=opt \
   --config=release-linux \
   --@rules_rust//rust/settings:extra_rustc_flag=-Ctarget-cpu=native \
@@ -330,21 +355,26 @@ Cargo-only; they are never injected into Bazel actions.
 The wrapper performs these steps in order:
 
 1. Validate the release overlay and patch-series contracts.
-2. Create or reconcile `/pool/cache/codex/checkout` from the selected base ref.
+2. Validate, delete, and recreate `/pool/cache/mcramer/codex/checkout` from the
+   selected base ref; sibling compiler and Bazel caches remain untouched.
 3. Apply the ordered Debian patch series with strict `git apply --check` and
    zero-fuzz application.
-4. Validate instruction inventory, source contracts, memory SQL, and runtime
-   `.mcr` boundaries.
-5. Export completed instruction bytes into the patched checkout at
-   `/pool/cache/codex/checkout/.mcr/completed/config-instructions/`.
-6. Apply the requested workspace `VERSION`.
-7. Generate and validate the config schema.
-8. Fetch locked dependencies and build every release binary with the selected
+4. Force-remove and recreate the invoking source repository's
+   `.mcr/completed/` directory so no prior export survives.
+5. Validate instruction inventory, source contracts, memory SQL, and runtime
+   `.mcr` boundaries against the patched checkout.
+6. Export the exact post-patch instruction bytes into the invoking repository at
+   `.mcr/completed/config-instructions/`. The source bytes still come from the
+   reconciled checkout under `/pool/cache/mcramer/codex/checkout`.
+7. Apply the requested workspace `VERSION`.
+8. Generate and validate the config schema, then copy the generated schema to
+   `.mcr/completed/config.schema.json` in the invoking repository.
+9. Fetch locked dependencies and build every release binary with the selected
    backend.
-9. Verify ELF/linker identity, stage binaries, and publish the archive.
+10. Verify ELF/linker identity, stage binaries, and publish the archive.
 
 The raw Cargo manifest path shown above is therefore an output of step 2, not a
-required directory in the cloned source tree. If `/pool/cache/codex/checkout` is
+required directory in the cloned source tree. If `/pool/cache/mcramer/codex/checkout` is
 removed, the next `make build VERSION=...` recreates it automatically.
 
 The latest successful release is published at:

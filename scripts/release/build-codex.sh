@@ -13,7 +13,7 @@ source "${SCRIPT_DIR}/common.sh"
 RELEASE_RUST_REPO_ROOT="${REPO_ROOT}"
 
 DEFAULT_BUILD_ROOT="/pool/build/codex"
-DEFAULT_CACHE_ROOT="/pool/cache/codex"
+DEFAULT_CACHE_ROOT="/pool/cache/mcramer/codex"
 DEFAULT_TARGET="x86_64-unknown-linux-gnu"
 DEFAULT_RUST_CHANNEL="nightly"
 DEFAULT_TARGET_CPU="native"
@@ -32,8 +32,8 @@ usage() {
   cat <<'EOF'
 Usage: scripts/release/build-codex.sh [options]
 
-Build the protected release overlay in the reusable detached checkout
-/pool/cache/codex/checkout, then publish the resulting Linux GNU binaries and archive
+Build the protected release overlay in a fresh detached checkout
+/pool/cache/mcramer/codex/checkout, then publish the resulting Linux GNU binaries and archive
 under /pool/build/codex.
 
 Options:
@@ -44,7 +44,7 @@ Options:
                        origin/gitlab/mcr/main, gitlab/mcr/main, mcr/main.
   --build-root DIR     Final artifact root. Default: /pool/build/codex
   --cache-root DIR     Persistent build cache and fixed checkout root.
-                       Default: /pool/cache/codex
+                       Default: /pool/cache/mcramer/codex
   --target TRIPLE      Rust target triple. Default: x86_64-unknown-linux-gnu
   --toolchain CHANNEL  Exact stable version or nightly channel/date.
                        Default: nightly; rustup auto-install remains disabled.
@@ -76,25 +76,28 @@ Options:
 This script is intended for manual x86_64 GNU/Linux release builds only.
 It does not compile from the active workspace tree. Instead it:
   1) validates the current release patch stack against the chosen base ref
-  2) locks and resets the fixed detached checkout (adopting the newest eligible
-     checkout.XXXXXX on the first run, or creating checkout/ when none exists)
+  2) locks, deletes, and recreates the fixed detached checkout (creating
+     checkout/ when none exists) while preserving sibling compiler caches
   3) copies the local release overlay into that checkout
   4) applies the patch series there
-  5) validates the instruction inventory and exports completed instruction bytes
-  6) applies an optional workspace package version override
-  7) regenerates config.schema.json with the selected artifact backend
-  8) builds every release binary with the selected backend(s)
-  9) stages the Cargo outputs for `both`/`cargo`, or Bazel outputs for `bazel`
- 10) writes a tarball containing every release binary and config.schema.json
- 11) verifies and publishes the tarball, retaining checkout/ and all backend caches
+  5) force-recreates the invoking repository's .mcr/completed/ directory
+  6) validates the instruction inventory and exports post-patch instruction bytes
+     into the invoking repository's .mcr/completed/config-instructions/
+  7) applies an optional workspace package version override
+  8) regenerates config.schema.json with the selected artifact backend and copies
+     it to the invoking repository's .mcr/completed/
+  9) builds every release binary with the selected backend(s)
+ 10) stages the Cargo outputs for `both`/`cargo`, or Bazel outputs for `bazel`
+ 11) writes a tarball containing every release binary and config.schema.json
+ 12) verifies and publishes the tarball, retaining checkout/ and all backend caches
 
 `cargo` is the default and produces the complete release archive from the Cargo
 workspace. `bazel` runs the hermetic Bazel release target, while `both` runs Bazel
 validation and Cargo publication for comparison. Persistent backend caches remain
 under the configured cache root for subsequent builds. Concurrent release runs
 using the same cache root are rejected before reconciliation or compilation.
-Checkout-local edits and untracked/ignored files are discarded on the next run;
-the active source workspace is never reset.
+The fixed release checkout is deleted before every build; the active source
+workspace and sibling compiler/Bazel caches are never reset or deleted.
 EOF
 }
 
@@ -405,6 +408,16 @@ ensure_bazel() {
     || die "Bazel binary does not match .bazelversion (${BAZEL_VERSION}): ${BAZEL_BIN}"
   export BAZEL_VERSION BAZEL_CACHE_ROOT BAZEL_BIN
   info "Using Bazel ${BAZEL_VERSION} with persistent cache ${BAZEL_CACHE_ROOT}"
+}
+
+verify_bazel_overlay_inputs() {
+  local checkout_dir="$1"
+  local path
+
+  for path in "${checkout_dir}/bazel/rules/runtime_package.bzl" "${checkout_dir}/bazel/tools/BUILD.bazel" "${checkout_dir}/bazel/tools/dsymutil"; do
+    [ -f "${path}" ] || die "missing required Bazel overlay input: ${path}"
+  done
+  [ -x "${checkout_dir}/bazel/tools/dsymutil" ] || die "Bazel dsymutil shim is not executable: ${checkout_dir}/bazel/tools/dsymutil"
 }
 
 build_bazel_release_target() {
@@ -1092,6 +1105,11 @@ acquire_release_workspace_lock "${CACHE_ROOT}"
 CACHE_ROOT="$(dirname -- "${RELEASE_WORKSPACE_LOCK_FILE}")"
 CHECKOUT_DIR="${CACHE_ROOT}/checkout"
 export CACHE_ROOT RELEASE_CACHE_ROOT="${CACHE_ROOT}"
+COMPLETED_DIR="${REPO_ROOT}/.mcr/completed"
+run python3 "${REPO_ROOT}/scripts/release/prepare_completed_output.py" \
+  reset \
+  --repo-root "${REPO_ROOT}" \
+  --completed-dir "${COMPLETED_DIR}"
 python3 - "${CHECKOUT_DIR}" "${BUILD_ROOT}" "${BUILD_CARGO_HOME:-}" "${SCCACHE_DIR:-}" <<'PY_PATHS'
 from pathlib import Path
 import sys
@@ -1170,6 +1188,7 @@ RECONCILE_ARGS=(
   --base-ref "${BASE_REF}"
   --worktree-dir "${CHECKOUT_DIR}"
   --reuse-worktree
+  --fresh-worktree
 )
 if [ -n "${WORKSPACE_VERSION_OVERRIDE}" ]; then
   RECONCILE_ARGS+=(--workspace-version "${WORKSPACE_VERSION_OVERRIDE}")
@@ -1183,6 +1202,9 @@ RECONCILE_ARGS+=(--skip-generated-artifacts)
 
 RELEASE_RUST_REPO_ROOT="${CHECKOUT_DIR}"
 CONFIG_SCHEMA_PATH="${CHECKOUT_DIR}/codex-rs/core/config.schema.json"
+if [ "${RUN_BAZEL}" = "true" ]; then
+  verify_bazel_overlay_inputs "${CHECKOUT_DIR}"
+fi
 
 run_release_verifier_if_present \
   "${CHECKOUT_DIR}" \
@@ -1192,7 +1214,7 @@ run_release_verifier_if_present \
 run python3 "${CHECKOUT_DIR}/scripts/release/scan_instruction_surfaces.py" \
   --repo-root "${CHECKOUT_DIR}"
 
-COMPLETED_INSTRUCTION_DIR="${CHECKOUT_DIR}/.mcr/completed/config-instructions"
+COMPLETED_INSTRUCTION_DIR="${COMPLETED_DIR}/config-instructions"
 EXPORT_ARGS=(
   --repo-root "${CHECKOUT_DIR}"
   --output-dir "${COMPLETED_INSTRUCTION_DIR}"
@@ -1211,8 +1233,10 @@ run python3 \
   "${CHECKOUT_DIR}/${RELEASE_VERIFY_DIR}/verify_unique_migration_versions.py" \
   --migrations-dir "${CHECKOUT_DIR}/codex-rs/state/migrations"
 
-info "Validating release binary contract after instruction export"
-run python3 "${CHECKOUT_DIR}/${RELEASE_VERIFY_DIR}/verify_release_bin_contract.py" --repo-root "${CHECKOUT_DIR}"
+info "Validating ${COMP} release binary contract after instruction export"
+run python3 "${CHECKOUT_DIR}/${RELEASE_VERIFY_DIR}/verify_release_bin_contract.py" \
+  --repo-root "${CHECKOUT_DIR}" \
+  --backend "${COMP}"
 
 info "Validating Rust release source contracts after instruction export"
 run python3 \
@@ -1288,6 +1312,11 @@ fi
 [ -f "${CONFIG_SCHEMA_PATH}" ] || die "missing generated config schema: ${CONFIG_SCHEMA_PATH}"
 info "Validating generated config schema"
 run python3 -m json.tool "${CONFIG_SCHEMA_PATH}" >/dev/null
+run python3 "${REPO_ROOT}/scripts/release/prepare_completed_output.py" \
+  copy-schema \
+  --repo-root "${REPO_ROOT}" \
+  --completed-dir "${COMPLETED_DIR}" \
+  --schema-source "${CONFIG_SCHEMA_PATH}"
 
 if [ "${RUN_CARGO}" = "true" ]; then
   # Cargo produces the archive payload in both/cargo modes. Its compiler flags

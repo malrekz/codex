@@ -120,8 +120,18 @@ class ReleasePatchTests(unittest.TestCase):
     def test_stale_prompt_context_fails_atomically(self) -> None:
         patch = self.before_patch("0005-")
         data = patch.read_bytes()
-        current = b"             | SlashCommand::Model\n             | SlashCommand::Daybreak\n"
-        stale = b"             | SlashCommand::Model\n             | SlashCommand::Permissions\n"
+        current = (
+            b"             SlashCommand::Diff\n"
+            b"+            | SlashCommand::Prompt\n"
+            b"             | SlashCommand::Archive\n"
+            b"             | SlashCommand::Resume\n"
+        )
+        stale = (
+            b"             SlashCommand::Diff\n"
+            b"+            | SlashCommand::Prompt\n"
+            b"             | SlashCommand::Permissions\n"
+            b"             | SlashCommand::Resume\n"
+        )
         self.assertEqual(data.count(current), 1)
         candidate = self.temp / "stale-prompt.patch"
         candidate.write_bytes(data.replace(current, stale, 1))

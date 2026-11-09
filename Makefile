@@ -24,7 +24,7 @@ PACKAGE_BINARY_PATH ?= $(RUST_TARGET_DIR)/$(RUST_TARGET)/$(RUST_PROFILE)/$(RUST_
 
 RELEASE_BUILD_SCRIPT ?= $(REPO_ROOT)/scripts/release/build-codex.sh
 RELEASE_BUILD_ROOT ?= /pool/build/codex
-RELEASE_CACHE_ROOT ?= /pool/cache/codex
+RELEASE_CACHE_ROOT ?= /pool/cache/mcramer/codex
 RELEASE_TARGET ?= $(RUST_TARGET)
 RELEASE_TARGET_CPU ?= native
 RELEASE_LINKER ?= auto

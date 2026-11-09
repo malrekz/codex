@@ -28,6 +28,8 @@ Options:
                         newest eligible legacy checkout when needed. Implies
                         --keep-worktree. All checkout-local edits are disposable.
                         Serializes with release builds using the same cache root.
+  --fresh-worktree      Delete and recreate the validated fixed checkout before
+                        applying the overlay. Preserves sibling compiler caches.
   --workspace-version VERSION
                         Set codex-rs workspace.package.version after applying
                         the patch series and before generating or compiling.
@@ -148,6 +150,7 @@ BASE_REF=""
 WORKTREE_DIR=""
 KEEP_WORKTREE="false"
 REUSE_WORKTREE="false"
+FRESH_WORKTREE="false"
 WORKTREE_CREATED="false"
 SKIP_GENERATED_ARTIFACTS="false"
 SYNC_GENERATED="false"
@@ -173,6 +176,10 @@ while [ $# -gt 0 ]; do
     --reuse-worktree)
       REUSE_WORKTREE="true"
       KEEP_WORKTREE="true"
+      shift
+      ;;
+    --fresh-worktree)
+      FRESH_WORKTREE="true"
       shift
       ;;
     --keep-worktree)
@@ -217,6 +224,9 @@ git -C "${REPO_ROOT}" rev-parse --verify --quiet "${BASE_REF}^{commit}" >/dev/nu
 if [ "${REUSE_WORKTREE}" = "true" ] && [ -z "${WORKTREE_DIR}" ]; then
   die "--reuse-worktree requires --worktree-dir CACHE_ROOT/checkout"
 fi
+if [ "${FRESH_WORKTREE}" = "true" ] && [ "${REUSE_WORKTREE}" != "true" ]; then
+  die "--fresh-worktree requires --reuse-worktree"
+fi
 if [ -z "${WORKTREE_DIR}" ]; then
   WORKTREE_DIR="$(create_release_scratch_dir "reconcile")"
 fi
@@ -249,14 +259,25 @@ load_release_patch_series
 if [ "${REUSE_WORKTREE}" = "true" ]; then
   [ "$(basename -- "${WORKTREE_DIR}")" = "checkout" ] \
     || die "--reuse-worktree requires the fixed CACHE_ROOT/checkout path"
+  if [ "${FRESH_WORKTREE}" = "true" ]; then
+    info "Fresh release checkout requested; the validated fixed checkout will be deleted before recreation"
+  fi
   WORKSPACE_CACHE_ROOT="$(dirname -- "${WORKTREE_DIR}")"
   if [ -z "${RELEASE_WORKSPACE_LOCK_FD:-}" ]; then
     acquire_release_workspace_lock "${WORKSPACE_CACHE_ROOT}"
   fi
   # prepare validates the inherited lock, repository identity, detached HEAD,
-  # ownership and path boundaries before any reset or clean.
-  WORKTREE_DIR="$(python3 "${REPO_ROOT}/scripts/release/release_workspace.py" prepare \
-    --repo-root "${REPO_ROOT}" --cache-root "${WORKSPACE_CACHE_ROOT}" --base-ref "${BASE_REF}")"
+  # ownership and path boundaries before any reset, clean, or fresh deletion.
+  PREPARE_ARGS=(
+    prepare
+    --repo-root "${REPO_ROOT}"
+    --cache-root "${WORKSPACE_CACHE_ROOT}"
+    --base-ref "${BASE_REF}"
+  )
+  if [ "${FRESH_WORKTREE}" = "true" ]; then
+    PREPARE_ARGS+=(--fresh)
+  fi
+  WORKTREE_DIR="$(python3 "${REPO_ROOT}/scripts/release/release_workspace.py" "${PREPARE_ARGS[@]}")"
   WORKSPACE_CACHE_ROOT="$(dirname -- "${WORKTREE_DIR}")"
 else
   info "Creating detached worktree at ${WORKTREE_DIR} from ${BASE_REF}"

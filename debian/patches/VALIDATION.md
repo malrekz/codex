@@ -47,12 +47,14 @@ linking, schema generation by Rust, or live local/remote app-server behavior.
 
 ## Completed export contract
 
-The common exporter is `scripts/release/export_config_instructions.py`. It
-recreates `${CHECKOUT_DIR}/.mcr/completed/config-instructions/` through a temporary
-sibling directory, copies canonical prompt files exactly, resolves static
+The common exporter is `scripts/release/export_config_instructions.py`. The build
+first force-recreates `${REPO_ROOT}/.mcr/completed/`, then the exporter recreates
+`${REPO_ROOT}/.mcr/completed/config-instructions/` through a temporary sibling
+directory. It copies canonical prompt files exactly, resolves static
 `source_reference_only` constants to their exact prompt bytes, and records
 dynamic constructors without fabricating prompt content. It writes `manifest.json`
 and `INDEX.md`, rejects unsafe sources/destinations, bounds each file and the
 aggregate, flushes and syncs where supported, and atomically replaces the
-completed directory. Runtime Codex never reads `.mcr`; optional audit
-materialization remains separate.
+instruction directory. After schema generation, the build atomically copies the
+generated `config.schema.json` to `${REPO_ROOT}/.mcr/completed/`. Runtime Codex
+never reads `.mcr`; optional audit materialization remains separate.

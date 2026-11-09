@@ -241,7 +241,7 @@ def verify_elf(path: Path, backend: str, env: dict[str, str]) -> None:
 def check_linker(env: dict[str, str], rustc: str | None = None) -> None:
     """Link tiny local inputs before an expensive build; do not execute them."""
     selection = json.loads(env["RELEASE_LINKER_CONFIG"])
-    root = Path(env.get("RELEASE_CACHE_ROOT", "/pool/cache/codex"))
+    root = Path(env.get("RELEASE_CACHE_ROOT", "/pool/cache/mcramer/codex"))
     if not root.is_absolute() or root == Path("/tmp") or Path("/tmp") in root.parents:
         raise LinkerError("RELEASE_CACHE_ROOT must be an absolute disk-backed path outside /tmp")
     root.mkdir(parents=True, exist_ok=True)

@@ -13,23 +13,9 @@ from pathlib import Path
 
 
 WINDOWS_ONLY_PACKAGES = {"codex-windows-sandbox", "codex-windows-sandbox-service"}
-EXCLUDED_LINUX_BINS = {
-    "codex-app-server-test-client",
-    "codex-app-server-test-notify-capture",
-    "codex-execpolicy",
-    "codex-execpolicy-legacy",
-    "codex-execve-wrapper",
-    "codex-thread-manager-sample",
-    "export",
-    "logs_client",
-    "md-events",
-    "rmcp_test_server",
-    "test_mcp_2026_discovery_stdio_server",
-    "test_mcp_2026_stdio_server",
-    "test_notify_capture",
-    "test_stdio_server",
-    "test_streamable_http_server",
-}
+# Every discovered non-Windows Cargo binary is a release binary. Windows-only
+# packages are excluded by package name above; there are no Linux exceptions.
+EXCLUDED_LINUX_BINS: set[str] = set()
 DEFAULT_RELEASE_BIN_LIST = Path("scripts/release/release-bins.txt")
 DEFAULT_BAZEL_RELEASE_BUILD = Path("bazel/release/BUILD.bazel")
 
@@ -48,6 +34,15 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Repository root containing codex-rs/ and either "
             "scripts/release/release-bins.txt or .gitlab-ci.yml."
+        ),
+    )
+    parser.add_argument(
+        "--backend",
+        choices=("cargo", "bazel", "both"),
+        default="both",
+        help=(
+            "Compilation backend whose contract is being checked. Cargo-only "
+            "validation skips Bazel labels and local Starlark input checks."
         ),
     )
     return parser.parse_args()
@@ -254,11 +249,13 @@ def verify_local_bazel_inputs(repo_root: Path) -> None:
 def main() -> int:
     args = parse_args()
     repo_root = args.repo_root.resolve()
+    check_bazel = args.backend in {"bazel", "both"}
     try:
         release_bins = read_release_bins(repo_root)
         available_bins = discover_linux_bins(repo_root)
-        bazel_release_labels = read_bazel_release_labels(repo_root)
-        verify_local_bazel_inputs(repo_root)
+        bazel_release_labels = read_bazel_release_labels(repo_root) if check_bazel else []
+        if check_bazel:
+            verify_local_bazel_inputs(repo_root)
     except ValueError as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
@@ -282,20 +279,21 @@ def main() -> int:
             )
         return 1
 
-    expected_bazel_labels = {
-        available_bins[bin_name][1]
-        for bin_name in release_bins
-    }
-    actual_bazel_labels = set(bazel_release_labels)
-    missing_bazel_labels = sorted(expected_bazel_labels - actual_bazel_labels)
-    unexpected_bazel_labels = sorted(actual_bazel_labels - expected_bazel_labels)
-    if missing_bazel_labels or unexpected_bazel_labels:
-        print("error: Bazel release target does not match release bin contract:", file=sys.stderr)
-        for label in missing_bazel_labels:
-            print(f"  - missing Bazel release label: {label}", file=sys.stderr)
-        for label in unexpected_bazel_labels:
-            print(f"  - unexpected Bazel release label: {label}", file=sys.stderr)
-        return 1
+    if check_bazel:
+        expected_bazel_labels = {
+            available_bins[bin_name][1]
+            for bin_name in release_bins
+        }
+        actual_bazel_labels = set(bazel_release_labels)
+        missing_bazel_labels = sorted(expected_bazel_labels - actual_bazel_labels)
+        unexpected_bazel_labels = sorted(actual_bazel_labels - expected_bazel_labels)
+        if missing_bazel_labels or unexpected_bazel_labels:
+            print("error: Bazel release target does not match release bin contract:", file=sys.stderr)
+            for label in missing_bazel_labels:
+                print(f"  - missing Bazel release label: {label}", file=sys.stderr)
+            for label in unexpected_bazel_labels:
+                print(f"  - unexpected Bazel release label: {label}", file=sys.stderr)
+            return 1
 
     release_packages = {available_bins[bin_name][0] for bin_name in release_bins}
     print(

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reset the release-owned linked worktree without discarding compiler caches."""
+"""Reset or freshly recreate the release worktree without discarding caches."""
 from __future__ import annotations
 
 import argparse
@@ -306,7 +306,7 @@ def restore(repo: Path, cache: Path, *, finish: bool) -> None:
         state.unlink()
 
 
-def prepare(repo: Path, cache: Path, base_ref: str) -> Path:
+def prepare(repo: Path, cache: Path, base_ref: str, *, fresh: bool = False) -> Path:
     cache = check_lock(repo, cache)
     checkout = cache / "checkout"
     commit = git(repo, "rev-parse", "--verify", "--end-of-options", base_ref + "^{commit}").decode("ascii").strip()
@@ -346,7 +346,14 @@ def prepare(repo: Path, cache: Path, base_ref: str) -> Path:
                     info(f"Replacement failed; original checkout restored at {checkout}")
                 raise
         validate_worktree(repo, checkout, worktrees(repo))
-        info(f"Reusing fixed release checkout {checkout}")
+        if fresh:
+            info(f"Deleting release checkout before fresh reconciliation: {checkout}")
+            git(repo, "worktree", "remove", "--force", str(checkout))
+            info(f"Creating fresh detached release checkout {checkout} from {base_ref}")
+            git(repo, "worktree", "add", "--detach", str(checkout), commit)
+            validate_worktree(repo, checkout, worktrees(repo))
+        else:
+            info(f"Reusing fixed release checkout {checkout}")
     else:
         # Remove only this missing checkout's registration, never globally prune
         # other worktrees and never override a worktree lock.
@@ -356,20 +363,23 @@ def prepare(repo: Path, cache: Path, base_ref: str) -> Path:
                 raise WorkspaceError(f"refusing stale non-release registration: {checkout}")
             git(repo, "worktree", "remove", "--force", str(checkout))
         candidates = []
-        for path in records:
-            if path.parent != cache or not re.fullmatch(r"checkout\.[A-Za-z0-9]{6}", path.name):
-                continue
-            try:
-                validate_worktree(repo, path, records)
-            except (WorkspaceError, OSError) as error:
-                info(f"Not adopting {path}: {error}")
-                continue
-            candidates.append(path)
+        if not fresh:
+            for path in records:
+                if path.parent != cache or not re.fullmatch(r"checkout\.[A-Za-z0-9]{6}", path.name):
+                    continue
+                try:
+                    validate_worktree(repo, path, records)
+                except (WorkspaceError, OSError) as error:
+                    info(f"Not adopting {path}: {error}")
+                    continue
+                candidates.append(path)
         if candidates:
             newest = max(candidates, key=lambda path: (path.stat().st_mtime_ns, path.name))
             info(f"Moving newest legacy release checkout {newest} to {checkout}")
             git(repo, "worktree", "move", str(newest), str(checkout))
         else:
+            if fresh:
+                info(f"No existing fixed checkout to delete; creating {checkout} from {base_ref}")
             info(f"Creating fixed detached release checkout {checkout} from {base_ref}")
             git(repo, "worktree", "add", "--detach", str(checkout), commit)
     validate_worktree(repo, checkout, worktrees(repo))
@@ -390,6 +400,11 @@ def main() -> int:
     parser.add_argument("--cache-root", required=True, type=Path)
     parser.add_argument("--fd", type=int)
     parser.add_argument("--base-ref")
+    parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="Delete and recreate the validated fixed checkout before preparing it.",
+    )
     parser.add_argument("--finish", action="store_true")
     args = parser.parse_args()
     try:
@@ -400,7 +415,7 @@ def main() -> int:
         elif args.operation == "prepare":
             if not args.base_ref:
                 parser.error("prepare requires --base-ref")
-            print(prepare(args.repo_root, args.cache_root, args.base_ref))
+            print(prepare(args.repo_root, args.cache_root, args.base_ref, fresh=args.fresh))
         else:
             restore(args.repo_root, args.cache_root, finish=args.finish)
     except (WorkspaceError, OSError, ValueError, KeyError, TypeError) as error:

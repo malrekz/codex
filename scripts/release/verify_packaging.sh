@@ -44,7 +44,14 @@ python3 -m py_compile \
   scripts/release/test_rust_toolchain.py \
   scripts/release/linux_linker.py \
   scripts/release/config.py \
+  scripts/release/export_config_instructions.py \
+  scripts/release/prepare_completed_output.py \
   scripts/release/test_linux_linker.py \
+  scripts/release/test_export_config_instructions.py \
+  scripts/release/test_export_pipeline_order.py \
+  scripts/release/test_prepare_completed_output.py \
+  scripts/release/test_cache_defaults.py \
+  scripts/release/test_release_bin_manifest.py \
   scripts/release/test_instruction_inventory.py \
   scripts/release/test_build_pipeline.py \
   scripts/release/linux_build_deps.py \
@@ -55,6 +62,11 @@ python3 scripts/release/test_release_patches.py
 python3 scripts/release/test_release_tools.py
 python3 scripts/release/test_rust_toolchain.py
 python3 scripts/release/test_linux_linker.py
+python3 scripts/release/test_export_config_instructions.py
+python3 scripts/release/test_export_pipeline_order.py
+python3 scripts/release/test_prepare_completed_output.py
+python3 scripts/release/test_cache_defaults.py
+python3 scripts/release/test_release_bin_manifest.py
 python3 scripts/release/test_instruction_inventory.py
 python3 scripts/release/test_linux_build_deps.py
 python3 scripts/release/test_release_workspace.py

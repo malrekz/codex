@@ -12,19 +12,30 @@ ROOT = Path(__file__).resolve().parents[2]
 class ExportPipelineOrderTests(unittest.TestCase):
     def test_export_is_after_reconcile_and_before_schema_or_compilers(self) -> None:
         script = (ROOT / "scripts/release/build-codex.sh").read_text(encoding="utf-8")
-        main = script[script.index('info "Reconciling release overlay'):]
-        reconcile = main.index('reconcile.sh')
-        export = main.index('export_config_instructions.py')
-        cargo_schema = main.index('generate_config_schema_with_cargo')
-        bazel_build = main.index('build_bazel_release_target')
-        cargo_fetch = main.index('cargo fetch')
-        cargo_build = main.index('cargo "${BUILD_CMD[@]}"')
+        reconcile_start = script.index('info "Reconciling release overlay')
+        main = script[reconcile_start:]
+        reconcile = script.index('reconcile.sh', reconcile_start)
+        reset = script.index('prepare_completed_output.py')
+        export = script.index('export_config_instructions.py', reconcile_start)
+        cargo_schema = script.index('generate_config_schema_with_cargo', reconcile_start)
+        bazel_build = script.index('build_bazel_release_target', reconcile_start)
+        schema_copy = script.index('copy-schema', reconcile_start)
+        cargo_fetch = script.index('cargo fetch', reconcile_start)
+        cargo_build = script.index('cargo "${BUILD_CMD[@]}"', reconcile_start)
+        self.assertLess(reset, reconcile)
         self.assertLess(reconcile, export)
+        self.assertLess(reset, export)
         self.assertLess(export, cargo_schema)
         self.assertLess(export, bazel_build)
         self.assertLess(export, cargo_fetch)
         self.assertLess(export, cargo_build)
-        self.assertIn('COMPLETED_INSTRUCTION_DIR="${CHECKOUT_DIR}/.mcr/completed/config-instructions"', main)
+        self.assertLess(cargo_schema, schema_copy)
+        self.assertLess(bazel_build, schema_copy)
+        self.assertIn('COMPLETED_DIR="${REPO_ROOT}/.mcr/completed"', script)
+        self.assertIn('COMPLETED_INSTRUCTION_DIR="${COMPLETED_DIR}/config-instructions"', main)
+        self.assertIn('--fresh-worktree', main)
+        self.assertIn('--schema-source "${CONFIG_SCHEMA_PATH}"', main)
+        self.assertIn('--backend "${COMP}"', main)
         self.assertNotIn('sync_generated_artifacts_back "${CHECKOUT_DIR}"', main)
 
     def test_fake_pipeline_records_export_before_contracts_schema_and_compilers(self) -> None:

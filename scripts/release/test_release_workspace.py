@@ -49,8 +49,8 @@ class ReleaseWorkspaceTest(unittest.TestCase):
     def git(self, root: Path, *args: str) -> bytes:
         return workspace.git(root, *args)
 
-    def prepare(self, base: str = "mcr/main") -> Path:
-        return workspace.prepare(self.repo, self.cache, base)
+    def prepare(self, base: str = "mcr/main", *, fresh: bool = False) -> Path:
+        return workspace.prepare(self.repo, self.cache, base, fresh=fresh)
 
     def linked(self, name: str) -> Path:
         path = self.cache / name
@@ -83,6 +83,24 @@ class ReleaseWorkspaceTest(unittest.TestCase):
             self.assertEqual((self.cache / name / "keep").read_bytes(), b"cached output")
         self.assertEqual(self.git(self.repo, "rev-parse", "HEAD"), source_head)
         self.assertEqual(self.git(self.repo, "status", "--porcelain"), b"")
+        self.assertEqual(len(workspace.worktrees(self.repo)), 2)
+
+    def test_fresh_prepare_deletes_fixed_checkout_and_preserves_external_caches(self) -> None:
+        self.prepare()
+        inode = self.checkout.stat().st_ino
+        (self.checkout / "stale.rs").write_text("stale\n", encoding="utf-8")
+        for name in ("target", "bazel"):
+            directory = self.cache / name
+            directory.mkdir()
+            (directory / "keep").write_bytes(b"cached output")
+
+        self.prepare(fresh=True)
+
+        self.assertNotEqual(self.checkout.stat().st_ino, inode)
+        self.assertFalse((self.checkout / "stale.rs").exists())
+        for name in ("target", "bazel"):
+            self.assertEqual((self.cache / name / "keep").read_bytes(), b"cached output")
+        self.assertIn(self.checkout, workspace.worktrees(self.repo))
         self.assertEqual(len(workspace.worktrees(self.repo)), 2)
 
     def test_adopts_newest_eligible_legacy_not_foreign_or_locked(self) -> None:

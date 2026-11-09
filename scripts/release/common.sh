@@ -90,7 +90,7 @@ acquire_release_workspace_lock() {
 }
 
 release_scratch_root() {
-  local root="${RELEASE_CACHE_ROOT:-/pool/cache/codex}"
+  local root="${RELEASE_CACHE_ROOT:-/pool/cache/mcramer/codex}"
 
   case "${root}" in
     /tmp|/tmp/*)
