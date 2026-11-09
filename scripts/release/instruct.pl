@@ -107,10 +107,15 @@ make_path($override_root);
 make_path($static_root);
 
 for my $asset (@override_assets) {
+    next if ($asset->{export_policy} || "") eq "source_reference_only";
     materialize_asset($repo_root, $override_root, $asset);
 }
 
 for my $asset (@static_file_assets, @static_generated_assets) {
+    # Source-reference entries stay out of the legacy normalized audit tree. The
+    # completed exporter resolves static registered constants to exact prompt
+    # bytes and leaves only genuinely dynamic constructors metadata-only.
+    next if ($asset->{export_policy} || "") eq "source_reference_only";
     materialize_asset($repo_root, $static_root, $asset);
 }
 

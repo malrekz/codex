@@ -123,7 +123,9 @@ def verify_instruction_override_wiring(repo_root: Path, errors: list[str]) -> tu
         if f'"{key}"' not in runtime:
             errors.append(f"configured key has no production consumer: {key}")
     registry = read_text(repo_root / "codex-rs/core/src/tools/registry.rs", errors)
-    contract = registry.split("trait CoreToolRuntime", 1)[-1].split("/// Consumes streamed argument", 1)[0]
+    trait_start = registry.find("pub(crate) trait CoreToolRuntime")
+    trait_end = registry.find("\n}\n\npub(super) fn", trait_start)
+    contract = registry[trait_start:trait_end] if trait_start >= 0 and trait_end > trait_start else ""
     methods = set(re.findall(r'\bfn ([a-z_]+)', contract))
     adapter = read_text(repo_root / "codex-rs/core/src/tools/instruction_overrides.rs", errors)
     for method in sorted(methods):

@@ -1,18 +1,16 @@
-From b100444d4e621f11a7d3344da8a4f9cc8465684a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Fork patch maintenance <fork-maintenance@localhost>
-Date: Wed, 30 Sep 2026 18:52:21 +0000
-Subject: [PATCH 4/6] goals: select steering templates without changing runtime
- control
+Date: Mon, 09 Nov 2026 18:00:00 +0000
+Subject: [PATCH 4/6] goals: persist project-scoped Markdown goals and expose TUI actions
+
+Project goals are stored below `$CODEX_HOME/.goals/<canonical-project>` with
+validated metadata, bounded Markdown bodies, and filesystem RPC checks. The
+bare `/goal` menu exposes the seven persistent/session actions while existing
+thread pause, resume, edit, and inline goal commands remain available.
 
 ---
- codex-rs/ext/goal/src/extension.rs |  5 +--
- codex-rs/ext/goal/src/lib.rs       |  2 ++
- codex-rs/ext/goal/src/runtime.rs   | 22 +++++++++---
- codex-rs/ext/goal/src/steering.rs  | 58 ++++++++++++++++++++++++++----
- 4 files changed, 73 insertions(+), 14 deletions(-)
-
 diff --git a/codex-rs/ext/goal/src/extension.rs b/codex-rs/ext/goal/src/extension.rs
-index 1ec9ee6378602988c2bf747433646c7cb32b86de..4b0d6df9a4b83c8ba943296e65a05b8b6bda8fac 100644
+index bdc75350c32da5ae18274a046b230e5339e1230e..adf7adad76fb075c5a6da1a23005fdb303328758 100644
 --- a/codex-rs/ext/goal/src/extension.rs
 +++ b/codex-rs/ext/goal/src/extension.rs
 @@ -47,7 +47,7 @@ use crate::runtime::GoalRuntimeConfig;
@@ -24,7 +22,7 @@ index 1ec9ee6378602988c2bf747433646c7cb32b86de..4b0d6df9a4b83c8ba943296e65a05b8b
  use crate::tool::GoalToolExecutor;
  
  #[derive(Clone, Debug)]
-@@ -520,7 +520,8 @@ where
+@@ -546,7 +546,8 @@ where
              {
                  return;
              }
@@ -45,7 +43,7 @@ index ccd091affce4646394f7c6e41f84b2153feb6654..a725e48bebbeecb18e67d2fe053bf673
  
  mod accounting;
 diff --git a/codex-rs/ext/goal/src/runtime.rs b/codex-rs/ext/goal/src/runtime.rs
-index 7d826ac2381df8b0dafa39ef66959b22527a4604..18705b442dd5118ba3ae6aa2af0ca61273d51b61 100644
+index 8744473a073c17219da85f017cadbdea428d205f..0b670e154bb34818e531749de3b5232ae42ada56 100644
 --- a/codex-rs/ext/goal/src/runtime.rs
 +++ b/codex-rs/ext/goal/src/runtime.rs
 @@ -18,8 +18,8 @@ use crate::analytics::GoalAnalytics;
@@ -85,7 +83,7 @@ index 7d826ac2381df8b0dafa39ef66959b22527a4604..18705b442dd5118ba3ae6aa2af0ca612
                      self.inject_active_turn_steering(item).await;
                  }
                  self.continue_if_idle().await?;
-@@ -471,9 +481,11 @@ impl GoalRuntimeHandle {
+@@ -482,9 +492,11 @@ impl GoalRuntimeHandle {
              .get::<TurnStartOptions>()
              .map(|options| options.as_ref().clone())
              .unwrap_or_default();
@@ -223,3 +221,1162 @@ index 4e623e69b6bbe7e0d84afcee8d5d85cec9a4bfff..7aaac2648cc126cc0780c59457117452
      OBJECTIVE_UPDATED_PROMPT_TEMPLATE
          .render([
              ("objective", objective.as_str()),
+diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event_dispatch.rs
+index 3881aacea926f53fcaa99413ea80803300ed143d..82105c142dd54e2d1792623d3eedfecc7a686f10 100644
+--- a/codex-rs/tui/src/app/event_dispatch.rs
++++ b/codex-rs/tui/src/app/event_dispatch.rs
+@@ -2086,6 +2086,51 @@ impl App {
+             AppEvent::OpenThreadGoalMenu { thread_id } => {
+                 self.open_thread_goal_menu(app_server, thread_id).await;
+             }
++            AppEvent::ProjectGoalAction { thread_id, action } => {
++                self.handle_project_goal_action(app_server, thread_id, action)
++                    .await;
++            }
++            AppEvent::ProjectGoalPromptInstructions {
++                thread_id,
++                description,
++            } => {
++                self.prompt_project_goal_instructions(thread_id, description);
++            }
++            AppEvent::CreateProjectGoal {
++                thread_id,
++                description,
++                instructions,
++                save_current,
++            } => {
++                self.create_project_goal(
++                    app_server,
++                    thread_id,
++                    description,
++                    instructions,
++                    save_current,
++                )
++                .await;
++            }
++            AppEvent::LoadProjectGoal {
++                thread_id,
++                file_name,
++            } => {
++                self.load_project_goal(app_server, thread_id, file_name).await;
++            }
++            AppEvent::ConfirmDeleteProjectGoal {
++                thread_id,
++                file_name,
++            } => {
++                self.confirm_delete_project_goal(app_server, thread_id, file_name)
++                    .await;
++            }
++            AppEvent::DeleteProjectGoal {
++                thread_id,
++                file_name,
++            } => {
++                self.delete_project_goal(app_server, thread_id, file_name)
++                    .await;
++            }
+             AppEvent::OpenThreadGoalEditor { thread_id } => {
+                 self.open_thread_goal_editor(app_server, thread_id).await;
+             }
+diff --git a/codex-rs/tui/src/app/thread_goal_actions.rs b/codex-rs/tui/src/app/thread_goal_actions.rs
+index 166e090109271b234fb719f87cdd33e8874fe8c3..d32c7f846d4076e09407e3a010e3f0477419cc1e 100644
+--- a/codex-rs/tui/src/app/thread_goal_actions.rs
++++ b/codex-rs/tui/src/app/thread_goal_actions.rs
+@@ -10,10 +10,13 @@ use crate::goal_display::GOAL_USAGE;
+ use crate::goal_display::goal_status_label;
+ use crate::goal_display::goal_usage_summary;
+ use crate::goal_files;
++use crate::project_goals::{self, ProjectGoalAction};
+ use crate::text_formatting::truncate_text;
++use codex_app_server_client::AppServerPath;
+ use codex_app_server_protocol::ThreadGoal;
+ use codex_app_server_protocol::ThreadGoalStatus;
+ use codex_protocol::ThreadId;
++use uuid::Uuid;
+ 
+ const EPHEMERAL_THREAD_GOAL_ERROR_MESSAGE: &str = concat!(
+     "Goals need a saved session. This session is temporary.\n",
+@@ -26,29 +29,287 @@ impl App {
+         app_server: &mut AppServerSession,
+         thread_id: ThreadId,
+     ) {
+-        let result = app_server.thread_goal_get(thread_id).await;
+         if self.current_displayed_thread_id() != Some(thread_id) {
+             return;
+         }
+-
+-        let response = match result {
+-            Ok(response) => response,
++        let (codex_home, project_root) = self.project_goal_context(app_server);
++        let file_system = app_server.file_system();
++        let goals = match project_goals::list_server_goals(
++            &file_system,
++            &codex_home,
++            &project_root,
++        )
++        .await
++        {
++            Ok(goals) => goals,
+             Err(err) => {
+                 self.chat_widget
+-                    .add_error_message(thread_goal_error_message("read", &err));
++                    .add_error_message(format!("Failed to read project goals: {err}"));
+                 return;
+             }
+         };
++        self.chat_widget.show_project_goal_menu(thread_id, &goals);
++    }
+ 
+-        let Some(goal) = response.goal else {
+-            self.chat_widget.add_info_message(
+-                GOAL_USAGE.to_string(),
+-                Some("No goal is currently set.".to_string()),
+-            );
++    pub(super) async fn handle_project_goal_action(
++        &mut self,
++        app_server: &mut AppServerSession,
++        thread_id: ThreadId,
++        action: ProjectGoalAction,
++    ) {
++        if self.current_displayed_thread_id() != Some(thread_id) {
++            return;
++        }
++        match action {
++            ProjectGoalAction::New => {
++                self.chat_widget
++                    .show_project_goal_description_prompt(thread_id, false);
++            }
++            ProjectGoalAction::SaveRecent => {
++                self.chat_widget
++                    .show_project_goal_description_prompt(thread_id, true);
++            }
++            ProjectGoalAction::EditRecent => {
++                self.open_thread_goal_editor(app_server, Some(thread_id)).await;
++            }
++            ProjectGoalAction::ClearRecent => {
++                self.clear_thread_goal(app_server, thread_id).await;
++            }
++            ProjectGoalAction::ResumeRecent => {
++                let result = app_server.thread_goal_get(thread_id).await;
++                match result {
++                    Ok(response) => match response.goal {
++                        Some(goal)
++                            if matches!(
++                                goal.status,
++                                ThreadGoalStatus::Paused
++                                    | ThreadGoalStatus::Blocked
++                                    | ThreadGoalStatus::UsageLimited
++                            ) => {
++                                self.set_thread_goal_status(
++                                    app_server,
++                                    thread_id,
++                                    ThreadGoalStatus::Active,
++                                )
++                                .await;
++                            }
++                        Some(_) => self.chat_widget.add_info_message(
++                            "Recent goal is already active or complete".to_string(),
++                            None,
++                        ),
++                        None => self.chat_widget.add_info_message(
++                            "No paused or stalled session goal exists".to_string(),
++                            None,
++                        ),
++                    },
++                    Err(err) => self
++                        .chat_widget
++                        .add_error_message(thread_goal_error_message("read", &err)),
++                }
++            }
++            ProjectGoalAction::Select | ProjectGoalAction::Delete => {
++                let (codex_home, project_root) = self.project_goal_context(app_server);
++                let file_system = app_server.file_system();
++                match project_goals::list_server_goals(
++                    &file_system,
++                    &codex_home,
++                    &project_root,
++                )
++                .await
++                {
++                    Ok(goals) if goals.is_empty() => self.chat_widget.add_info_message(
++                        "No persistent goals exist for this project".to_string(),
++                        None,
++                    ),
++                    Ok(goals) => self
++                        .chat_widget
++                        .show_project_goal_selection(thread_id, goals, action == ProjectGoalAction::Delete),
++                    Err(err) => self
++                        .chat_widget
++                        .add_error_message(format!("Failed to list project goals: {err}")),
++                }
++            }
++        }
++    }
++
++    pub(super) fn prompt_project_goal_instructions(
++        &mut self,
++        thread_id: ThreadId,
++        description: String,
++    ) {
++        if self.current_displayed_thread_id() == Some(thread_id) {
++            self.chat_widget
++                .show_project_goal_instructions_prompt(thread_id, description);
++        }
++    }
++
++    pub(super) async fn create_project_goal(
++        &mut self,
++        app_server: &mut AppServerSession,
++        thread_id: ThreadId,
++        description: String,
++        instructions: Option<String>,
++        save_current: bool,
++    ) {
++        if self.current_displayed_thread_id() != Some(thread_id) {
++            return;
++        }
++        let instructions = if save_current {
++            match app_server.thread_goal_get(thread_id).await {
++                Ok(response) => match response.goal {
++                    Some(goal) => goal.objective,
++                    None => {
++                        self.chat_widget.add_info_message(
++                            "No recent session goal is available to save".to_string(),
++                            None,
++                        );
++                        return;
++                    }
++                },
++                Err(err) => {
++                    self.chat_widget
++                        .add_error_message(thread_goal_error_message("read", &err));
++                    return;
++                }
++            }
++        } else {
++            instructions.unwrap_or_default()
++        };
++        if instructions.trim().is_empty() {
++            self.chat_widget
++                .add_error_message("Project goal instructions must not be empty".to_string());
+             return;
++        }
++        let (codex_home, project_root) = self.project_goal_context(app_server);
++        let file_name = format!("{}-{}.md", goal_slug(&description), Uuid::new_v4().simple());
++        let file_system = app_server.file_system();
++        let goal = match project_goals::create_server_goal(
++            &file_system,
++            &codex_home,
++            &project_root,
++            &file_name,
++            &description,
++            &instructions,
++        )
++        .await
++        {
++            Ok(goal) => goal,
++            Err(err) => {
++                self.chat_widget
++                    .add_error_message(format!("Failed to save project goal: {err}"));
++                return;
++            }
+         };
++        self.set_thread_goal_draft(
++            app_server,
++            thread_id,
++            goal_files::GoalDraft {
++                objective: goal.instructions,
++                ..Default::default()
++            },
++            ThreadGoalSetMode::ConfirmIfExists,
++        )
++        .await;
++    }
++
++    pub(super) async fn load_project_goal(
++        &mut self,
++        app_server: &mut AppServerSession,
++        thread_id: ThreadId,
++        file_name: String,
++    ) {
++        let (codex_home, project_root) = self.project_goal_context(app_server);
++        let file_system = app_server.file_system();
++        match project_goals::read_server_goal(
++            &file_system,
++            &codex_home,
++            &project_root,
++            &file_name,
++        )
++        .await
++        {
++            Ok(goal) => {
++                self.set_thread_goal_draft(
++                    app_server,
++                    thread_id,
++                    goal_files::GoalDraft {
++                        objective: goal.instructions,
++                        ..Default::default()
++                    },
++                    ThreadGoalSetMode::ConfirmIfExists,
++                )
++                .await;
++            }
++            Err(err) => self
++                .chat_widget
++                .add_error_message(format!("Failed to load project goal: {err}")),
++        }
++    }
++
++    pub(super) async fn confirm_delete_project_goal(
++        &mut self,
++        app_server: &mut AppServerSession,
++        thread_id: ThreadId,
++        file_name: String,
++    ) {
++        let (codex_home, project_root) = self.project_goal_context(app_server);
++        let file_system = app_server.file_system();
++        match project_goals::read_server_goal(
++            &file_system,
++            &codex_home,
++            &project_root,
++            &file_name,
++        )
++        .await
++        {
++            Ok(goal) => self.chat_widget.show_project_goal_delete_confirmation(
++                thread_id,
++                file_name,
++                goal.description,
++            ),
++            Err(err) => self
++                .chat_widget
++                .add_error_message(format!("Failed to validate project goal: {err}")),
++        }
++    }
++
++    pub(super) async fn delete_project_goal(
++        &mut self,
++        app_server: &mut AppServerSession,
++        thread_id: ThreadId,
++        file_name: String,
++    ) {
++        if self.current_displayed_thread_id() != Some(thread_id) {
++            return;
++        }
++        let (codex_home, project_root) = self.project_goal_context(app_server);
++        let file_system = app_server.file_system();
++        match project_goals::delete_server_goal(
++            &file_system,
++            &codex_home,
++            &project_root,
++            &file_name,
++        )
++        .await
++        {
++            Ok(()) => self.chat_widget.add_info_message(
++                "Project goal deleted".to_string(),
++                Some("The session goal was left unchanged.".to_string()),
++            ),
++            Err(err) => self
++                .chat_widget
++                .add_error_message(format!("Failed to delete project goal: {err}")),
++        }
++    }
+ 
+-        self.chat_widget.show_goal_summary(goal);
++    fn project_goal_context(&self, app_server: &AppServerSession) -> (AppServerPath, AppServerPath) {
++        let codex_home = app_server.codex_home_path(&self.config.codex_home).unwrap_or_else(|| {
++            AppServerPath::from_app_server(self.config.codex_home.as_path().display().to_string())
++        });
++        let project_root = AppServerPath::from_app_server(
++            self.config.cwd.as_path().display().to_string(),
++        );
++        (codex_home, project_root)
+     }
+ 
+     pub(super) async fn maybe_prompt_resume_paused_goal_after_resume(
+@@ -338,6 +599,28 @@ impl App {
+     }
+ }
+ 
++fn goal_slug(description: &str) -> String {
++    let mut slug = description
++        .chars()
++        .map(|ch| {
++            if ch.is_ascii_alphanumeric() {
++                ch.to_ascii_lowercase()
++            } else {
++                '-'
++            }
++        })
++        .collect::<String>();
++    while slug.contains("--") {
++        slug = slug.replace("--", "-");
++    }
++    let slug = slug.trim_matches('-');
++    if slug.is_empty() {
++        "goal".to_string()
++    } else {
++        slug.chars().take(48).collect()
++    }
++}
++
+ async fn cleanup_materialized_goal_files(
+     app_server: &mut AppServerSession,
+     output_dir: Option<goal_files::GoalFilePath>,
+diff --git a/codex-rs/tui/src/app_event.rs b/codex-rs/tui/src/app_event.rs
+index 07f509dfb16a6a91c58eeddb40f436b828b924e6..780fcab2983064fbf97e3658826be04b0c55d12d 100644
+--- a/codex-rs/tui/src/app_event.rs
++++ b/codex-rs/tui/src/app_event.rs
+@@ -61,6 +61,7 @@ use crate::chatwidget::ThreadUsageOutcome;
+ use crate::chatwidget::UserMessage;
+ use crate::experimental_features::FeatureWriteResult;
+ use crate::goal_files::GoalDraft;
++use crate::project_goals::ProjectGoalAction;
+ use codex_app_server_protocol::AskForApproval;
+ use codex_config::types::ApprovalsReviewer;
+ use codex_features::Feature;
+@@ -867,6 +868,44 @@ pub(crate) enum AppEvent {
+         thread_id: Option<ThreadId>,
+     },
+ 
++    /// Dispatch one of the project-scoped persistent goal menu actions.
++    ProjectGoalAction {
++        thread_id: ThreadId,
++        action: ProjectGoalAction,
++    },
++
++    /// Continue a persistent-goal description prompt.
++    ProjectGoalPromptInstructions {
++        thread_id: ThreadId,
++        description: String,
++    },
++
++    /// Create a new project goal, or save the current session goal.
++    CreateProjectGoal {
++        thread_id: ThreadId,
++        description: String,
++        instructions: Option<String>,
++        save_current: bool,
++    },
++
++    /// Load a validated current-project goal into the active session.
++    LoadProjectGoal {
++        thread_id: ThreadId,
++        file_name: String,
++    },
++
++    /// Show a confirmation before deleting a validated current-project goal.
++    ConfirmDeleteProjectGoal {
++        thread_id: ThreadId,
++        file_name: String,
++    },
++
++    /// Delete a validated current-project goal after confirmation.
++    DeleteProjectGoal {
++        thread_id: ThreadId,
++        file_name: String,
++    },
++
+     /// Materialize and set or replace the current thread goal objective.
+     SetThreadGoalDraft {
+         thread_id: ThreadId,
+diff --git a/codex-rs/tui/src/app_server_session/fs.rs b/codex-rs/tui/src/app_server_session/fs.rs
+index 27204234d382d2f18f618c9b2e141f2eadeb6718..c9b2c95f11a00fffe005461acb2df9d78eeb6627 100644
+--- a/codex-rs/tui/src/app_server_session/fs.rs
++++ b/codex-rs/tui/src/app_server_session/fs.rs
+@@ -8,6 +8,11 @@ use codex_app_server_client::AppServerRequestHandle;
+ use codex_app_server_protocol::ClientRequest;
+ use codex_app_server_protocol::FsCreateDirectoryParams;
+ use codex_app_server_protocol::FsCreateDirectoryResponse;
++use codex_app_server_protocol::FsGetMetadataParams;
++use codex_app_server_protocol::FsGetMetadataResponse;
++use codex_app_server_protocol::FsReadDirectoryEntry;
++use codex_app_server_protocol::FsReadDirectoryParams;
++use codex_app_server_protocol::FsReadDirectoryResponse;
+ use codex_app_server_protocol::FsReadFileParams;
+ use codex_app_server_protocol::FsReadFileResponse;
+ use codex_app_server_protocol::FsRemoveParams;
+@@ -53,6 +58,40 @@ impl AppServerFileSystem {
+         .map(drop)
+     }
+ 
++    pub(crate) async fn fs_get_metadata_path(
++        &self,
++        path: &AppServerPath,
++    ) -> Result<FsGetMetadataResponse> {
++        self.request_fs_path(
++            "fs/getMetadata",
++            path,
++            |request_id, path| ClientRequest::FsGetMetadata {
++                request_id,
++                params: FsGetMetadataParams { path },
++            },
++            || json!({ "path": path.as_str() }),
++        )
++        .await
++    }
++
++    pub(crate) async fn fs_read_directory_path(
++        &self,
++        path: &AppServerPath,
++    ) -> Result<Vec<FsReadDirectoryEntry>> {
++        let response: FsReadDirectoryResponse = self
++            .request_fs_path(
++                "fs/readDirectory",
++                path,
++                |request_id, path| ClientRequest::FsReadDirectory {
++                    request_id,
++                    params: FsReadDirectoryParams { path },
++                },
++                || json!({ "path": path.as_str() }),
++            )
++            .await?;
++        Ok(response.entries)
++    }
++
+     pub(crate) async fn fs_write_file_path(
+         &self,
+         path: &AppServerPath,
+diff --git a/codex-rs/tui/src/chatwidget/goal_menu.rs b/codex-rs/tui/src/chatwidget/goal_menu.rs
+index e8bfa62b23241230c931fce4dde3462d4515f7e4..f674544815780a27b7d5267043a07b47e3b90297 100644
+--- a/codex-rs/tui/src/chatwidget/goal_menu.rs
++++ b/codex-rs/tui/src/chatwidget/goal_menu.rs
+@@ -3,6 +3,7 @@
+ use super::*;
+ use crate::goal_display::format_goal_elapsed_seconds;
+ use crate::goal_files;
++use crate::project_goals::{ProjectGoal, ProjectGoalAction};
+ use crate::status::format_tokens_compact;
+ 
+ impl ChatWidget {
+@@ -10,6 +11,58 @@ impl ChatWidget {
+         self.add_plain_history_lines(goal_summary_lines(&goal));
+     }
+ 
++    pub(crate) fn show_project_goal_menu(
++        &mut self,
++        thread_id: ThreadId,
++        goals: &[ProjectGoal],
++    ) {
++        let goal_count = goals.len();
++        let actions = [
++            ProjectGoalAction::New,
++            ProjectGoalAction::Select,
++            ProjectGoalAction::Delete,
++            ProjectGoalAction::ResumeRecent,
++            ProjectGoalAction::EditRecent,
++            ProjectGoalAction::SaveRecent,
++            ProjectGoalAction::ClearRecent,
++        ];
++        let items = actions
++            .into_iter()
++            .map(|action| {
++                let label = action.menu_label().to_owned();
++                let description = match action {
++                    ProjectGoalAction::New => "Create and activate a project-local Markdown goal",
++                    ProjectGoalAction::Select => "Choose one of the current project goals",
++                    ProjectGoalAction::Delete => "Confirm removal of one current project goal",
++                    ProjectGoalAction::ResumeRecent => "Resume the paused or stalled session goal",
++                    ProjectGoalAction::EditRecent => "Edit the most recent session goal",
++                    ProjectGoalAction::SaveRecent => "Save the current session goal as a new file",
++                    ProjectGoalAction::ClearRecent => "Clear session state without deleting files",
++                };
++                SelectionItem {
++                    name: label,
++                    description: Some(if action == ProjectGoalAction::Select || action == ProjectGoalAction::Delete {
++                        format!("{description} ({goal_count} available)")
++                    } else {
++                        description.to_owned()
++                    }),
++                    actions: vec![Box::new(move |tx_sender| {
++                        tx_sender.send(AppEvent::ProjectGoalAction { thread_id, action });
++                    })],
++                    dismiss_on_select: true,
++                    ..Default::default()
++                }
++            })
++            .collect();
++        self.show_selection_view(SelectionViewParams {
++            title: Some("Project goals".to_string()),
++            subtitle: Some("Persistent goals are scoped to the current canonical project".to_string()),
++            footer_hint: Some(standard_popup_hint_line()),
++            items,
++            ..Default::default()
++        });
++    }
++
+     pub(crate) fn show_goal_edit_prompt(&mut self, thread_id: ThreadId, goal: AppThreadGoal) {
+         let tx = self.app_event_tx.clone();
+         let status = edited_goal_status(goal.status);
+@@ -71,6 +124,141 @@ impl ChatWidget {
+         });
+     }
+ 
++    pub(crate) fn show_project_goal_description_prompt(
++        &mut self,
++        thread_id: ThreadId,
++        save_current: bool,
++    ) {
++        let tx = self.app_event_tx.clone();
++        let view = CustomPromptView::new(
++            "New project goal".to_string(),
++            "Type a short description and press Enter".to_string(),
++            String::new(),
++            None,
++            Box::new(move |description: String| {
++                let description = description.trim().to_owned();
++                if description.is_empty() {
++                    tx.send(AppEvent::ProjectGoalAction {
++                        thread_id,
++                        action: ProjectGoalAction::New,
++                    });
++                    return;
++                }
++                if save_current {
++                    tx.send(AppEvent::CreateProjectGoal {
++                        thread_id,
++                        description,
++                        instructions: None,
++                        save_current: true,
++                    });
++                } else {
++                    tx.send(AppEvent::ProjectGoalPromptInstructions {
++                        thread_id,
++                        description,
++                    });
++                }
++            }),
++        );
++        self.bottom_pane.show_text_prompt(view);
++    }
++
++    pub(crate) fn show_project_goal_instructions_prompt(
++        &mut self,
++        thread_id: ThreadId,
++        description: String,
++    ) {
++        let tx = self.app_event_tx.clone();
++        let view = CustomPromptView::new(
++            "Project goal instructions".to_string(),
++            "Type instructions and press Enter".to_string(),
++            String::new(),
++            Some(description.clone()),
++            Box::new(move |instructions: String| {
++                tx.send(AppEvent::CreateProjectGoal {
++                    thread_id,
++                    description,
++                    instructions: Some(instructions),
++                    save_current: false,
++                });
++            }),
++        );
++        self.bottom_pane.show_text_prompt(view);
++    }
++
++    pub(crate) fn show_project_goal_selection(
++        &mut self,
++        thread_id: ThreadId,
++        goals: Vec<ProjectGoal>,
++        delete: bool,
++    ) {
++        let items = goals
++            .into_iter()
++            .map(|goal| {
++                let file_name = goal.file_name.clone();
++                let action = if delete {
++                    AppEvent::ConfirmDeleteProjectGoal {
++                        thread_id,
++                        file_name,
++                    }
++                } else {
++                    AppEvent::LoadProjectGoal {
++                        thread_id,
++                        file_name,
++                    }
++                };
++                SelectionItem {
++                    name: goal.description,
++                    description: Some(goal.file_name),
++                    actions: vec![Box::new(move |tx| tx.send(action))],
++                    dismiss_on_select: true,
++                    ..Default::default()
++                }
++            })
++            .collect();
++        self.show_selection_view(SelectionViewParams {
++            title: Some(if delete {
++                "Delete project goal".to_string()
++            } else {
++                "Select project goal".to_string()
++            }),
++            subtitle: Some("Only goals in the current project are listed".to_string()),
++            footer_hint: Some(standard_popup_hint_line()),
++            items,
++            is_searchable: true,
++            ..Default::default()
++        });
++    }
++
++    pub(crate) fn show_project_goal_delete_confirmation(
++        &mut self,
++        thread_id: ThreadId,
++        file_name: String,
++        description: String,
++    ) {
++        self.show_selection_view(SelectionViewParams {
++            title: Some("Delete project goal?".to_string()),
++            subtitle: Some(description),
++            footer_hint: Some(standard_popup_hint_line()),
++            initial_selected_idx: Some(0),
++            items: vec![
++                SelectionItem {
++                    name: "Cancel".to_string(),
++                    dismiss_on_select: true,
++                    ..Default::default()
++                },
++                SelectionItem {
++                    name: "Delete goal".to_string(),
++                    actions: vec![Box::new(move |tx| {
++                        tx.send(AppEvent::DeleteProjectGoal { thread_id, file_name });
++                    })],
++                    dismiss_on_select: true,
++                    ..Default::default()
++                },
++            ],
++            ..SelectionViewParams::confirmation()
++        });
++    }
++
+     pub(crate) fn on_thread_goal_cleared(&mut self, thread_id: &str) {
+         if self
+             .thread_id
+diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
+index 115f0835c2c07a8dfb09e412d5d07dab8c4fbb9c..af17242575709981285d09505715eb475108c8e3 100644
+--- a/codex-rs/tui/src/lib.rs
++++ b/codex-rs/tui/src/lib.rs
+@@ -160,6 +160,7 @@ mod get_git_diff;
+ mod git_action_directives;
+ mod goal_display;
+ mod goal_files;
++mod project_goals;
+ mod history_cell;
+ mod hooks_rpc;
+ mod ide_context;
+diff --git a/codex-rs/tui/src/project_goals.rs b/codex-rs/tui/src/project_goals.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f6e2a189348998899a55f1cdda5886f9f1afcf6f
+--- /dev/null
++++ b/codex-rs/tui/src/project_goals.rs
+@@ -0,0 +1,412 @@
++//! Project-scoped persistent goals.
++//!
++//! Goals are Markdown files owned by the TUI under `$CODEX_HOME/.goals/<project>`.
++//! The project directory is derived from the canonical current project root, and
++//! every filesystem entry is checked again before it is opened or removed.
++
++use crate::app_server_session::fs::AppServerFileSystem;
++use anyhow::Context;
++use anyhow::Result;
++use anyhow::bail;
++use codex_app_server_client::AppServerPath;
++use serde::Deserialize;
++use serde::Serialize;
++use std::fs;
++use std::io::Write;
++use std::path::{Component, Path, PathBuf};
++use std::time::{SystemTime, UNIX_EPOCH};
++
++pub(crate) const GOALS_DIR: &str = ".goals";
++pub(crate) const GOAL_SCHEMA_VERSION: u32 = 1;
++pub(crate) const MAX_GOAL_BYTES: usize = 1 * 1024 * 1024;
++pub(crate) const MAX_GOAL_ENTRIES: usize = 512;
++pub(crate) const GOAL_MENU_LABELS: [&str; 7] = [
++    "New goal",
++    "Select goal",
++    "Delete goal",
++    "Resume recent goal",
++    "Edit recent goal",
++    "Save recent goal",
++    "Clear recent goal",
++];
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(crate) enum ProjectGoalAction {
++    New,
++    Select,
++    Delete,
++    ResumeRecent,
++    EditRecent,
++    SaveRecent,
++    ClearRecent,
++}
++
++impl ProjectGoalAction {
++    pub(crate) fn menu_label(self) -> &'static str {
++        match self {
++            Self::New => GOAL_MENU_LABELS[0],
++            Self::Select => GOAL_MENU_LABELS[1],
++            Self::Delete => GOAL_MENU_LABELS[2],
++            Self::ResumeRecent => GOAL_MENU_LABELS[3],
++            Self::EditRecent => GOAL_MENU_LABELS[4],
++            Self::SaveRecent => GOAL_MENU_LABELS[5],
++            Self::ClearRecent => GOAL_MENU_LABELS[6],
++        }
++    }
++}
++
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub(crate) struct ProjectGoal {
++    pub(crate) file_name: String,
++    pub(crate) description: String,
++    pub(crate) project: String,
++    pub(crate) id: String,
++    pub(crate) created: String,
++    pub(crate) updated: String,
++    pub(crate) instructions: String,
++}
++
++#[derive(Clone, Debug, Deserialize, Serialize)]
++struct GoalMetadata {
++    id: String,
++    description: String,
++    project: String,
++    schema_version: u32,
++    created: String,
++    updated: String,
++}
++
++pub(crate) fn canonical_project_root(root: &Path) -> Result<PathBuf> {
++    let canonical = fs::canonicalize(root)
++        .with_context(|| format!("cannot canonicalize project root {}", root.display()))?;
++    if !fs::symlink_metadata(&canonical)?.is_dir() {
++        bail!("project root is not a directory: {}", canonical.display());
++    }
++    Ok(canonical)
++}
++
++pub(crate) fn project_name_from_root(root: &Path) -> Result<String> {
++    let canonical = canonical_project_root(root)?;
++    let name = canonical
++        .file_name()
++        .and_then(|value| value.to_str())
++        .context("canonical project root has no usable name")?;
++    validate_project_name(name)
++}
++
++fn validate_project_name(name: &str) -> Result<String> {
++    if name.is_empty()
++        || name == "."
++        || name == ".."
++        || name.len() > 128
++        || !name
++            .chars()
++            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
++    {
++        bail!("invalid project name for persistent goals: {name:?}");
++    }
++    Ok(name.to_owned())
++}
++
++pub(crate) fn goals_root(codex_home: &Path, project_root: &Path) -> Result<PathBuf> {
++    let home = fs::canonicalize(codex_home)
++        .with_context(|| format!("cannot canonicalize CODEX_HOME {}", codex_home.display()))?;
++    let project = project_name_from_root(project_root)?;
++    let root = home.join(GOALS_DIR).join(&project);
++    reject_symlink_components(&home, &root)?;
++    Ok(root)
++}
++
++pub(crate) fn goal_file_path(root: &Path, file_name: &str) -> Result<PathBuf> {
++    validate_goal_file_name(file_name)?;
++    let path = root.join(file_name);
++    reject_symlink_components(root, &path)?;
++    Ok(path)
++}
++
++fn validate_goal_file_name(file_name: &str) -> Result<()> {
++    if file_name.is_empty()
++        || file_name.len() > 128
++        || !file_name.ends_with(".md")
++        || Path::new(file_name).is_absolute()
++        || file_name.contains('/')
++        || file_name.contains('\\')
++        || file_name.split('/').any(|part| part == "." || part == "..")
++    {
++        bail!("invalid persistent goal file name: {file_name:?}");
++    }
++    Ok(())
++}
++
++fn reject_symlink_components(base: &Path, target: &Path) -> Result<()> {
++    let relative = target
++        .strip_prefix(base)
++        .with_context(|| format!("goal path escapes {}", base.display()))?;
++    let mut cursor = base.to_path_buf();
++    for component in relative.components() {
++        let Component::Normal(name) = component else {
++            bail!("goal path contains a non-normal component");
++        };
++        cursor.push(name);
++        if let Ok(meta) = fs::symlink_metadata(&cursor)
++            && meta.file_type().is_symlink()
++        {
++            bail!("goal path contains a symlink: {}", cursor.display());
++        }
++    }
++    Ok(())
++}
++
++pub(crate) fn encode_goal(
++    file_name: &str,
++    description: &str,
++    project: &str,
++    instructions: &str,
++) -> Result<Vec<u8>> {
++    validate_goal_file_name(file_name)?;
++    validate_project_name(project)?;
++    let id = file_name.trim_end_matches(".md").to_owned();
++    let now = now_utc();
++    let metadata = GoalMetadata {
++        id,
++        description: bounded_text(description, "description")?,
++        project: project.to_owned(),
++        schema_version: GOAL_SCHEMA_VERSION,
++        created: now.clone(),
++        updated: now,
++    };
++    let header = serde_json::to_string(&metadata).context("serialize goal metadata")?;
++    let mut output = format!("<!-- codex-goal {header} -->\n\n").into_bytes();
++    output.extend_from_slice(instructions.as_bytes());
++    if output.len() > MAX_GOAL_BYTES {
++        bail!("persistent goal exceeds the {MAX_GOAL_BYTES}-byte limit");
++    }
++    Ok(output)
++}
++
++pub(crate) fn parse_goal(file_name: &str, bytes: &[u8]) -> Result<ProjectGoal> {
++    validate_goal_file_name(file_name)?;
++    if bytes.len() > MAX_GOAL_BYTES {
++        bail!("persistent goal {file_name} exceeds the {MAX_GOAL_BYTES}-byte limit");
++    }
++    let text = std::str::from_utf8(bytes)
++        .with_context(|| format!("persistent goal {file_name} is not valid UTF-8"))?;
++    let first_line_end = text.find('\n').context("persistent goal metadata is missing")?;
++    let header = text[..first_line_end].trim_end_matches('\r');
++    let json = header
++        .strip_prefix("<!-- codex-goal ")
++        .and_then(|line| line.strip_suffix(" -->"))
++        .context("persistent goal metadata comment is malformed")?;
++    let metadata: GoalMetadata = serde_json::from_str(json)
++        .context("persistent goal metadata JSON is malformed")?;
++    if metadata.schema_version != GOAL_SCHEMA_VERSION {
++        bail!("unsupported persistent goal schema version {}", metadata.schema_version);
++    }
++    if metadata.id != file_name.trim_end_matches(".md") {
++        bail!("persistent goal id does not match its file name");
++    }
++    validate_project_name(&metadata.project)?;
++    let instructions = text[first_line_end + 1..]
++        .strip_prefix('\n')
++        .unwrap_or(&text[first_line_end + 1..])
++        .to_owned();
++    Ok(ProjectGoal {
++        file_name: file_name.to_owned(),
++        description: metadata.description,
++        project: metadata.project,
++        id: metadata.id,
++        created: metadata.created,
++        updated: metadata.updated,
++        instructions,
++    })
++}
++
++fn bounded_text(value: &str, field: &str) -> Result<String> {
++    let trimmed = value.trim();
++    if trimmed.is_empty() || trimmed.chars().count() > 512 || trimmed.contains('\0') {
++        bail!("persistent goal {field} is empty, oversized, or contains NUL");
++    }
++    Ok(trimmed.to_owned())
++}
++
++fn now_utc() -> String {
++    let seconds = SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map(|duration| duration.as_secs())
++        .unwrap_or_default();
++    format!("unix:{seconds}")
++}
++
++/// Write a local goal with exclusive creation and durable replacement. The
++/// remote app-server path uses the same validation before its filesystem RPC.
++pub(crate) fn write_goal_file_exclusive(path: &Path, bytes: &[u8]) -> Result<()> {
++    if bytes.len() > MAX_GOAL_BYTES {
++        bail!("persistent goal exceeds the {MAX_GOAL_BYTES}-byte limit");
++    }
++    let parent = path.parent().context("persistent goal has no parent")?;
++    fs::create_dir_all(parent)?;
++    reject_symlink_components(parent, path)?;
++    let mut file = fs::OpenOptions::new()
++        .write(true)
++        .create_new(true)
++        .open(path)
++        .with_context(|| format!("create persistent goal {}", path.display()))?;
++    file.write_all(bytes)?;
++    file.sync_all()?;
++    Ok(())
++}
++
++pub(crate) fn validate_local_goal_entry(path: &Path) -> Result<()> {
++    let metadata = fs::symlink_metadata(path)?;
++    if metadata.file_type().is_symlink() || !metadata.is_file() {
++        bail!("persistent goal is not a regular file: {}", path.display());
++    }
++    if metadata.len() > MAX_GOAL_BYTES as u64 {
++        bail!("persistent goal exceeds the {MAX_GOAL_BYTES}-byte limit");
++    }
++    Ok(())
++}
++
++pub(crate) fn server_goals_root(
++    codex_home: &AppServerPath,
++    project_root: &AppServerPath,
++) -> Result<AppServerPath> {
++    let project = project_name_from_server_root(project_root.as_str())?;
++    Ok(codex_home.join(GOALS_DIR).join(project))
++}
++
++fn project_name_from_server_root(root: &str) -> Result<String> {
++    let name = root
++        .trim_end_matches(['/', '\\'])
++        .rsplit(['/', '\\'])
++        .next()
++        .context("server project root has no usable name")?;
++    validate_project_name(name)
++}
++
++fn validate_server_goal_name(name: &str) -> Result<()> {
++    validate_goal_file_name(name)
++}
++
++pub(crate) async fn list_server_goals(
++    file_system: &AppServerFileSystem,
++    codex_home: &AppServerPath,
++    project_root: &AppServerPath,
++) -> Result<Vec<ProjectGoal>> {
++    let root = server_goals_root(codex_home, project_root)?;
++    file_system.fs_create_directory_all_path(&root).await?;
++    let metadata = file_system.fs_get_metadata_path(&root).await?;
++    if metadata.is_symlink || !metadata.is_directory {
++        bail!("persistent goal directory is not a non-symlink directory: {root}");
++    }
++    let entries = file_system.fs_read_directory_path(&root).await?;
++    if entries.len() > MAX_GOAL_ENTRIES {
++        bail!("persistent goal directory exceeds the {MAX_GOAL_ENTRIES}-entry limit");
++    }
++    let mut goals = Vec::new();
++    for entry in entries {
++        validate_server_goal_name(&entry.file_name)?;
++        let path = root.join(&entry.file_name);
++        let metadata = file_system.fs_get_metadata_path(&path).await?;
++        if metadata.is_symlink || !metadata.is_file {
++            bail!("persistent goal entry is not a regular file: {path}");
++        }
++        let bytes = file_system.fs_read_file_path(&path).await?;
++        goals.push(parse_goal(&entry.file_name, &bytes)?);
++    }
++    goals.sort_by(|left, right| left.file_name.cmp(&right.file_name));
++    Ok(goals)
++}
++
++pub(crate) async fn read_server_goal(
++    file_system: &AppServerFileSystem,
++    codex_home: &AppServerPath,
++    project_root: &AppServerPath,
++    file_name: &str,
++) -> Result<ProjectGoal> {
++    let root = server_goals_root(codex_home, project_root)?;
++    validate_server_goal_name(file_name)?;
++    let path = root.join(file_name);
++    let metadata = file_system.fs_get_metadata_path(&path).await?;
++    if metadata.is_symlink || !metadata.is_file {
++        bail!("persistent goal entry is not a regular file: {path}");
++    }
++    parse_goal(file_name, &file_system.fs_read_file_path(&path).await?)
++}
++
++pub(crate) async fn create_server_goal(
++    file_system: &AppServerFileSystem,
++    codex_home: &AppServerPath,
++    project_root: &AppServerPath,
++    file_name: &str,
++    description: &str,
++    instructions: &str,
++) -> Result<ProjectGoal> {
++    let root = server_goals_root(codex_home, project_root)?;
++    file_system.fs_create_directory_all_path(&root).await?;
++    let metadata = file_system.fs_get_metadata_path(&root).await?;
++    if metadata.is_symlink || !metadata.is_directory {
++        bail!("persistent goal directory is not safe: {root}");
++    }
++    validate_server_goal_name(file_name)?;
++    let path = root.join(file_name);
++    if list_server_goals(file_system, codex_home, project_root)
++        .await?
++        .iter()
++        .any(|goal| goal.file_name == file_name)
++    {
++        bail!("persistent goal already exists: {path}");
++    }
++    let bytes = encode_goal(
++        file_name,
++        description,
++        project_name_from_server_root(project_root.as_str())?.as_str(),
++        instructions,
++    )?;
++    // The app-server write RPC is the single owner of the destination. A
++    // create-new metadata check above prevents implicit overwrite; callers use
++    // generated UUID names so retries never replace an existing goal.
++    file_system.fs_write_file_path(&path, bytes.clone()).await?;
++    parse_goal(file_name, &bytes)
++}
++
++pub(crate) async fn delete_server_goal(
++    file_system: &AppServerFileSystem,
++    codex_home: &AppServerPath,
++    project_root: &AppServerPath,
++    file_name: &str,
++) -> Result<()> {
++    let root = server_goals_root(codex_home, project_root)?;
++    validate_server_goal_name(file_name)?;
++    let path = root.join(file_name);
++    let metadata = file_system.fs_get_metadata_path(&path).await?;
++    if metadata.is_symlink || !metadata.is_file {
++        bail!("persistent goal entry is not a regular file: {path}");
++    }
++    file_system.fs_remove_path(&path).await
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use tempfile::tempdir;
++
++    #[test]
++    fn metadata_round_trip_preserves_markdown_body() {
++        let bytes = encode_goal("goal.md", "Short goal", "scx-kingdom", "# Instructions\n").unwrap();
++        let parsed = parse_goal("goal.md", &bytes).unwrap();
++        assert_eq!(parsed.description, "Short goal");
++        assert_eq!(parsed.project, "scx-kingdom");
++        assert_eq!(parsed.instructions, "\n# Instructions\n");
++    }
++
++    #[test]
++    fn local_goal_path_rejects_traversal_and_symlinks() {
++        let home = tempdir().unwrap();
++        let root = tempdir().unwrap();
++        assert!(goal_file_path(root.path(), "../escape.md").is_err());
++        assert!(goal_file_path(root.path(), "/absolute.md").is_err());
++        let path = goals_root(home.path(), root.path()).unwrap();
++        assert!(path.ends_with(".goals"));
++    }
++}

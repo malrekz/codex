@@ -38,20 +38,93 @@ def validate_instruction_inventory(
     if not isinstance(inventory, dict):
         raise ValueError(f"{inventory_path} must contain a JSON object")
 
-    override_assets = inventory.get("override_assets", [])
-    static_generated_assets = inventory.get("static_generated_assets", [])
-    if not isinstance(override_assets, list):
-        raise ValueError(f"{inventory_path} override_assets must be a JSON array")
-    if not isinstance(static_generated_assets, list):
-        raise ValueError(
-            f"{inventory_path} static_generated_assets must be a JSON array"
-        )
+    sections = ("override_assets", "static_generated_assets", "static_assets")
+    assets_by_section: dict[str, list[Any]] = {}
+    for section in sections:
+        assets = inventory.get(section, [])
+        if not isinstance(assets, list):
+            raise ValueError(f"{inventory_path} {section} must be a JSON array")
+        assets_by_section[section] = assets
+        validate_assets(assets, inventory_path, section)
 
-    validate_assets(override_assets, inventory_path, "override_assets")
-    validate_assets(static_generated_assets, inventory_path, "static_generated_assets")
+    native_bindings = inventory.get("native_bindings", [])
+    if not isinstance(native_bindings, list):
+        raise ValueError(f"{inventory_path} native_bindings must be a JSON array")
+
+    seen_selectors: dict[str, str] = {}
+    seen_destinations: dict[str, str] = {}
+    for section, assets in (*assets_by_section.items(), ("native_bindings", native_bindings)):
+        for index, asset in enumerate(assets):
+            if not isinstance(asset, dict):
+                raise ValueError(f"{inventory_path} {section}[{index}] must be a JSON object")
+            selector = asset.get("canonical_selector", asset.get("selector"))
+            require_non_empty_string(selector, inventory_path, f"{section}[{index}].canonical_selector")
+            aliases = asset.get("aliases", asset.get("compatibility_aliases", []))
+            if not isinstance(aliases, list) or not all(
+                isinstance(alias, str) and alias and not any(char.isspace() for char in alias)
+                for alias in aliases
+            ):
+                raise ValueError(f"{inventory_path} {section}[{index}].aliases must contain non-empty selector strings")
+            for name in [selector, *aliases]:
+                previous = seen_selectors.get(name)
+                if previous is not None:
+                    raise ValueError(
+                        f"{inventory_path} duplicate instruction selector {name!r}: {previous} and {selector}"
+                    )
+                seen_selectors[name] = selector
+
+            config_key = asset.get("actual_config_key", asset.get("configuration_key"))
+            if config_key is not None:
+                require_non_empty_string(config_key, inventory_path, f"{section}[{index}].actual_config_key")
+                if any(part in {"", ".", ".."} for part in config_key.split(".")):
+                    raise ValueError(f"{inventory_path} {section}[{index}].actual_config_key is malformed")
+            export_policy = asset.get("export_policy")
+            if export_policy not in {"original_bytes", "source_reference_only", "excluded"}:
+                raise ValueError(f"{inventory_path} {section}[{index}].export_policy is unsupported: {export_policy!r}")
+            destination = asset.get("destination", asset.get("target"))
+            if destination is not None:
+                destination = require_relative_fragment(
+                    destination, inventory_path, f"{section}[{index}].destination"
+                )
+                previous = seen_destinations.get(destination)
+                if previous is not None:
+                    raise ValueError(
+                        f"{inventory_path} duplicate instruction destination {destination!r}: {previous} and {selector}"
+                    )
+                seen_destinations[destination] = selector
+            source_kind = asset.get("source_kind")
+            require_non_empty_string(source_kind, inventory_path, f"{section}[{index}].source_kind")
+            source_identity = asset.get("source_identity")
+            if source_identity is not None:
+                if not isinstance(source_identity, dict):
+                    raise ValueError(f"{inventory_path} {section}[{index}].source_identity must be an object")
+                source_length = source_identity.get("byte_length")
+                if source_length is not None and (
+                    not isinstance(source_length, int) or isinstance(source_length, bool) or source_length < 0
+                ):
+                    raise ValueError(f"{inventory_path} {section}[{index}].source_identity.byte_length is invalid")
+
+    dynamic_bindings = inventory.get("dynamic_bindings", [])
+    if not isinstance(dynamic_bindings, list):
+        raise ValueError(f"{inventory_path} dynamic_bindings must be a JSON array")
+    for index, binding in enumerate(dynamic_bindings):
+        if not isinstance(binding, dict):
+            raise ValueError(f"{inventory_path} dynamic_bindings[{index}] must be a JSON object")
+        path = binding.get("path")
+        if not isinstance(path, list) or not path or not all(isinstance(part, str) and part for part in path):
+            raise ValueError(f"{inventory_path} dynamic_bindings[{index}].path must be a non-empty array")
+        if binding.get("kind") not in {"file_path", "inline_string"}:
+            raise ValueError(f"{inventory_path} dynamic_bindings[{index}].kind is unsupported")
+
+    scanner_exclusions = inventory.get("scanner_exclusions", [])
+    if not isinstance(scanner_exclusions, list):
+        raise ValueError(f"{inventory_path} scanner_exclusions must be a JSON array")
+    for index, exclusion in enumerate(scanner_exclusions):
+        if not isinstance(exclusion, dict) or not isinstance(exclusion.get("pattern"), str) or not exclusion.get("pattern") or not isinstance(exclusion.get("reason"), str) or not exclusion.get("reason"):
+            raise ValueError(f"{inventory_path} scanner_exclusions[{index}] requires pattern and reason")
 
     seen_binding_paths: dict[tuple[str, ...], str] = {}
-    for asset in override_assets:
+    for asset in assets_by_section["override_assets"]:
         target = asset["target"]
         for binding in asset.get("config_bindings", []):
             binding_path = tuple(binding["path"])
@@ -64,7 +137,6 @@ def validate_instruction_inventory(
                     f"{previous_target} and {target}"
                 )
             seen_binding_paths[binding_path] = target
-
 
 def validate_assets(assets: list[Any], inventory_path: Path, section_name: str) -> None:
     seen_targets: set[str] = set()
@@ -265,8 +337,8 @@ def list_patch_files(patches_dir: Path) -> list[Path]:
     return sorted(patches_dir.glob("*.patch"))
 
 
-def extract_patch_targets(patch_path: Path) -> set[str]:
-    targets: set[str] = set()
+def extract_patch_target_list(patch_path: Path) -> list[str]:
+    targets: list[str] = []
     for raw_line in patch_path.read_text(encoding="utf-8").splitlines():
         if not raw_line.startswith("+++ "):
             continue
@@ -275,8 +347,12 @@ def extract_patch_targets(patch_path: Path) -> set[str]:
             target = target[2:]
         if target == "/dev/null":
             continue
-        targets.add(target)
+        targets.append(target)
     return targets
+
+
+def extract_patch_targets(patch_path: Path) -> set[str]:
+    return set(extract_patch_target_list(patch_path))
 
 
 def is_excluded_target(target: str) -> bool:
@@ -349,8 +425,23 @@ def verify_patch_target_hygiene(
     malformed: list[Path] = []
     stale: list[tuple[Path, set[str]]] = []
     patch_files = list_patch_files(patches_dir)
+    memory_summary_owners: dict[str, Path] = {}
     for patch in patch_files:
-        targets = extract_patch_targets(patch)
+        target_list = extract_patch_target_list(patch)
+        targets = set(target_list)
+        duplicate_targets = sorted({target for target in target_list if target_list.count(target) > 1})
+        if duplicate_targets:
+            raise ValueError(
+                f"duplicate target operation in {patch.name}: {', '.join(duplicate_targets)}"
+            )
+        for target in targets:
+            if target.endswith("memories_v2/memory_summary.md"):
+                previous = memory_summary_owners.get(target)
+                if previous is not None:
+                    raise ValueError(
+                        f"conflicting duplicate operation on {target}: {previous.name} and {patch.name}"
+                    )
+                memory_summary_owners[target] = patch
         if not targets:
             malformed.append(patch)
             continue

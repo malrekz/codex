@@ -1,32 +1,8 @@
-From 15501d08338129385b93eb3621a02e7449cac901 Mon Sep 17 00:00:00 2001
-From: Fork patch maintenance <fork-maintenance@localhost>
-Date: Wed, 30 Sep 2026 18:52:22 +0000
-Subject: [PATCH 5/6] tui: restore bounded prompt picker without submitting or
- reverting new UI
-
-Draft replacement uses the current BottomPane setter, which already requests
-redraw. Do not call the removed ChatWidget plan-mode nudge hook. Cover picker
-dispatch and editable, unsubmitted draft insertion in Default and Plan modes.
-
----
- codex-rs/tui/src/app/event_dispatch.rs             |   3 +
- codex-rs/tui/src/app/tests/transcript_composer.rs  |  53 ++++
- codex-rs/tui/src/app_backtrack.rs                  |   2 +-
- codex-rs/tui/src/app_event.rs                      |   3 +
- codex-rs/tui/src/chatwidget.rs                     |   7 +
- codex-rs/tui/src/chatwidget/slash_dispatch.rs      |  59 +++-
- .../tui/src/chatwidget/tests/slash_commands.rs     |  28 ++
- codex-rs/tui/src/lib.rs                            |   1 +
- codex-rs/tui/src/prompt_files.rs                   | 310 +++++++++++++++++++++
- codex-rs/tui/src/slash_command.rs                  |   4 +
- 10 files changed, 468 insertions(+), 2 deletions(-)
- create mode 100644 codex-rs/tui/src/prompt_files.rs
-
 diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event_dispatch.rs
-index 01c9626029b6c9c009a680351659380fbd8644dd..0f7645b178a2b2179b52d4f947758aa302d7f6ad 100644
+index 82105c142d..fa922435de 100644
 --- a/codex-rs/tui/src/app/event_dispatch.rs
 +++ b/codex-rs/tui/src/app/event_dispatch.rs
-@@ -2990,6 +2990,9 @@ impl App {
+@@ -3632,6 +3632,9 @@ impl App {
              AppEvent::OpenReviewCustomPrompt => {
                  self.chat_widget.show_review_custom_prompt();
              }
@@ -37,10 +13,10 @@ index 01c9626029b6c9c009a680351659380fbd8644dd..0f7645b178a2b2179b52d4f947758aa3
                  text,
                  collaboration_mode,
 diff --git a/codex-rs/tui/src/app/tests/transcript_composer.rs b/codex-rs/tui/src/app/tests/transcript_composer.rs
-index 7fe87885854fe63fdfc55bd6ef69e2ea90b0e38f..397f70012f3cd46a1a57fb37d7df0aeea781d804 100644
+index 846034a10f..7c6dabdfd5 100644
 --- a/codex-rs/tui/src/app/tests/transcript_composer.rs
 +++ b/codex-rs/tui/src/app/tests/transcript_composer.rs
-@@ -11,6 +11,59 @@ use crossterm::event::KeyEvent;
+@@ -11,6 +11,58 @@ use crossterm::event::KeyEvent;
  use crossterm::event::KeyModifiers;
  use pretty_assertions::assert_eq;
  
@@ -59,8 +35,7 @@ index 7fe87885854fe63fdfc55bd6ef69e2ea90b0e38f..397f70012f3cd46a1a57fb37d7df0aee
 +            developer_instructions: None,
 +        });
 +        assert_eq!(app.chat_widget.active_collaboration_mode_kind(), mode);
-+        app.chat_widget
-+            .apply_external_edit("existing draft".to_string());
++        app.chat_widget.apply_external_edit("existing draft".to_string());
 +        while op_rx.try_recv().is_ok() {}
 +
 +        app.handle_event(
@@ -97,14 +72,109 @@ index 7fe87885854fe63fdfc55bd6ef69e2ea90b0e38f..397f70012f3cd46a1a57fb37d7df0aee
 +    Ok(())
 +}
 +
- fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
+ pub(super) fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
      buffer
          .content()
+diff --git a/codex-rs/tui/src/app/thread_routing.rs b/codex-rs/tui/src/app/thread_routing.rs
+index ccd5d3f1b8..59c7008eaf 100644
+--- a/codex-rs/tui/src/app/thread_routing.rs
++++ b/codex-rs/tui/src/app/thread_routing.rs
+@@ -2180,7 +2180,10 @@ impl App {
+                 app_server,
+                 thread_id,
+                 ThreadTitleDestination::Automatic,
+-                super::thread_title::thread_title_prompt(&user_message),
++                super::thread_title::thread_title_prompt_with_overrides(
++                    &user_message,
++                    &self.chat_widget.config_ref().instruction_overrides,
++                ),
+             );
+         }
+         if !had_active_modal
+diff --git a/codex-rs/tui/src/app/thread_title.rs b/codex-rs/tui/src/app/thread_title.rs
+index c613b5bd57..db00b925a7 100644
+--- a/codex-rs/tui/src/app/thread_title.rs
++++ b/codex-rs/tui/src/app/thread_title.rs
+@@ -19,6 +19,7 @@ use codex_app_server_protocol::ThreadItemPayload;
+ use codex_app_server_protocol::ThreadSource;
+ use codex_app_server_protocol::Turn;
+ use codex_app_server_protocol::UserInput;
++use codex_core::config::InstructionOverrides;
+ use codex_protocol::ThreadId;
+ use codex_protocol::models::MessagePhase;
+ use codex_protocol::openai_models::ReasoningEffort;
+@@ -280,16 +281,17 @@ pub(super) fn thread_title_output_schema() -> Value {
+     })
+ }
+ 
+-fn thread_title_instructions() -> String {
+-    format!(
+-        "Generate a concise, single-line task title of at most \
+-  {THREAD_TITLE_MAX_CHARS} characters and under five words where possible. \
+-  Start with an imperative verb. Capitalize only the first word unless the \
+-  user's language, proper nouns, acronyms, or code terms require otherwise. \
+-  Preserve ticket references exactly. Write in the user's language. \
+-  Do not use quotes, markdown, or trailing punctuation. \
+-  Do not answer the request."
+-    )
++const THREAD_TITLE_DEFAULT_INSTRUCTIONS: &str = "Generate a concise, single-line task title of at most 36 characters and under five words where possible. Start with an imperative verb. Capitalize only the first word unless the user's language, proper nouns, acronyms, or code terms require otherwise. Preserve ticket references exactly. Write in the user's language. Do not use quotes, markdown, or trailing punctuation. Do not answer the request.";
++
++fn thread_title_instructions_with_overrides(
++    overrides: Option<&InstructionOverrides>,
++) -> String {
++    if let Some(text) = overrides.and_then(|overrides| {
++        overrides.get("tui.thread_title_instructions_file")
++    }) {
++        return text.to_owned();
++    }
++    THREAD_TITLE_DEFAULT_INSTRUCTIONS.to_owned()
+ }
+ 
+ /// Build a bounded title request without truncating a Unicode character.
+diff --git a/codex-rs/tui/src/app/thread_title_tests.rs b/codex-rs/tui/src/app/thread_title_tests.rs
+index 3d51f75f7b..e37a08f322 100644
+--- a/codex-rs/tui/src/app/thread_title_tests.rs
++++ b/codex-rs/tui/src/app/thread_title_tests.rs
+@@ -5,6 +5,7 @@ use super::parse_thread_title;
+ use super::recent_conversation_messages;
+ use super::recent_conversation_thread_title_prompt;
+ use super::thread_title_prompt;
++use super::thread_title_prompt_with_overrides;
+ use crate::app::session_lifecycle::ThreadAttachPresentation;
+ use crate::app::test_support::make_test_app;
+ use crate::app::thread_events::ThreadBufferedEvent;
+@@ -28,6 +29,7 @@ use codex_app_server_protocol::UserInput;
+ use codex_model_provider_info::ModelProviderInfo;
+ use codex_protocol::ThreadId;
+ use codex_protocol::models::MessagePhase;
++use codex_core::config::InstructionOverrides;
+ use core_test_support::responses;
+ use crossterm::event::KeyCode;
+ use crossterm::event::KeyEvent;
+@@ -57,6 +59,18 @@ fn trims_user_message_in_title_prompt() {
+     );
+ }
+ 
++#[test]
++fn thread_title_prompt_uses_the_session_instruction_snapshot() {
++    let overrides = InstructionOverrides::from_values(std::collections::BTreeMap::from([(
++        "tui.thread_title_instructions_file".to_owned(),
++        "Use the supplied title policy.".to_owned(),
++    )]));
++    assert_eq!(
++        thread_title_prompt_with_overrides("Fix the login form", &overrides),
++        "Use the supplied title policy.\n\nUser prompt:\nFix the login form"
++    );
++}
++
+ #[test]
+ fn truncates_title_prompt_without_splitting_unicode() {
+     let user_message = "🚀".repeat(THREAD_TITLE_PROMPT_MAX_BYTES);
 diff --git a/codex-rs/tui/src/app_backtrack.rs b/codex-rs/tui/src/app_backtrack.rs
-index 4e63f0caef246cefd3be87e9cd082449a38cacd1..99d12eea4d6eda6ceb9535453f5b7c431aeb2b7f 100644
+index 03ede03823..67a2917bb5 100644
 --- a/codex-rs/tui/src/app_backtrack.rs
 +++ b/codex-rs/tui/src/app_backtrack.rs
-@@ -598,7 +598,7 @@ pub(crate) fn backtrack_revert_before_turn_id(
+@@ -676,7 +676,7 @@ pub(crate) fn backtrack_revert_before_turn_id(
          }
      }
  
@@ -114,10 +184,10 @@ index 4e63f0caef246cefd3be87e9cd082449a38cacd1..99d12eea4d6eda6ceb9535453f5b7c43
  
  /// Returns whether a turn is the reconstructed inline-review child with duplicated prompt inputs.
 diff --git a/codex-rs/tui/src/app_event.rs b/codex-rs/tui/src/app_event.rs
-index dfedc797338421bdba2dd741d0894f2f6d0cc23a..8264b65db8a1929ded322d79c2d2fcec57374105 100644
+index 780fcab298..1d7726213c 100644
 --- a/codex-rs/tui/src/app_event.rs
 +++ b/codex-rs/tui/src/app_event.rs
-@@ -1473,6 +1473,9 @@ pub(crate) enum AppEvent {
+@@ -1778,6 +1778,9 @@ pub(crate) enum AppEvent {
      /// Open the custom prompt option from the review popup.
      OpenReviewCustomPrompt,
  
@@ -128,10 +198,10 @@ index dfedc797338421bdba2dd741d0894f2f6d0cc23a..8264b65db8a1929ded322d79c2d2fcec
      SubmitUserMessageWithMode {
          text: String,
 diff --git a/codex-rs/tui/src/chatwidget.rs b/codex-rs/tui/src/chatwidget.rs
-index 021694a5c5ee049fa8c018426f697221b1ebfe98..770a2e9f35f059b0027835b3541026f6ff50b79d 100644
+index 31d1dc1d45..efe0d49cca 100644
 --- a/codex-rs/tui/src/chatwidget.rs
 +++ b/codex-rs/tui/src/chatwidget.rs
-@@ -1745,6 +1745,13 @@ impl ChatWidget {
+@@ -1819,6 +1819,13 @@ impl ChatWidget {
          self.bottom_pane.insert_str(text);
      }
  
@@ -146,7 +216,7 @@ index 021694a5c5ee049fa8c018426f697221b1ebfe98..770a2e9f35f059b0027835b3541026f6
          self.bottom_pane.set_remote_image_urls(remote_image_urls);
      }
 diff --git a/codex-rs/tui/src/chatwidget/slash_dispatch.rs b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
-index 5546acb9555580bc8476ec2ef7446815fcd7f856..40ad5363c2648b7d6f06ae1c1f087b8777f8bba5 100644
+index ee1c21bd40..0ee30e927b 100644
 --- a/codex-rs/tui/src/chatwidget/slash_dispatch.rs
 +++ b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
 @@ -16,6 +16,7 @@ use crate::bottom_pane::slash_commands::SlashCommandItem;
@@ -157,7 +227,7 @@ index 5546acb9555580bc8476ec2ef7446815fcd7f856..40ad5363c2648b7d6f06ae1c1f087b87
  
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
  enum SlashCommandDispatchSource {
-@@ -129,6 +130,60 @@ impl ChatWidget {
+@@ -138,6 +139,60 @@ impl ChatWidget {
          self.request_side_conversation(parent_thread_id, /*user_message*/ None);
      }
  
@@ -218,7 +288,7 @@ index 5546acb9555580bc8476ec2ef7446815fcd7f856..40ad5363c2648b7d6f06ae1c1f087b87
      fn emit_raw_output_mode_changed(&self, enabled: bool) {
          self.app_event_tx
              .send(AppEvent::RawOutputModeChanged { enabled });
-@@ -287,9 +342,10 @@ impl ChatWidget {
+@@ -338,9 +393,10 @@ impl ChatWidget {
                  self.app_event_tx
                      .send(AppEvent::OpenDesktopThread { thread_id });
              }
@@ -230,7 +300,7 @@ index 5546acb9555580bc8476ec2ef7446815fcd7f856..40ad5363c2648b7d6f06ae1c1f087b87
              }
              SlashCommand::Compact => {
                  if self.blocks_direct_input {
-@@ -1260,6 +1316,7 @@ impl ChatWidget {
+@@ -1335,6 +1391,7 @@ impl ChatWidget {
                  }
              }
              SlashCommand::Feedback
@@ -239,7 +309,7 @@ index 5546acb9555580bc8476ec2ef7446815fcd7f856..40ad5363c2648b7d6f06ae1c1f087b87
              | SlashCommand::Export
              | SlashCommand::New
 diff --git a/codex-rs/tui/src/chatwidget/tests/slash_commands.rs b/codex-rs/tui/src/chatwidget/tests/slash_commands.rs
-index 5cada9f2f8317ea04348deb1df69c62531794daf..1b9104b1db5a014595b370ae4eb57de0809d5b5a 100644
+index 5432000898..407f8f9e2e 100644
 --- a/codex-rs/tui/src/chatwidget/tests/slash_commands.rs
 +++ b/codex-rs/tui/src/chatwidget/tests/slash_commands.rs
 @@ -106,6 +106,34 @@ fn next_copy_selection(
@@ -275,13 +345,13 @@ index 5cada9f2f8317ea04348deb1df69c62531794daf..1b9104b1db5a014595b370ae4eb57de0
 +}
 +
  #[tokio::test]
- async fn service_tier_commands_lowercase_catalog_names() {
-     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(Some("gpt-5.5")).await;
+ async fn service_tier_commands_and_saved_selection_respect_independent_speed_policy() {
+     for (fast_enabled, ultrafast_enabled) in [(false, true), (true, false)] {
 diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
-index b72a33c77640a410e5cc26dd46f0ee9fcb647258..e17138d656a301f9d24130f15542026e6cf2af55 100644
+index af17242575..5283afa9f8 100644
 --- a/codex-rs/tui/src/lib.rs
 +++ b/codex-rs/tui/src/lib.rs
-@@ -180,6 +180,7 @@ mod named_session_lookup;
+@@ -194,6 +194,7 @@ mod named_session_lookup;
  mod notifications;
  #[cfg(any(not(debug_assertions), test))]
  mod npm_registry;
@@ -291,7 +361,7 @@ index b72a33c77640a410e5cc26dd46f0ee9fcb647258..e17138d656a301f9d24130f15542026e
  mod pager_overlay;
 diff --git a/codex-rs/tui/src/prompt_files.rs b/codex-rs/tui/src/prompt_files.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2fc0f1444aadfbc45a8840b3f4505fab344527b6
+index 0000000000..2fc0f1444a
 --- /dev/null
 +++ b/codex-rs/tui/src/prompt_files.rs
 @@ -0,0 +1,310 @@
@@ -606,18 +676,18 @@ index 0000000000000000000000000000000000000000..2fc0f1444aadfbc45a8840b3f4505fab
 +
 +}
 diff --git a/codex-rs/tui/src/slash_command.rs b/codex-rs/tui/src/slash_command.rs
-index 945041b64447c320f95e808b187125964ce879d9..9fe8acecee21a62dced02f4fb74fce8a47897d5d 100644
+index dd614df096..796ed5ae0a 100644
 --- a/codex-rs/tui/src/slash_command.rs
 +++ b/codex-rs/tui/src/slash_command.rs
-@@ -37,6 +37,7 @@ pub enum SlashCommand {
+@@ -38,6 +38,7 @@ pub enum SlashCommand {
      Worktree,
      App,
      Init,
 +    Prompt,
      Compact,
+     Config,
      Recap,
-     Plan,
-@@ -93,6 +94,7 @@ impl SlashCommand {
+@@ -96,6 +97,7 @@ impl SlashCommand {
              SlashCommand::Feedback => "send logs to maintainers",
              SlashCommand::New => "start a new chat during a conversation",
              SlashCommand::Init => "create an AGENTS.md file with instructions for Codex",
@@ -625,7 +695,7 @@ index 945041b64447c320f95e808b187125964ce879d9..9fe8acecee21a62dced02f4fb74fce8a
              SlashCommand::Compact => "summarize conversation to prevent hitting the context limit",
              SlashCommand::Recap => "summarize the current conversation now",
              SlashCommand::Review => "review my current changes and find issues",
-@@ -234,6 +236,7 @@ impl SlashCommand {
+@@ -241,6 +243,7 @@ impl SlashCommand {
                  | SlashCommand::Rollout
                  | SlashCommand::Copy
                  | SlashCommand::Raw
@@ -633,11 +703,11 @@ index 945041b64447c320f95e808b187125964ce879d9..9fe8acecee21a62dced02f4fb74fce8a
          )
      }
  
-@@ -264,6 +267,7 @@ impl SlashCommand {
+@@ -270,6 +273,7 @@ impl SlashCommand {
              | SlashCommand::MemoryDrop
              | SlashCommand::MemoryUpdate => false,
              SlashCommand::Diff
 +            | SlashCommand::Prompt
+             | SlashCommand::Archive
              | SlashCommand::Resume
              | SlashCommand::Model
-             | SlashCommand::Daybreak

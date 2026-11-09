@@ -1,36 +1,68 @@
-From d5ce7c3f9d55f0ac33ce807b15fb8857bbe4e8fa Mon Sep 17 00:00:00 2001
-From: Fork patch maintenance <fork-maintenance@localhost>
-Date: Wed, 30 Sep 2026 18:52:20 +0000
-Subject: [PATCH 3/6] memory: preserve migration history and harden owned
- memory updates
-
----
- codex-rs/ext/memories/src/extension.rs        |  6 +-
- codex-rs/ext/memories/src/prompts.rs          | 20 +++++
- codex-rs/ext/memories/src/tests.rs            |  5 ++
- codex-rs/memories/write/src/phase1.rs         |  4 +-
- codex-rs/memories/write/src/phase2.rs         |  7 +-
- codex-rs/memories/write/src/prompts.rs        | 22 +++++
- codex-rs/state/BUILD.bazel                    |  2 +
- .../0001_usage_and_leases.sql                 | 11 +++
- codex-rs/state/src/lib.rs                     |  1 +
- codex-rs/state/src/memory_hardening.rs        | 81 +++++++++++++++++++
- codex-rs/state/src/runtime/memories.rs        | 50 ++++--------
- .../memory_hardening/complete_stage1.sql      |  6 ++
- .../memory_hardening/delete_stale_output.sql  |  2 +
- .../runtime/memory_hardening/heartbeat.sql    |  4 +
- .../runtime/memory_hardening/record_usage.sql |  7 ++
- codex-rs/state/src/sqlite.rs                  | 12 +--
- 16 files changed, 193 insertions(+), 47 deletions(-)
- create mode 100644 codex-rs/state/memory_hardening_migrations/0001_usage_and_leases.sql
- create mode 100644 codex-rs/state/src/memory_hardening.rs
- create mode 100644 codex-rs/state/src/runtime/memory_hardening/complete_stage1.sql
- create mode 100644 codex-rs/state/src/runtime/memory_hardening/delete_stale_output.sql
- create mode 100644 codex-rs/state/src/runtime/memory_hardening/heartbeat.sql
- create mode 100644 codex-rs/state/src/runtime/memory_hardening/record_usage.sql
-
+diff --git a/codex-rs/app-server/tests/suite/v2/external_agent_config.rs b/codex-rs/app-server/tests/suite/v2/external_agent_config.rs
+index 7546304013..094412d83f 100644
+--- a/codex-rs/app-server/tests/suite/v2/external_agent_config.rs
++++ b/codex-rs/app-server/tests/suite/v2/external_agent_config.rs
+@@ -1157,7 +1157,7 @@ async fn external_agent_config_detects_and_imports_project_memory_files(
+     )?)?;
+     assert_eq!(imported_scope, serde_json::json!({ "cwd": project_cwd }));
+     let memory_root = codex_home.path().join(MemoryVersion::V2.directory_name());
+-    let memory_diff = codex_git_utils::diff_since_latest_init(&memory_root).await?;
++    let memory_diff = codex_memories_write::workspace::memory_workspace_diff(&memory_root).await?;
+     for relative_path in [
+         "extensions/external_agent_import/resources/project-a/MEMORY.md",
+         "extensions/external_agent_import/resources/project-a/release-process.md",
+@@ -1280,7 +1280,7 @@ async fn external_agent_config_detects_and_imports_project_memory_files(
+     assert!(!imported_resources_root.join("project-a").exists());
+     assert!(!legacy_resources.join("project-a").exists());
+ 
+-    let memory_diff = codex_git_utils::diff_since_latest_init(&memory_root).await?;
++    let memory_diff = codex_memories_write::workspace::memory_workspace_diff(&memory_root).await?;
+     assert_eq!(
+         memory_diff
+             .changes
+@@ -1289,15 +1289,15 @@ async fn external_agent_config_detects_and_imports_project_memory_files(
+             .collect::<Vec<_>>(),
+         vec![
+             (
+-                codex_git_utils::GitBaselineChangeStatus::Deleted,
++                codex_memories_write::workspace::WorkspaceChangeStatus::Deleted,
+                 "extensions/external_agent_import/resources/project-a/MEMORY.md",
+             ),
+             (
+-                codex_git_utils::GitBaselineChangeStatus::Deleted,
++                codex_memories_write::workspace::WorkspaceChangeStatus::Deleted,
+                 "extensions/external_agent_import/resources/project-a/release-process.md",
+             ),
+             (
+-                codex_git_utils::GitBaselineChangeStatus::Deleted,
++                codex_memories_write::workspace::WorkspaceChangeStatus::Deleted,
+                 "extensions/external_agent_import/resources/project-a/scope.json",
+             ),
+         ]
+diff --git a/codex-rs/app-server/tests/suite/v2/external_agent_memory_concurrency.rs b/codex-rs/app-server/tests/suite/v2/external_agent_memory_concurrency.rs
+index 2a1e578479..dc721c357e 100644
+--- a/codex-rs/app-server/tests/suite/v2/external_agent_memory_concurrency.rs
++++ b/codex-rs/app-server/tests/suite/v2/external_agent_memory_concurrency.rs
+@@ -152,7 +152,7 @@ async fn memory_import_retries_after_consolidation_without_partial_dual_write()
+         1
+     );
+     assert!(
+-        !codex_git_utils::diff_since_latest_init(&memory_root)
++        !codex_memories_write::workspace::memory_workspace_diff(&memory_root)
+             .await?
+             .has_changes()
+     );
+@@ -174,7 +174,7 @@ async fn memory_import_retries_after_consolidation_without_partial_dual_write()
+             "imported memory"
+         );
+         assert!(
+-            codex_git_utils::diff_since_latest_init(root)
++            codex_memories_write::workspace::memory_workspace_diff(root)
+                 .await?
+                 .changes
+                 .iter()
 diff --git a/codex-rs/ext/memories/src/extension.rs b/codex-rs/ext/memories/src/extension.rs
-index 3db27e498451da0fe7b4114c70e1b4daa7f735c3..20dbd42c943832b504dd7a0d5ca99b11f92df1b9 100644
+index 3d68e6f708..f9ba2540c7 100644
 --- a/codex-rs/ext/memories/src/extension.rs
 +++ b/codex-rs/ext/memories/src/extension.rs
 @@ -19,7 +19,7 @@ use codex_protocol::MemoryVersion;
@@ -67,8 +99,60 @@ index 3db27e498451da0fe7b4114c70e1b4daa7f735c3..20dbd42c943832b504dd7a0d5ca99b11
              else {
                  return Vec::new();
              };
+diff --git a/codex-rs/ext/memories/src/local/ad_hoc_note.rs b/codex-rs/ext/memories/src/local/ad_hoc_note.rs
+index 3410f6e176..b99968e08f 100644
+--- a/codex-rs/ext/memories/src/local/ad_hoc_note.rs
++++ b/codex-rs/ext/memories/src/local/ad_hoc_note.rs
+@@ -1,6 +1,8 @@
+ use std::fs::OpenOptions;
+ use std::io::Write;
+ use std::path::Path;
++#[cfg(unix)]
++use std::os::unix::fs::OpenOptionsExt;
+ 
+ use crate::backend::AddAdHocMemoryNoteRequest;
+ use crate::backend::AddAdHocMemoryNoteResponse;
+@@ -12,6 +14,7 @@ use super::path::reject_symlink;
+ const AD_HOC_NOTES_DIR: &[&str] = &["extensions", "ad_hoc", "notes"];
+ const AD_HOC_NOTE_FILENAME_MAX_BYTES: usize = 128;
+ const AD_HOC_NOTE_SLUG_MAX_BYTES: usize = 80;
++const AD_HOC_NOTE_MAX_BYTES: usize = 1024 * 1024;
+ const TIMESTAMP_PREFIX_LEN: usize = "YYYY-MM-DDTHH-MM-SS-".len();
+ 
+ pub(super) async fn add_ad_hoc_note(
+@@ -22,10 +25,20 @@ pub(super) async fn add_ad_hoc_note(
+     if request.note.trim().is_empty() {
+         return Err(MemoriesBackendError::EmptyAdHocNote);
+     }
++    if request.note.as_bytes().len() > AD_HOC_NOTE_MAX_BYTES {
++        return Err(MemoriesBackendError::invalid_path(
++            request.filename.clone(),
++            "note exceeds the 1 MiB UTF-8 limit",
++        ));
++    }
+ 
+     let notes_dir = ensure_notes_dir(backend).await?;
+     let path = notes_dir.join(&request.filename);
+-    let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
++    let mut options = OpenOptions::new();
++    options.write(true).create_new(true);
++    #[cfg(unix)]
++    options.mode(0o600);
++    let mut file = match options.open(&path) {
+         Ok(file) => file,
+         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+             return Err(MemoriesBackendError::AdHocNoteAlreadyExists {
+@@ -35,6 +48,8 @@ pub(super) async fn add_ad_hoc_note(
+         Err(err) => return Err(err.into()),
+     };
+     file.write_all(request.note.as_bytes())?;
++    file.flush()?;
++    file.sync_all()?;
+ 
+     Ok(AddAdHocMemoryNoteResponse {})
+ }
 diff --git a/codex-rs/ext/memories/src/prompts.rs b/codex-rs/ext/memories/src/prompts.rs
-index 333a3c6918424b43769e367e1fee4610982d9ba5..da6f559f1b84ec0f90531238c442d18ac31ce8a6 100644
+index 333a3c6918..da6f559f1b 100644
 --- a/codex-rs/ext/memories/src/prompts.rs
 +++ b/codex-rs/ext/memories/src/prompts.rs
 @@ -1,5 +1,6 @@
@@ -115,10 +199,10 @@ index 333a3c6918424b43769e367e1fee4610982d9ba5..da6f559f1b84ec0f90531238c442d18a
          .render([
              ("base_path", base_path.as_str()),
 diff --git a/codex-rs/ext/memories/src/tests.rs b/codex-rs/ext/memories/src/tests.rs
-index a4f780d3d4cc0605d9f9b65ef98e59ac4080a71f..d320e9ef9d366c08823aa4468c50a0b30f017b7c 100644
+index 8f226adea9..ee999c0e0c 100644
 --- a/codex-rs/ext/memories/src/tests.rs
 +++ b/codex-rs/ext/memories/src/tests.rs
-@@ -60,6 +60,7 @@ fn tools_are_not_contributed_when_disabled() {
+@@ -61,6 +61,7 @@ fn tools_are_not_contributed_when_disabled() {
      let extension = MemoriesExtension::default();
      let thread_store = ExtensionData::new("thread");
      thread_store.insert(MemoriesExtensionConfig {
@@ -126,7 +210,7 @@ index a4f780d3d4cc0605d9f9b65ef98e59ac4080a71f..d320e9ef9d366c08823aa4468c50a0b3
          version: codex_protocol::MemoryVersion::V1,
          enabled: false,
          dedicated_tools: true,
-@@ -78,6 +79,7 @@ fn tools_are_not_contributed_when_dedicated_tools_disabled() {
+@@ -79,6 +80,7 @@ fn tools_are_not_contributed_when_dedicated_tools_disabled() {
      let extension = MemoriesExtension::default();
      let thread_store = ExtensionData::new("thread");
      thread_store.insert(MemoriesExtensionConfig {
@@ -134,7 +218,7 @@ index a4f780d3d4cc0605d9f9b65ef98e59ac4080a71f..d320e9ef9d366c08823aa4468c50a0b3
          version: codex_protocol::MemoryVersion::V1,
          enabled: true,
          dedicated_tools: false,
-@@ -96,6 +98,7 @@ fn tools_are_contributed_when_enabled_with_dedicated_tools() {
+@@ -97,6 +99,7 @@ fn tools_are_contributed_when_enabled_with_dedicated_tools() {
      let extension = MemoriesExtension::default();
      let thread_store = ExtensionData::new("thread");
      thread_store.insert(MemoriesExtensionConfig {
@@ -142,7 +226,7 @@ index a4f780d3d4cc0605d9f9b65ef98e59ac4080a71f..d320e9ef9d366c08823aa4468c50a0b3
          version: codex_protocol::MemoryVersion::V1,
          enabled: true,
          dedicated_tools: true,
-@@ -126,6 +129,7 @@ fn install_registers_dedicated_tool_contributor() {
+@@ -127,6 +130,7 @@ fn install_registers_dedicated_tool_contributor() {
      let registry = builder.build();
      let thread_store = ExtensionData::new("thread");
      thread_store.insert(MemoriesExtensionConfig {
@@ -150,7 +234,7 @@ index a4f780d3d4cc0605d9f9b65ef98e59ac4080a71f..d320e9ef9d366c08823aa4468c50a0b3
          version: codex_protocol::MemoryVersion::V1,
          enabled: true,
          dedicated_tools: true,
-@@ -187,6 +191,7 @@ async fn prompt_contribution_uses_memory_summary_when_enabled() {
+@@ -188,6 +192,7 @@ async fn prompt_contribution_uses_memory_summary_when_enabled() {
      let extension = MemoriesExtension::default();
      let thread_store = ExtensionData::new("thread");
      thread_store.insert(MemoriesExtensionConfig {
@@ -158,8 +242,296 @@ index a4f780d3d4cc0605d9f9b65ef98e59ac4080a71f..d320e9ef9d366c08823aa4468c50a0b3
          version: codex_protocol::MemoryVersion::V1,
          enabled: true,
          dedicated_tools: false,
+diff --git a/codex-rs/memories/README.md b/codex-rs/memories/README.md
+index 9195e89ada..06cbe4320f 100644
+--- a/codex-rs/memories/README.md
++++ b/codex-rs/memories/README.md
+@@ -96,12 +96,12 @@ What it does:
+ - syncs local memory artifacts under the memories root:
+   - `raw_memories.md` (merged raw memories, stable ascending thread-id order)
+   - `rollout_summaries/` (one summary file per selected rollout)
+-- keeps the memories root itself as a git-baseline directory, initialized under
+-  `~/.codex/memories/.git` by `codex-git-utils`
++- keeps the memories root as user content only; app-owned versioned snapshots live outside it
++  under `$CODEX_HOME/.codex-memory-baselines/<version>/<root-id>/`
+ - prunes stale rollout summaries that are no longer selected
+ - prunes memory extension resource files older than the extension retention
+   window, so cleanup appears in the workspace diff
+-- writes `phase2_workspace_diff.md` in the memories root with the git-style diff
++- writes `phase2_workspace_diff.md` in the memories root with the unified diff
+   from the previous successful Phase 2 baseline to the current worktree
+ - if the memory workspace has no changes after artifact sync/pruning, marks the
+   job successful and exits
+@@ -114,9 +114,9 @@ If the memory workspace has changes, it then:
+ - runs it with no approvals, no network, and local write access only
+ - disables collab for that agent (to prevent recursive delegation)
+ - watches the agent status and heartbeats the global job lease while it runs
+-- resets the memory git baseline after the agent completes successfully; the
++- resets the memory snapshot generation after the agent completes successfully; the
+   generated diff file is removed before this reset so deleted content is not
+-  kept in the prompt artifact or unreachable git objects
++  kept in the prompt artifact or an app-owned snapshot generation
+ - marks the phase-2 job success/failure in the state DB when the agent finishes
+ 
+ Selection and workspace-diff behavior:
+@@ -129,7 +129,7 @@ Selection and workspace-diff behavior:
+ - Phase 2 loads only the current top-N selected stage-1 inputs, syncs
+   `rollout_summaries/` directly to that selection, renders `raw_memories.md`
+   in stable ascending thread-id order to avoid usage-rank churn, then lets the
+-  git-style workspace diff surface additions, modifications, and deletions
++  unified workspace diff surface additions, modifications, and deletions
+   against the previous successful memory baseline
+ - when the selected input set is empty, stale `rollout_summaries/` files are
+   removed and `raw_memories.md` is rewritten to the empty-input placeholder;
+@@ -138,8 +138,8 @@ Selection and workspace-diff behavior:
+ 
+ Watermark behavior:
+ 
+-- The global phase-2 lock does not use DB watermarks as a dirty check; git
+-  workspace dirtiness decides whether an agent needs to run.
++- The global phase-2 lock does not use DB watermarks as a dirty check;
++  app-owned snapshot changes decide whether an agent needs to run.
+ - The global phase-2 job row still tracks an input watermark as bookkeeping
+   for the latest DB input timestamp known when the job was claimed.
+ - Phase 2 recomputes a `new_watermark` using the max of:
+diff --git a/codex-rs/memories/write/Cargo.toml b/codex-rs/memories/write/Cargo.toml
+index 1e5d9cdcb5..986fde0513 100644
+--- a/codex-rs/memories/write/Cargo.toml
++++ b/codex-rs/memories/write/Cargo.toml
+@@ -19,7 +19,6 @@ codex-backend-client = { workspace = true }
+ codex-core = { workspace = true }
+ codex-config = { workspace = true }
+ codex-features = { workspace = true }
+-codex-git-utils = { workspace = true }
+ codex-login = { workspace = true }
+ codex-model-provider = { workspace = true }
+ codex-otel = { workspace = true }
+@@ -35,6 +34,7 @@ codex-utils-template = { workspace = true }
+ futures = { workspace = true }
+ serde = { workspace = true, features = ["derive"] }
+ serde_json = { workspace = true }
++sha2 = { workspace = true }
+ tokio = { workspace = true, features = ["fs", "rt", "sync", "time"] }
+ tracing = { workspace = true, features = ["log"] }
+ uuid = { workspace = true, features = ["v4", "v5"] }
+diff --git a/codex-rs/memories/write/src/control.rs b/codex-rs/memories/write/src/control.rs
+index b4ed62d092..7a35cc8c17 100644
+--- a/codex-rs/memories/write/src/control.rs
++++ b/codex-rs/memories/write/src/control.rs
+@@ -33,6 +33,11 @@ pub(crate) async fn clear_memory_root_contents(memory_root: &Path) -> std::io::R
+     let mut entries = tokio::fs::read_dir(memory_root).await?;
+     while let Some(entry) = entries.next_entry().await? {
+         let path = entry.path();
++        if entry.file_name() == ".git" {
++            // Unknown pre-existing Git metadata belongs to the user; Codex never
++            // creates it and clear/reset must not recursively delete it.
++            continue;
++        }
+         let file_type = entry.file_type().await?;
+         if file_type.is_dir() {
+             tokio::fs::remove_dir_all(path).await?;
+@@ -87,6 +92,18 @@ mod tests {
+         );
+     }
+ 
++    #[tokio::test]
++    async fn clear_memory_root_contents_preserves_unrelated_git_directory() {
++        let dir = tempdir().expect("tempdir");
++        let root = dir.path().join("memories");
++        tokio::fs::create_dir_all(root.join(".git")).await.expect("create git directory");
++        tokio::fs::write(root.join(".git/KEEP"), "user metadata").await.expect("write git marker");
++        tokio::fs::write(root.join("MEMORY.md"), "stale").await.expect("write memory");
++        clear_memory_root_contents(&root).await.expect("clear memory root");
++        assert!(tokio::fs::try_exists(root.join(".git/KEEP")).await.expect("check git marker"));
++        assert!(!tokio::fs::try_exists(root.join("MEMORY.md")).await.expect("check memory"));
++    }
++
+     #[cfg(unix)]
+     #[tokio::test]
+     async fn clear_memory_root_contents_rejects_symlinked_root() {
+diff --git a/codex-rs/memories/write/src/durable.rs b/codex-rs/memories/write/src/durable.rs
+new file mode 100644
+index 0000000000..166e6f3f74
+--- /dev/null
++++ b/codex-rs/memories/write/src/durable.rs
+@@ -0,0 +1,121 @@
++//! Central durable writers for memory-owned artifacts.
++//!
++//! All production writers use a temporary sibling, restrictive permissions,
++//! flush/sync, and an atomic rename while the existing memory workspace lock is
++//! held by the caller. This module never follows a symlinked parent or target.
++
++use std::io;
++use std::path::{Path, PathBuf};
++use tokio::io::AsyncWriteExt;
++
++#[cfg(unix)]
++use std::os::unix::fs::OpenOptionsExt;
++
++pub(crate) const MAX_DURABLE_BYTES: usize = 64 * 1024 * 1024;
++
++pub(crate) async fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
++    if bytes.len() > MAX_DURABLE_BYTES {
++        return Err(io::Error::new(
++            io::ErrorKind::InvalidInput,
++            format!("durable artifact exceeds {MAX_DURABLE_BYTES} bytes: {}", path.display()),
++        ));
++    }
++    let parent = path.parent().ok_or_else(|| {
++        io::Error::new(io::ErrorKind::InvalidInput, "durable artifact has no parent")
++    })?;
++    reject_symlink_parent(parent).await?;
++    reject_existing_target(path).await?;
++    let temporary = temporary_sibling(path);
++    let mut options = tokio::fs::OpenOptions::new();
++    options.write(true).create_new(true);
++    #[cfg(unix)]
++    options.mode(mode & 0o777);
++    let mut file = options.open(&temporary).await?;
++    if let Err(error) = async {
++        file.write_all(bytes).await?;
++        file.flush().await?;
++        file.sync_all().await
++    }
++    .await
++    {
++        let _ = tokio::fs::remove_file(&temporary).await;
++        return Err(error);
++    }
++    drop(file);
++    tokio::fs::rename(&temporary, path).await?;
++    sync_directory(parent).await
++}
++
++pub(crate) async fn write_atomic_text(path: &Path, text: &str) -> io::Result<()> {
++    write_atomic(path, text.as_bytes(), 0o600).await
++}
++
++pub(crate) async fn write_exclusive(path: &Path, bytes: &[u8], mode: u32) -> io::Result<bool> {
++    if bytes.len() > MAX_DURABLE_BYTES {
++        return Err(io::Error::new(
++            io::ErrorKind::InvalidInput,
++            format!("durable artifact exceeds {MAX_DURABLE_BYTES} bytes: {}", path.display()),
++        ));
++    }
++    let parent = path.parent().ok_or_else(|| {
++        io::Error::new(io::ErrorKind::InvalidInput, "durable artifact has no parent")
++    })?;
++    reject_symlink_parent(parent).await?;
++    let mut options = tokio::fs::OpenOptions::new();
++    options.write(true).create_new(true);
++    #[cfg(unix)]
++    options.mode(mode & 0o777);
++    let mut file = match options.open(path).await {
++        Ok(file) => file,
++        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
++        Err(error) => return Err(error),
++    };
++    file.write_all(bytes).await?;
++    file.flush().await?;
++    file.sync_all().await?;
++    sync_directory(parent).await?;
++    Ok(true)
++}
++
++fn temporary_sibling(path: &Path) -> PathBuf {
++    path.with_file_name(format!(".{}.tmp-{}", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()))
++}
++
++async fn reject_symlink_parent(parent: &Path) -> io::Result<()> {
++    let mut cursor = PathBuf::new();
++    for component in parent.components() {
++        cursor.push(component.as_os_str());
++        let metadata = match tokio::fs::symlink_metadata(&cursor).await {
++            Ok(metadata) => metadata,
++            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
++            Err(error) => return Err(error),
++        };
++        if metadata.file_type().is_symlink() || !metadata.is_dir() {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidInput,
++                format!("durable artifact parent is not a regular directory: {}", cursor.display()),
++            ));
++        }
++    }
++    Ok(())
++}
++
++async fn reject_existing_target(path: &Path) -> io::Result<()> {
++    let metadata = match tokio::fs::symlink_metadata(path).await {
++        Ok(metadata) => metadata,
++        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
++        Err(error) => return Err(error),
++    };
++    if metadata.file_type().is_symlink() || !metadata.is_file() {
++        return Err(io::Error::new(
++            io::ErrorKind::InvalidInput,
++            format!("durable artifact target is not a regular file: {}", path.display()),
++        ));
++    }
++    Ok(())
++}
++
++async fn sync_directory(path: &Path) -> io::Result<()> {
++    let file = tokio::fs::File::open(path).await?;
++    file.sync_all().await
++}
+diff --git a/codex-rs/memories/write/src/extensions/ad_hoc.rs b/codex-rs/memories/write/src/extensions/ad_hoc.rs
+index eebbe957ab..bcd5b8ff94 100644
+--- a/codex-rs/memories/write/src/extensions/ad_hoc.rs
++++ b/codex-rs/memories/write/src/extensions/ad_hoc.rs
+@@ -1,6 +1,6 @@
++use crate::durable::write_exclusive;
+ use crate::memory_extensions_root;
+ use std::path::Path;
+-use tokio::io::AsyncWriteExt;
+ 
+ pub(super) const INSTRUCTIONS: &str =
+     include_str!("../../templates/extensions/ad_hoc/instructions.md");
+@@ -10,19 +10,8 @@ pub(super) async fn seed_instructions(memory_root: &Path) -> std::io::Result<()>
+     let instructions_path = extension_root.join("instructions.md");
+ 
+     tokio::fs::create_dir_all(&extension_root).await?;
+-    match tokio::fs::OpenOptions::new()
+-        .write(true)
+-        .create_new(true)
+-        .open(&instructions_path)
+-        .await
+-    {
+-        Ok(mut file) => {
+-            file.write_all(INSTRUCTIONS.as_bytes()).await?;
+-            file.flush().await
+-        }
+-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+-        Err(err) => Err(err),
+-    }
++    let _ = write_exclusive(&instructions_path, INSTRUCTIONS.as_bytes(), 0o600).await?;
++    Ok(())
+ }
+ 
+ #[cfg(test)]
+diff --git a/codex-rs/memories/write/src/lib.rs b/codex-rs/memories/write/src/lib.rs
+index f6a380684c..4754f931b5 100644
+--- a/codex-rs/memories/write/src/lib.rs
++++ b/codex-rs/memories/write/src/lib.rs
+@@ -5,6 +5,7 @@
+ //! workspace diffing.
+ 
+ mod control;
++mod durable;
+ mod extensions;
+ mod guard;
+ mod metrics;
+@@ -16,6 +17,7 @@ mod rollout_input;
+ mod runtime;
+ mod start;
+ mod storage;
++mod snapshot_store;
+ pub mod workspace;
+ mod workspace_lock;
+ 
 diff --git a/codex-rs/memories/write/src/phase1.rs b/codex-rs/memories/write/src/phase1.rs
-index 1fa128c2f5d2eb96730553092992949079c2e725..cd91ab23fef0b9a4a879af0b9543bd209779d0b5 100644
+index 27dc570e6a..900b982f9d 100644
 --- a/codex-rs/memories/write/src/phase1.rs
 +++ b/codex-rs/memories/write/src/phase1.rs
 @@ -301,8 +301,8 @@ mod job {
@@ -174,10 +546,10 @@ index 1fa128c2f5d2eb96730553092992949079c2e725..cd91ab23fef0b9a4a879af0b9543bd20
              .to_string(),
              provenance: None,
 diff --git a/codex-rs/memories/write/src/phase2.rs b/codex-rs/memories/write/src/phase2.rs
-index d6d245f5917da5ad610119400df92efa2ac41a42..72bc39e96e20fdd1e61e8004ee9e98285011d2b6 100644
+index 8aae9e595e..c617c452fb 100644
 --- a/codex-rs/memories/write/src/phase2.rs
 +++ b/codex-rs/memories/write/src/phase2.rs
-@@ -2,7 +2,6 @@ use crate::metrics::MEMORY_PHASE_TWO_E2E_MS;
+@@ -3,7 +3,6 @@ use crate::metrics::MEMORY_PHASE_TWO_E2E_MS;
  use crate::metrics::MEMORY_PHASE_TWO_INPUT;
  use crate::metrics::MEMORY_PHASE_TWO_JOBS;
  use crate::metrics::MEMORY_PHASE_TWO_TOKEN_USAGE;
@@ -185,16 +557,43 @@ index d6d245f5917da5ad610119400df92efa2ac41a42..72bc39e96e20fdd1e61e8004ee9e9828
  use crate::prune_old_extension_resources;
  use crate::rebuild_raw_memories_file_from_memories;
  use crate::runtime::MemoryStartupContext;
-@@ -159,7 +158,7 @@ pub async fn run(
+@@ -87,7 +86,7 @@ pub async fn run(
+         }
+     };
+ 
+-    // 2. Ensure the memories root has a git baseline repository.
++    // 2. Ensure the app-owned snapshot generation is ready.
+     if let Err(err) = prepare_memory_workspace(&root).await {
+         tracing::error!("failed preparing memory workspace: {err}");
+         job::failed(context.as_ref(), &db, &claim, "failed_prepare_workspace").await;
+@@ -134,7 +133,7 @@ pub async fn run(
+         return;
+     }
+ 
+-    // 6. Use git to decide whether the synced workspace actually changed.
++    // 6. Compare the synced workspace with the app-owned snapshot generation.
+     let workspace_diff = match memory_workspace_diff(&root).await {
+         Ok(diff) => diff,
+         Err(err) => {
+@@ -174,7 +173,7 @@ pub async fn run(
      }
  
      // 8. Spawn the consolidation agent.
 -    let prompt = agent::get_prompt(&root, config.memories.version);
 +    let prompt = agent::get_prompt(&root, config.memories.version, &config.instruction_overrides);
      let agent = match context
-         .spawn_consolidation_agent(agent_config, prompt)
+         .spawn_consolidation_agent(agent_config, prompt, Arc::clone(&workspace_lock))
          .await
-@@ -353,8 +352,8 @@ mod agent {
+@@ -187,7 +186,7 @@ pub async fn run(
+         }
+     };
+ 
+-    // 9. Hand off completion handling, heartbeats, and baseline reset.
++    // 9. Hand off completion handling, heartbeats, and snapshot reset.
+     agent::handle(
+         Arc::clone(&context),
+         claim,
+@@ -374,8 +373,8 @@ mod agent {
          Some(agent_config)
      }
  
@@ -206,7 +605,7 @@ index d6d245f5917da5ad610119400df92efa2ac41a42..72bc39e96e20fdd1e61e8004ee9e9828
              text: prompt,
              text_elements: vec![],
 diff --git a/codex-rs/memories/write/src/prompts.rs b/codex-rs/memories/write/src/prompts.rs
-index fd77704e086cdbc640ee8810672bbdedbf5f4908..1501ca0af0a91dd0b4e938e33eb15325959f8adb 100644
+index fd77704e08..1501ca0af0 100644
 --- a/codex-rs/memories/write/src/prompts.rs
 +++ b/codex-rs/memories/write/src/prompts.rs
 @@ -1,4 +1,5 @@
@@ -250,8 +649,1024 @@ index fd77704e086cdbc640ee8810672bbdedbf5f4908..1501ca0af0a91dd0b4e938e33eb15325
      template.render([
              ("memory_root", memory_root.as_str()),
              (
+diff --git a/codex-rs/memories/write/src/snapshot_store.rs b/codex-rs/memories/write/src/snapshot_store.rs
+new file mode 100644
+index 0000000000..2569070881
+--- /dev/null
++++ b/codex-rs/memories/write/src/snapshot_store.rs
+@@ -0,0 +1,379 @@
++//! App-owned, versioned memory snapshots. This module never invokes Git and never
++//! creates administrative data below a memory root.
++use anyhow::{Context, Result, bail, ensure};
++use serde::{Deserialize, Serialize};
++use sha2::{Digest, Sha256};
++use std::collections::BTreeMap;
++use std::fs::{self, File, OpenOptions};
++use std::io::Write;
++#[cfg(unix)]
++use std::os::unix::fs::OpenOptionsExt;
++use std::path::{Component, Path, PathBuf};
++use std::time::{SystemTime, UNIX_EPOCH};
++
++const MANIFEST_VERSION: u32 = 1;
++const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
++const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
++const GENERATION_NAME: &str = "generation";
++
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++pub struct SnapshotFile {
++    pub size: u64,
++    pub mode: u32,
++    pub sha256: String,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++struct SnapshotManifest {
++    version: u32,
++    root_id: String,
++    files: BTreeMap<String, SnapshotFile>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum SnapshotChangeStatus {
++    Added,
++    Modified,
++    Deleted,
++    ModeChanged,
++}
++
++impl SnapshotChangeStatus {
++    pub fn label(&self) -> &'static str {
++        match self {
++            Self::Added => "added",
++            Self::Modified => "modified",
++            Self::Deleted => "deleted",
++            Self::ModeChanged => "mode-changed",
++        }
++    }
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct SnapshotChange {
++    pub status: SnapshotChangeStatus,
++    pub path: String,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct SnapshotDiff {
++    pub changes: Vec<SnapshotChange>,
++    pub unified_diff: String,
++}
++
++impl SnapshotDiff {
++    pub fn has_changes(&self) -> bool {
++        !self.changes.is_empty()
++    }
++}
++
++struct SnapshotLock {
++    path: PathBuf,
++}
++
++impl Drop for SnapshotLock {
++    fn drop(&mut self) {
++        let _ = fs::remove_file(&self.path);
++    }
++}
++
++#[derive(Debug, Clone)]
++struct CurrentFile {
++    metadata: SnapshotFile,
++    bytes: Vec<u8>,
++}
++
++pub struct SnapshotStore {
++    root: PathBuf,
++    store: PathBuf,
++    root_id: String,
++}
++
++impl SnapshotStore {
++    pub fn new(root: &Path) -> Result<Self> {
++        reject_symlink_components(root)?;
++        let metadata = fs::symlink_metadata(root)
++            .with_context(|| format!("inspect memory root {}", root.display()))?;
++        ensure!(metadata.is_dir(), "memory root is not a directory: {}", root.display());
++        ensure!(!metadata.file_type().is_symlink(), "memory root is a symlink: {}", root.display());
++        let canonical = fs::canonicalize(root)
++            .with_context(|| format!("canonicalize memory root {}", root.display()))?;
++        let root_id = digest_bytes(canonical.as_os_str().to_string_lossy().as_bytes());
++        let version = if canonical
++            .ancestors()
++            .any(|candidate| candidate.file_name().and_then(|name| name.to_str()) == Some("memories_v2"))
++        {
++            "v2"
++        } else {
++            "v1"
++        };
++        let parent = canonical.parent().context("memory root has no parent")?;
++        let memory_root_name = if version == "v2" { "memories_v2" } else { "memories" };
++        let codex_home = canonical
++            .ancestors()
++            .find(|candidate| candidate.file_name().and_then(|name| name.to_str()) == Some(memory_root_name))
++            .and_then(Path::parent)
++            .unwrap_or(parent);
++        let store = codex_home
++            .join(".codex-memory-baselines")
++            .join(version)
++            .join(&root_id);
++        reject_symlink_components(&store)?;
++        Ok(Self { root: canonical, store, root_id })
++    }
++
++    pub fn store_path(&self) -> &Path {
++        &self.store
++    }
++
++    pub async fn recover(&self) -> Result<()> {
++        reject_symlink_components(&self.store)?;
++        tokio::fs::create_dir_all(&self.store)
++            .await
++            .with_context(|| format!("create snapshot store {}", self.store.display()))?;
++        let generation = self.store.join(GENERATION_NAME);
++        if !tokio::fs::try_exists(&generation).await? {
++            let mut backups = tokio::fs::read_dir(&self.store).await?;
++            while let Some(entry) = backups.next_entry().await? {
++                let name = entry.file_name().to_string_lossy().into_owned();
++                if name.starts_with(".corrupt-") && entry.file_type().await?.is_dir() {
++                    tokio::fs::rename(entry.path(), &generation).await?;
++                    break;
++                }
++            }
++        }
++        let mut entries = tokio::fs::read_dir(&self.store).await?;
++        while let Some(entry) = entries.next_entry().await? {
++            let name = entry.file_name();
++            let name = name.to_string_lossy();
++            if name.starts_with(".generation-") || name.starts_with(".corrupt-") {
++                let metadata = entry.file_type().await?;
++                if metadata.is_dir() {
++                    tokio::fs::remove_dir_all(entry.path()).await?;
++                } else if metadata.is_file() {
++                    tokio::fs::remove_file(entry.path()).await?;
++                }
++            }
++        }
++        Ok(())
++    }
++
++    pub async fn diff(&self) -> Result<SnapshotDiff> {
++        let _lock = self.lock()?;
++        let old = self.load_manifest().await?;
++        let current = self.scan_current().await?;
++        Ok(build_diff(&old, &current, &self.store.join(GENERATION_NAME)).await?)
++    }
++
++    pub async fn reset(&self) -> Result<()> {
++        let _lock = self.lock()?;
++        let current = self.scan_current().await?;
++        tokio::fs::create_dir_all(&self.store).await?;
++        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
++        let temporary = self.store.join(format!(".generation-{}-{}", std::process::id(), stamp));
++        tokio::fs::create_dir_all(temporary.join("files")).await?;
++        let mut files = BTreeMap::new();
++        for (relative, file) in &current {
++            let path = checked_relative(&temporary.join("files").join(relative), &temporary.join("files"))?;
++            if let Some(parent) = path.parent() {
++                tokio::fs::create_dir_all(parent).await?;
++            }
++            write_durable(&path, &file.bytes, file.metadata.mode).await?;
++            files.insert(relative.clone(), file.metadata.clone());
++        }
++        let manifest = SnapshotManifest { version: MANIFEST_VERSION, root_id: self.root_id.clone(), files };
++        let manifest_bytes = serde_json::to_vec(&manifest)?;
++        write_durable(&temporary.join("manifest.json"), &manifest_bytes, 0o600).await?;
++        let old = self.store.join(GENERATION_NAME);
++        let backup = self.store.join(format!(".corrupt-{}", stamp));
++        if tokio::fs::try_exists(&old).await? {
++            tokio::fs::rename(&old, &backup).await?;
++        }
++        tokio::fs::rename(&temporary, &old).await?;
++        if tokio::fs::try_exists(&backup).await? {
++            tokio::fs::remove_dir_all(backup).await?;
++        }
++        sync_directory(&self.store)?;
++        Ok(())
++    }
++
++    async fn load_manifest(&self) -> Result<SnapshotManifest> {
++        let path = self.store.join(GENERATION_NAME).join("manifest.json");
++        let bytes = match tokio::fs::read(&path).await {
++            Ok(bytes) => bytes,
++            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
++                return Ok(SnapshotManifest { version: MANIFEST_VERSION, root_id: self.root_id.clone(), files: BTreeMap::new() });
++            }
++            Err(error) => return Err(error.into()),
++        };
++        match serde_json::from_slice::<SnapshotManifest>(&bytes) {
++            Ok(manifest) => {
++                ensure!(manifest.version == MANIFEST_VERSION, "unsupported memory snapshot manifest version");
++                ensure!(manifest.root_id == self.root_id, "memory snapshot belongs to another root");
++                validate_manifest(&manifest)?;
++                Ok(manifest)
++            }
++            Err(error) => {
++                let corrupt = self.store.join(format!(".corrupt-{}", std::process::id()));
++                let _ = tokio::fs::rename(self.store.join(GENERATION_NAME), corrupt).await;
++                Ok(SnapshotManifest { version: MANIFEST_VERSION, root_id: self.root_id.clone(), files: BTreeMap::new() })
++                    .with_context(|| format!("recover corrupt memory snapshot manifest: {error}"))
++            }
++        }
++    }
++
++    async fn scan_current(&self) -> Result<BTreeMap<String, CurrentFile>> {
++        let mut result = BTreeMap::new();
++        let mut stack = vec![self.root.clone()];
++        let mut total = 0_u64;
++        while let Some(directory) = stack.pop() {
++            let mut entries = tokio::fs::read_dir(&directory).await?;
++            while let Some(entry) = entries.next_entry().await? {
++                let path = entry.path();
++                let name = entry.file_name();
++                if name == ".git" || name == "phase2_workspace_diff.md" {
++                    continue;
++                }
++                let file_type = entry.file_type().await?;
++                if file_type.is_symlink() {
++                    bail!("symlink in memory root: {}", path.display());
++                }
++                if file_type.is_dir() {
++                    stack.push(path);
++                    continue;
++                }
++                ensure!(file_type.is_file(), "special file in memory root: {}", path.display());
++                let relative = path.strip_prefix(&self.root)?.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
++                validate_relative(&relative)?;
++                let (bytes, mode) = read_bounded(&path).await?;
++                total = total.checked_add(bytes.len() as u64).context("memory snapshot aggregate size overflow")?;
++                ensure!(total <= MAX_TOTAL_BYTES, "memory snapshot exceeds aggregate size limit");
++                let metadata = SnapshotFile { size: bytes.len() as u64, mode, sha256: digest_bytes(&bytes) };
++                result.insert(relative, CurrentFile { metadata, bytes });
++            }
++        }
++        Ok(result)
++    }
++
++    fn lock(&self) -> Result<SnapshotLock> {
++        fs::create_dir_all(&self.store)?;
++        let path = self.store.join(".lock");
++        let mut options = OpenOptions::new();
++        options.create_new(true).write(true);
++        #[cfg(unix)]
++        options.mode(0o600);
++        let file = options.open(&path);
++        match file {
++            Ok(mut file) => { file.write_all(b"codex-memory-snapshot\n")?; file.sync_all()?; Ok(SnapshotLock { path }) }
++            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => bail!("memory snapshot store is busy: {}", path.display()),
++            Err(error) => Err(error.into()),
++        }
++    }
++}
++
++async fn build_diff(
++    old: &SnapshotManifest,
++    current: &BTreeMap<String, CurrentFile>,
++    old_generation: &Path,
++) -> Result<SnapshotDiff> {
++    let mut changes = Vec::new();
++    let mut unified = String::new();
++    let mut paths = old.files.keys().chain(current.keys()).cloned().collect::<Vec<_>>();
++    paths.sort();
++    paths.dedup();
++    for path in paths {
++        match (old.files.get(&path), current.get(&path)) {
++            (None, Some(now)) => { changes.push(SnapshotChange { status: SnapshotChangeStatus::Added, path: path.clone() }); unified.push_str(&unified_diff(&path, &[], &now.bytes)); }
++            (Some(before), None) => {
++                let bytes = tokio::fs::read(old_generation.join("files").join(&path)).await.unwrap_or_default();
++                changes.push(SnapshotChange { status: SnapshotChangeStatus::Deleted, path: path.clone() }); unified.push_str(&unified_diff(&path, &bytes, &[]));
++            }
++            (Some(before), Some(now)) => {
++                let old_bytes = tokio::fs::read(old_generation.join("files").join(&path)).await.unwrap_or_default();
++                let status = if before.mode != now.metadata.mode && before.sha256 == now.metadata.sha256 { SnapshotChangeStatus::ModeChanged } else { SnapshotChangeStatus::Modified };
++                if before.sha256 != now.metadata.sha256 || before.mode != now.metadata.mode {
++                    changes.push(SnapshotChange { status, path: path.clone() });
++                    unified.push_str(&unified_diff(&path, &old_bytes, &now.bytes));
++                }
++            }
++            (None, None) => {}
++        }
++    }
++    Ok(SnapshotDiff { changes, unified_diff: unified })
++}
++
++fn unified_diff(path: &str, old: &[u8], new: &[u8]) -> String {
++    let old = String::from_utf8_lossy(old);
++    let new = String::from_utf8_lossy(new);
++    let mut output = format!("--- a/{path}\n+++ b/{path}\n@@\n");
++    for line in old.lines() { output.push('-'); output.push_str(line); output.push('\n'); }
++    for line in new.lines() { output.push('+'); output.push_str(line); output.push('\n'); }
++    output
++}
++
++fn validate_manifest(manifest: &SnapshotManifest) -> Result<()> {
++    let mut total = 0_u64;
++    for (path, file) in &manifest.files {
++        validate_relative(path)?;
++        ensure!(file.size <= MAX_FILE_BYTES, "snapshot file exceeds size limit: {path}");
++        ensure!(file.sha256.len() == 64 && file.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()), "invalid snapshot hash: {path}");
++        total = total.checked_add(file.size).context("snapshot manifest aggregate size overflow")?;
++        ensure!(total <= MAX_TOTAL_BYTES, "snapshot manifest exceeds aggregate size limit");
++    }
++    Ok(())
++}
++
++fn reject_symlink_components(path: &Path) -> Result<()> {
++    let mut cursor = PathBuf::new();
++    for component in path.components() {
++        cursor.push(component.as_os_str());
++        if let Ok(metadata) = fs::symlink_metadata(&cursor) {
++            ensure!(!metadata.file_type().is_symlink(), "snapshot store path contains a symlink: {}", cursor.display());
++        }
++    }
++    Ok(())
++}
++
++fn digest_bytes(bytes: &[u8]) -> String {
++    let mut digest = Sha256::new(); digest.update(bytes); format!("{:x}", digest.finalize())
++}
++
++fn validate_relative(value: &str) -> Result<()> {
++    ensure!(!value.is_empty() && !value.starts_with('/') && !value.contains('\0'), "invalid snapshot path");
++    for component in Path::new(value).components() {
++        ensure!(matches!(component, Component::Normal(_)), "path traversal in memory snapshot: {value}");
++    }
++    Ok(())
++}
++
++fn checked_relative(path: &Path, root: &Path) -> Result<PathBuf> {
++    let relative = path.strip_prefix(root)?.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
++    validate_relative(&relative)?;
++    Ok(path.to_path_buf())
++}
++
++async fn read_bounded(path: &Path) -> Result<(Vec<u8>, u32)> {
++    let first = tokio::fs::symlink_metadata(path).await?;
++    ensure!(first.is_file() && !first.file_type().is_symlink(), "invalid snapshot source: {}", path.display());
++    ensure!(first.len() <= MAX_FILE_BYTES, "memory file exceeds size limit: {}", path.display());
++    let bytes = tokio::fs::read(path).await?;
++    let second = tokio::fs::symlink_metadata(path).await?;
++    ensure!(first.len() == second.len() && bytes.len() as u64 == second.len(), "memory file changed while reading: {}", path.display());
++    Ok((bytes, mode_of(&first)))
++}
++
++fn mode_of(metadata: &std::fs::Metadata) -> u32 {
++    #[cfg(unix)] { use std::os::unix::fs::MetadataExt; metadata.mode() & 0o777 }
++    #[cfg(not(unix))] { if metadata.permissions().readonly() { 0o444 } else { 0o644 } }
++}
++
++async fn write_durable(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
++    let mut options = OpenOptions::new(); options.write(true).create_new(true);
++    #[cfg(unix)]
++    options.mode(mode & 0o777);
++    let mut file = options.open(path)?; file.write_all(bytes)?; file.sync_all()?; Ok(())
++}
++
++fn sync_directory(path: &Path) -> Result<()> {
++    let file = File::open(path)?; file.sync_all()?; Ok(())
++}
+diff --git a/codex-rs/memories/write/src/startup_tests.rs b/codex-rs/memories/write/src/startup_tests.rs
+index 0c8497d20e..8be21b821a 100644
+--- a/codex-rs/memories/write/src/startup_tests.rs
++++ b/codex-rs/memories/write/src/startup_tests.rs
+@@ -9,8 +9,7 @@ use crate::storage::sync_rollout_summaries_from_memories;
+ use codex_config::test_support::CloudConfigBundleFixture;
+ use codex_config::types::MemoriesConfig;
+ use codex_features::Feature;
+-use codex_git_utils::diff_since_latest_init;
+-use codex_git_utils::reset_git_repository;
++use crate::workspace::{memory_workspace_diff, reset_memory_workspace_baseline};
+ use codex_login::AuthManager;
+ use codex_login::CodexAuth;
+ use codex_model_provider::ModelProvider;
+@@ -166,7 +165,7 @@ async fn memories_startup_fails_consolidation_when_worker_creates_extension_syml
+         )
+         .await?;
+         seed_required_memory_artifacts(&root).await?;
+-        reset_git_repository(&root).await?;
++        reset_memory_workspace_baseline(&root).await?;
+ 
+         let target = home.path().join("outside.md");
+         tokio::fs::write(&target, "outside content").await?;
+@@ -388,7 +387,7 @@ async fn memories_startup_phase2_tracks_workspace_diff_across_runs() -> anyhow::
+     )
+     .await?;
+     seed_required_memory_artifacts(&memory_root).await?;
+-    reset_git_repository(&memory_root).await?;
++    reset_memory_workspace_baseline(&memory_root).await?;
+ 
+     let _thread_b = seed_stage1_output(
+         db.as_ref(),
+@@ -465,9 +464,9 @@ async fn phase2_replays_legacy_baseline_with_unchanged_inputs() -> anyhow::Resul
+     .await?;
+     seed_extension_instructions(&root).await?;
+     seed_required_memory_artifacts(&root).await?;
+-    reset_git_repository(&root).await?;
+-    assert!(!diff_since_latest_init(&root).await?.has_changes());
+-    tokio::fs::remove_file(root.join(".git/codex-baseline-version")).await?;
++    reset_memory_workspace_baseline(&root).await?;
++    assert!(!memory_workspace_diff(&root).await?.has_changes());
++    assert!(!root.join(".git").exists(), "fresh memory roots do not receive Git metadata");
+ 
+     let phase2 = mount_sse_once(
+         &server,
+@@ -509,7 +508,7 @@ async fn phase2_retries_when_clean_workspace_is_missing_artifacts() -> anyhow::R
+     rebuild_raw_memories_file_from_memories(&memory_root, &raw_memories, raw_memories.len())
+         .await?;
+     seed_extension_instructions(&memory_root).await?;
+-    reset_git_repository(&memory_root).await?;
++    reset_memory_workspace_baseline(&memory_root).await?;
+     let phase2 = mount_sse_once(
+         &server,
+         sse(vec![
+@@ -1493,7 +1492,7 @@ async fn wait_for_phase2_workspace_reset(
+         Phase2JobClaimOutcome::SkippedCooldown
+     );
+     assert!(!tokio::fs::try_exists(memory_root.join("phase2_workspace_diff.md")).await?);
+-    assert!(!diff_since_latest_init(memory_root).await?.has_changes());
++    assert!(!memory_workspace_diff(memory_root).await?.has_changes());
+     Ok(())
+ }
+ 
+diff --git a/codex-rs/memories/write/src/storage.rs b/codex-rs/memories/write/src/storage.rs
+index e3e3395f94..8fdaf89fa1 100644
+--- a/codex-rs/memories/write/src/storage.rs
++++ b/codex-rs/memories/write/src/storage.rs
+@@ -5,6 +5,7 @@ use std::path::Path;
+ use tracing::warn;
+ use uuid::Uuid;
+ 
++use crate::durable::write_atomic_text;
+ use crate::ensure_layout;
+ use crate::raw_memories_file;
+ use crate::rollout_summaries_dir;
+@@ -51,7 +52,7 @@ async fn rebuild_raw_memories_file(
+ 
+     if retained.is_empty() {
+         body.push_str("No raw memories yet.\n");
+-        return tokio::fs::write(raw_memories_file(root), body).await;
++        return write_atomic_text(raw_memories_file(root), &body).await;
+     }
+ 
+     body.push_str("Merged stage-1 raw memories (stable ascending thread-id order):\n\n");
+@@ -74,7 +75,7 @@ async fn rebuild_raw_memories_file(
+         body.push_str("\n\n");
+     }
+ 
+-    tokio::fs::write(raw_memories_file(root), body).await
++    write_atomic_text(raw_memories_file(root), &body).await
+ }
+ 
+ async fn prune_rollout_summaries(root: &Path, keep: &HashSet<String>) -> std::io::Result<()> {
+@@ -132,7 +133,7 @@ async fn write_rollout_summary_for_thread(
+     body.push_str(&memory.rollout_summary);
+     body.push('\n');
+ 
+-    tokio::fs::write(path, body).await
++    write_atomic_text(&path, &body).await
+ }
+ 
+ fn retained_memories(
+diff --git a/codex-rs/memories/write/src/workspace.rs b/codex-rs/memories/write/src/workspace.rs
+index 917e0c6d5f..ab5e7ad9bf 100644
+--- a/codex-rs/memories/write/src/workspace.rs
++++ b/codex-rs/memories/write/src/workspace.rs
+@@ -1,54 +1,41 @@
+ use anyhow::Context;
+-use codex_git_utils::GitBaselineDiff;
+-use codex_git_utils::diff_since_latest_init;
+-use codex_git_utils::ensure_git_baseline_repository;
+-use codex_git_utils::reset_git_repository;
+ use codex_protocol::MemoryVersion;
+-#[cfg(windows)]
+-use std::os::windows::fs::FileTypeExt;
+ use std::path::Path;
+ 
+-/// Prepares the memory directory for git-baseline diffing.
+-///
+-/// This keeps an existing current-version `.git/` baseline intact. Missing, outdated or unusable
+-/// metadata is replaced with an empty baseline so existing memory files are reconsidered. Any stale
+-/// generated `phase2_workspace_diff.md` is removed so it does not enter the next diff.
++use crate::durable::write_atomic_text;
++use crate::snapshot_store::{SnapshotChange, SnapshotChangeStatus, SnapshotDiff, SnapshotStore};
++
++pub use crate::snapshot_store::{SnapshotChange as WorkspaceChange, SnapshotChangeStatus as WorkspaceChangeStatus, SnapshotDiff as WorkspaceDiff};
++
++/// Prepares the memory directory and recovers the app-owned snapshot store.
++/// Existing user files, including an unrelated pre-existing `.git` directory, are preserved.
+ pub async fn prepare_memory_workspace(root: &Path) -> anyhow::Result<()> {
+     crate::ensure_layout(root)
+         .await
+         .with_context(|| format!("prepare memory workspace {}", root.display()))?;
+     remove_workspace_diff(root).await?;
+-    ensure_git_baseline_repository(root).await?;
++    SnapshotStore::new(root)?.recover().await?;
+     Ok(())
+ }
+ 
+-/// Returns the current workspace diff after removing any stale generated diff artifact.
+-///
+-/// Memory artifacts are left intact. The baseline is invalidated if a tracked file has grown
+-/// beyond the snapshot size limit since preparation.
+-pub async fn memory_workspace_diff(root: &Path) -> anyhow::Result<GitBaselineDiff> {
++/// Returns a deterministic diff against the app-owned snapshot generation.
++pub async fn memory_workspace_diff(root: &Path) -> anyhow::Result<SnapshotDiff> {
+     remove_workspace_diff(root).await?;
+-    diff_since_latest_init(root).await
++    SnapshotStore::new(root)?.diff().await
+ }
+ 
+-/// Writes `phase2_workspace_diff.md` with a bounded git-style diff from the current baseline.
+-pub async fn write_workspace_diff(root: &Path, diff: &GitBaselineDiff) -> anyhow::Result<()> {
++/// Writes the bounded phase-two diff artifact without adding it to the snapshot.
++pub async fn write_workspace_diff(root: &Path, diff: &SnapshotDiff) -> anyhow::Result<()> {
+     let path = root.join(crate::workspace_diff::FILENAME);
+-    tokio::fs::write(&path, render_workspace_diff_file(diff))
+-        .await
+-        .with_context(|| format!("write memory workspace diff file {}", path.display()))
++    write_atomic_text(&path, &render_workspace_diff_file(diff)).await
+ }
+ 
+-/// Marks the current memory root as the new baseline.
+-///
+-/// The generated diff file is removed before resetting the baseline so deleted memory content is
+-/// not retained in the prompt artifact or in unreachable git objects.
++/// Marks the current memory root as the new app-owned snapshot generation.
+ pub async fn reset_memory_workspace_baseline(root: &Path) -> anyhow::Result<()> {
+     remove_workspace_diff(root).await?;
+-    reset_git_repository(root).await
++    SnapshotStore::new(root)?.reset().await
+ }
+ 
+-/// Sums regular-file contents without reading them, excluding git metadata and symbolic links.
+ pub(crate) async fn memory_storage_bytes(root: &Path) -> std::io::Result<u64> {
+     let mut paths = vec![root.to_path_buf()];
+     let mut bytes = 0_u64;
+@@ -68,7 +55,6 @@ pub(crate) async fn memory_storage_bytes(root: &Path) -> std::io::Result<u64> {
+     Ok(bytes)
+ }
+ 
+-/// Verifies that a completed consolidation run left the required memory artifacts in place.
+ pub async fn validate_consolidation_artifacts(root: &Path) -> anyhow::Result<()> {
+     validate_consolidation_artifacts_for_version(root, MemoryVersion::V1).await
+ }
+@@ -86,52 +72,32 @@ pub(crate) async fn validate_consolidation_artifacts_for_version(
+     if version == MemoryVersion::V1 {
+         let memory_path = root.join("MEMORY.md");
+         let memory_metadata = tokio::fs::metadata(&memory_path).await.with_context(|| {
+-            format!(
+-                "read consolidated memory artifact {}",
+-                memory_path.display()
+-            )
++            format!("read consolidated memory artifact {}", memory_path.display())
+         })?;
+-        anyhow::ensure!(
+-            memory_metadata.is_file(),
+-            "consolidated memory artifact is not a file: {}",
+-            memory_path.display()
+-        );
++        anyhow::ensure!(memory_metadata.is_file(), "consolidated memory artifact is not a file: {}", memory_path.display());
+     }
+ 
+     let summary_path = root.join("memory_summary.md");
+     let summary = tokio::fs::read_to_string(&summary_path)
+         .await
+         .with_context(|| format!("read memory summary artifact {}", summary_path.display()))?;
+-    anyhow::ensure!(
+-        summary.lines().next() == Some("v1"),
+-        "memory summary artifact does not start with v1: {}",
+-        summary_path.display()
+-    );
+-
++    anyhow::ensure!(summary.lines().next() == Some("v1"), "memory summary artifact does not start with v1: {}", summary_path.display());
+     if version == MemoryVersion::V2 {
+         anyhow::ensure!(is_valid_v2_summary(&summary), "invalid v2 memory summary");
+     }
+     Ok(())
+ }
+ 
+-/// Checks the artifact shared by the writer and the read-only readiness endpoint.
+ pub fn is_valid_v2_summary(summary: &str) -> bool {
+     summary.lines().next() == Some("v1")
+         && summary.len() < 10_000
+-        && [
+-            "## User Profile",
+-            "## User preferences",
+-            "## General Tips",
+-            "## What's in Memory",
+-        ]
+-        .iter()
+-        .all(|heading| summary.lines().any(|line| line.trim() == *heading))
++        && ["## User Profile", "## User preferences", "## General Tips", "## What's in Memory"]
++            .iter().all(|heading| summary.lines().any(|line| line.trim() == *heading))
+ }
+ 
+ pub(crate) async fn remove_memory_symlinks(root: &Path) -> std::io::Result<usize> {
+     let mut directories = vec![root.to_path_buf()];
+     let mut removed = 0;
+-
+     while let Some(directory) = directories.pop() {
+         let mut entries = tokio::fs::read_dir(directory).await?;
+         while let Some(entry) = entries.next_entry().await? {
+@@ -139,55 +105,36 @@ pub(crate) async fn remove_memory_symlinks(root: &Path) -> std::io::Result<usize
+             let file_type = entry.file_type().await?;
+             if file_type.is_symlink() {
+                 #[cfg(windows)]
+-                if file_type.is_symlink_dir() {
+-                    tokio::fs::remove_dir(&path).await?;
+-                } else {
+-                    tokio::fs::remove_file(&path).await?;
+-                }
++                if file_type.is_symlink_dir() { tokio::fs::remove_dir(&path).await?; } else { tokio::fs::remove_file(&path).await?; }
+                 #[cfg(not(windows))]
+                 tokio::fs::remove_file(&path).await?;
+-
+-                tracing::warn!(
+-                    "removed symbolic link from memory workspace: {}",
+-                    path.display()
+-                );
++                tracing::warn!("removed symbolic link from memory workspace: {}", path.display());
+                 removed += 1;
+             } else if file_type.is_dir() {
+                 directories.push(path);
+             }
+         }
+     }
+-
+     Ok(removed)
+ }
+ 
+-/// Removes the generated `phase2_workspace_diff.md` prompt artifact.
+-///
+-/// This does not remove `.git/`, reset the baseline, or delete memory content. It is used before
+-/// diffing and before baseline reset so the generated diff file itself is not treated as memory
+-/// workspace input.
+ pub(super) async fn remove_workspace_diff(root: &Path) -> anyhow::Result<()> {
+     let path = root.join(crate::workspace_diff::FILENAME);
+     match tokio::fs::remove_file(&path).await {
+         Ok(()) => Ok(()),
+         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+-        Err(err) => Err(err)
+-            .with_context(|| format!("remove memory workspace diff file {}", path.display())),
++        Err(err) => Err(err).with_context(|| format!("remove memory workspace diff file {}", path.display())),
+     }
+ }
+ 
+-fn render_workspace_diff_file(diff: &GitBaselineDiff) -> String {
++fn render_workspace_diff_file(diff: &SnapshotDiff) -> String {
+     let mut rendered = String::from(
+-        "# Memory Workspace Diff\n\n\
+-         Generated by Codex before Phase 2 memory consolidation. Read this file first and do not edit it.\n\n\
+-         ## Status\n",
++        "# Memory Workspace Diff\n\nGenerated by Codex before Phase 2 memory consolidation. Read this file first and do not edit it.\n\n## Status\n",
+     );
+-
+     if !diff.has_changes() {
+         rendered.push_str("- none\n");
+         return rendered;
+     }
+-
+     for change in &diff.changes {
+         rendered.push_str(&format!("- {} {}\n", change.status.label(), change.path));
+     }
+@@ -200,31 +147,19 @@ fn render_workspace_diff_file(diff: &GitBaselineDiff) -> String {
+ fn append_bounded_diff(rendered: &mut String, diff: &str) {
+     if diff.len() <= crate::workspace_diff::MAX_BYTES {
+         rendered.push_str(diff);
+-        if !diff.ends_with('\n') {
+-            rendered.push('\n');
+-        }
++        if !diff.ends_with('\n') { rendered.push('\n'); }
+         return;
+     }
+-
+     let boundary = previous_char_boundary(diff, crate::workspace_diff::MAX_BYTES);
+     rendered.push_str(&diff[..boundary]);
+-    if !rendered.ends_with('\n') {
+-        rendered.push('\n');
+-    }
+-    rendered.push_str(&format!(
+-        "\n[workspace diff truncated at {} bytes]\n",
+-        crate::workspace_diff::MAX_BYTES
+-    ));
++    if !rendered.ends_with('\n') { rendered.push('\n'); }
++    rendered.push_str(&format!("\n[workspace diff truncated at {} bytes]\n", crate::workspace_diff::MAX_BYTES));
+ }
+ 
+ fn previous_char_boundary(value: &str, max_bytes: usize) -> usize {
+-    if max_bytes >= value.len() {
+-        return value.len();
+-    }
++    if max_bytes >= value.len() { return value.len(); }
+     let mut index = max_bytes;
+-    while !value.is_char_boundary(index) {
+-        index -= 1;
+-    }
++    while !value.is_char_boundary(index) { index -= 1; }
+     index
+ }
+ 
+diff --git a/codex-rs/memories/write/src/workspace_tests.rs b/codex-rs/memories/write/src/workspace_tests.rs
+index f9793ae0c7..57ce6ae739 100644
+--- a/codex-rs/memories/write/src/workspace_tests.rs
++++ b/codex-rs/memories/write/src/workspace_tests.rs
+@@ -1,119 +1,117 @@
+ use super::*;
+-use codex_git_utils::GitBaselineChange;
+-use codex_git_utils::GitBaselineChangeStatus;
+ use pretty_assertions::assert_eq;
+ use std::fs;
+ use tempfile::TempDir;
+ 
+ #[test]
+ fn render_workspace_diff_file_bounds_large_diff() {
+-    let diff = GitBaselineDiff {
+-        changes: vec![GitBaselineChange {
+-            status: GitBaselineChangeStatus::Modified,
++    let diff = SnapshotDiff {
++        changes: vec![SnapshotChange {
++            status: SnapshotChangeStatus::Modified,
+             path: "MEMORY.md".to_string(),
+         }],
+         unified_diff: "a".repeat(crate::workspace_diff::MAX_BYTES + 128),
+     };
+-
+     let rendered = render_workspace_diff_file(&diff);
+-
+-    assert!(rendered.contains("- M MEMORY.md"));
++    assert!(rendered.contains("- modified MEMORY.md"));
+     assert!(rendered.contains("[workspace diff truncated at 4194304 bytes]"));
+     assert!(rendered.ends_with("```\n"));
+ }
+ 
+ #[tokio::test]
+-async fn reset_memory_workspace_baseline_removes_generated_diff() {
+-    let home = TempDir::new().expect("tempdir");
++async fn reset_memory_workspace_baseline_is_atomic_and_does_not_create_git() -> anyhow::Result<()> {
++    let home = TempDir::new()?;
+     let root = home.path().join("memories");
+-    prepare_memory_workspace(&root)
+-        .await
+-        .expect("prepare memory workspace");
+-    fs::write(root.join("MEMORY.md"), "memory").expect("write memory");
+-    write_workspace_diff(
+-        &root,
+-        &GitBaselineDiff {
+-            changes: vec![GitBaselineChange {
+-                status: GitBaselineChangeStatus::Added,
+-                path: "MEMORY.md".to_string(),
+-            }],
+-            unified_diff: "+memory\n".to_string(),
+-        },
+-    )
+-    .await
+-    .expect("write workspace diff");
++    prepare_memory_workspace(&root).await?;
++    fs::write(root.join("MEMORY.md"), "memory")?;
++    let before = memory_workspace_diff(&root).await?;
++    assert!(before.has_changes());
++    reset_memory_workspace_baseline(&root).await?;
++    assert!(!root.join(crate::workspace_diff::FILENAME).exists());
++    assert!(!root.join(".git").exists());
++    assert_eq!(memory_workspace_diff(&root).await?.changes, Vec::new());
++    assert!(root.parent().unwrap().join(".codex-memory-baselines").is_dir());
++    Ok(())
++}
+ 
+-    reset_memory_workspace_baseline(&root)
+-        .await
+-        .expect("reset baseline");
++#[tokio::test]
++async fn snapshot_add_modify_delete_and_mode_changes_are_stable() -> anyhow::Result<()> {
++    let home = TempDir::new()?;
++    let root = home.path().join("memories");
++    prepare_memory_workspace(&root).await?;
++    fs::write(root.join("a.md"), "one\n")?;
++    fs::write(root.join("b.md"), "two\n")?;
++    reset_memory_workspace_baseline(&root).await?;
++    fs::write(root.join("a.md"), "changed\n")?;
++    fs::remove_file(root.join("b.md"))?;
++    fs::write(root.join("c.md"), "three\n")?;
++    let first = memory_workspace_diff(&root).await?;
++    let second = memory_workspace_diff(&root).await?;
++    assert_eq!(first, second);
++    assert_eq!(first.changes.iter().map(|change| (&change.status, change.path.as_str())).collect::<Vec<_>>(), vec![
++        (&SnapshotChangeStatus::Modified, "a.md"),
++        (&SnapshotChangeStatus::Deleted, "b.md"),
++        (&SnapshotChangeStatus::Added, "c.md"),
++    ]);
++    Ok(())
++}
+ 
+-    assert!(!root.join(crate::workspace_diff::FILENAME).exists());
+-    assert_eq!(memory_storage_bytes(&root).await.expect("storage size"), 6);
+-    let diff = memory_workspace_diff(&root)
+-        .await
+-        .expect("load workspace diff");
+-    assert_eq!(diff.changes, Vec::new());
++#[tokio::test]
++async fn preexisting_unrelated_git_is_preserved_and_v1_v2_are_isolated() -> anyhow::Result<()> {
++    let home = TempDir::new()?;
++    let v1 = home.path().join("memories");
++    let v2 = home.path().join("memories_v2");
++    fs::create_dir_all(v1.join(".git"))?;
++    fs::write(v1.join(".git/KEEP"), "user data")?;
++    fs::create_dir_all(&v2)?;
++    prepare_memory_workspace(&v1).await?;
++    prepare_memory_workspace(&v2).await?;
++    fs::write(v1.join("MEMORY.md"), "one")?;
++    fs::write(v2.join("memory_summary.md"), "v1")?;
++    reset_memory_workspace_baseline(&v1).await?;
++    assert!(memory_workspace_diff(&v2).await?.has_changes());
++    assert_eq!(fs::read_to_string(v1.join(".git/KEEP"))?, "user data");
++    Ok(())
+ }
+ 
+ #[tokio::test]
+-async fn memory_storage_size_counts_nested_files_but_not_git_or_symlinks() -> anyhow::Result<()> {
++async fn symlinked_memory_inputs_are_rejected_without_deletion() -> anyhow::Result<()> {
+     let home = TempDir::new()?;
+-    for version in [MemoryVersion::V1, MemoryVersion::V2] {
+-        let root = home.path().join(version.directory_name());
+-        fs::create_dir_all(root.join("rollout_summaries"))?;
+-        fs::create_dir_all(root.join("extensions/notes"))?;
+-        fs::create_dir_all(root.join(".git/objects"))?;
+-        fs::write(
+-            root.join(".git/objects/baseline"),
+-            "git metadata is not memory",
+-        )?;
+-        let files = [
+-            ("memory_summary.md", "summary"),
+-            ("rollout_summaries/thread.md", "rollout"),
+-            ("extensions/notes/note.md", "café"),
+-        ];
+-        for (path, content) in files {
+-            fs::write(root.join(path), content)?;
+-        }
+-        #[cfg(unix)]
+-        {
+-            use std::os::unix::fs::symlink;
+-            symlink(root.join("memory_summary.md"), root.join("file-link"))?;
+-            symlink(&root, root.join("directory-loop"))?;
+-            symlink(root.join("missing"), root.join("broken-link"))?;
+-        }
+-        assert_eq!(
+-            memory_storage_bytes(&root).await?,
+-            files
+-                .iter()
+-                .map(|(_, content)| content.len() as u64)
+-                .sum::<u64>(),
+-        );
++    let root = home.path().join("memories");
++    prepare_memory_workspace(&root).await?;
++    #[cfg(unix)] {
++        std::os::unix::fs::symlink("missing", root.join("link"))?;
++        let error = memory_workspace_diff(&root).await.expect_err("symlink must fail closed");
++        assert!(error.to_string().contains("symlink"));
++        assert!(root.join("link").exists() || std::fs::symlink_metadata(root.join("link")).is_ok());
+     }
+     Ok(())
+ }
+ 
+ #[tokio::test]
+-async fn prepare_memory_workspace_recovers_unusable_git_dir() {
+-    let home = TempDir::new().expect("tempdir");
++async fn corrupt_and_interrupted_snapshot_generations_recover() -> anyhow::Result<()> {
++    let home = TempDir::new()?;
+     let root = home.path().join("memories");
+-    fs::create_dir_all(root.join(".git")).expect("create unusable git dir");
+-    fs::write(root.join("MEMORY.md"), "memory").expect("write memory");
+-
+-    prepare_memory_workspace(&root)
+-        .await
+-        .expect("prepare memory workspace");
++    prepare_memory_workspace(&root).await?;
++    fs::write(root.join("MEMORY.md"), "first")?;
++    reset_memory_workspace_baseline(&root).await?;
++    let store = crate::snapshot_store::SnapshotStore::new(&root)?;
++    fs::write(store.store_path().join("generation/manifest.json"), b"not-json")?;
++    assert!(memory_workspace_diff(&root).await.is_ok());
++    fs::create_dir_all(store.store_path().join(".generation-interrupted/files"))?;
++    reset_memory_workspace_baseline(&root).await?;
++    assert!(store.store_path().join("generation/manifest.json").is_file());
++    Ok(())
++}
+ 
+-    let diff = memory_workspace_diff(&root)
+-        .await
+-        .expect("load workspace diff");
+-    assert_eq!(
+-        diff.changes,
+-        vec![GitBaselineChange {
+-            status: GitBaselineChangeStatus::Added,
+-            path: "MEMORY.md".to_string(),
+-        }]
+-    );
++#[tokio::test]
++async fn nested_v2_memory_roots_use_codex_home_store_and_do_not_collide() -> anyhow::Result<()> {
++    let home = TempDir::new()?;
++    let v2_root = home.path().join("memories_v2/project-a");
++    tokio::fs::create_dir_all(&v2_root).await?;
++    let store = crate::snapshot_store::SnapshotStore::new(&v2_root)?;
++    assert!(store.store_path().starts_with(home.path().join(".codex-memory-baselines/v2")));
++    Ok(())
+ }
+ 
+ #[test]
+@@ -123,44 +121,13 @@ fn previous_char_boundary_handles_multibyte_text() {
+ }
+ 
+ #[tokio::test]
+-async fn validate_consolidation_artifacts_rejects_invalid_summary() {
+-    let home = TempDir::new().expect("tempdir");
++async fn validate_consolidation_artifacts_rejects_invalid_summary() -> anyhow::Result<()> {
++    let home = TempDir::new()?;
+     let root = home.path().join("memories");
+-    fs::create_dir_all(&root).expect("create memory root");
+-    fs::write(root.join("MEMORY.md"), "memory").expect("write memory");
+-    fs::write(root.join("memory_summary.md"), "outdated\n").expect("write summary");
+-
+-    let err = validate_consolidation_artifacts(&root)
+-        .await
+-        .expect_err("invalid summary should fail validation");
+-
++    fs::create_dir_all(&root)?;
++    fs::write(root.join("MEMORY.md"), "memory")?;
++    fs::write(root.join("memory_summary.md"), "outdated\n")?;
++    let err = validate_consolidation_artifacts(&root).await.expect_err("invalid summary should fail validation");
+     assert!(err.to_string().contains("does not start with v1"));
+-}
+-
+-#[tokio::test]
+-async fn v2_accepts_summary_only_and_checks_its_format_and_size() -> anyhow::Result<()> {
+-    let home = TempDir::new()?;
+-    let root = home.path();
+-    fs::write(
+-        root.join("memory_summary.md"),
+-        "v1\n\n## User Profile\nProfile\n## User preferences\nPreferences\n## General Tips\nTips\n## What's in Memory\nIndex\n",
+-    )?;
+-    validate_consolidation_artifacts_for_version(root, MemoryVersion::V2).await?;
+-    assert!(validate_consolidation_artifacts(root).await.is_err());
+-    fs::write(root.join("memory_summary.md"), "v2\nsummary")?;
+-    assert!(
+-        validate_consolidation_artifacts_for_version(root, MemoryVersion::V2)
+-            .await
+-            .is_err()
+-    );
+-    fs::write(
+-        root.join("memory_summary.md"),
+-        format!("v1\n{}", "x".repeat(10_000)),
+-    )?;
+-    assert!(
+-        validate_consolidation_artifacts_for_version(root, MemoryVersion::V2)
+-            .await
+-            .is_err()
+-    );
+     Ok(())
+ }
+diff --git a/codex-rs/memories/write/templates/memories/consolidation.md b/codex-rs/memories/write/templates/memories/consolidation.md
+index 0eef7580b5..f58f62bbcb 100644
+--- a/codex-rs/memories/write/templates/memories/consolidation.md
++++ b/codex-rs/memories/write/templates/memories/consolidation.md
+@@ -149,14 +149,15 @@ Mode selection:
+ 
+ Memory workspace diff:
+ 
+-The folder `{{ memory_root }}/` is a git repository managed by Codex. Read
+-`{{ phase2_workspace_diff_file }}` in this same folder first. It contains the git-style diff from
++The folder `{{ memory_root }}/` contains user memory files. The app-owned snapshot
++store lives outside this folder. Read `{{ phase2_workspace_diff_file }}` in this
++same folder first. It contains the unified diff from
+ the previous successful Phase 2 baseline to the current worktree. It is generated by Codex for
+ this run and is not part of the committed memory artifacts.
+ 
+ Incremental update and forgetting mechanism:
+ 
+-- Use the git-style diff in `{{ phase2_workspace_diff_file }}` to identify relevant changed
++- Use the unified diff in `{{ phase2_workspace_diff_file }}` to identify relevant changed
+   sections and deleted inputs.
+ - Every changes in `{{ phase2_workspace_diff_file }}` are authoritative and must propagated and consolidated. If a
+   changes appears to be randomly placed in the files, it is probably a user change and you shouldn't just drop it.
+@@ -782,7 +783,7 @@ WORKFLOW
+ 3. INCREMENTAL UPDATE behavior:
+    - Read existing `MEMORY.md` and, only when it starts with exactly `v1`, existing
+      `memory_summary.md` first for continuity and to locate references that may need surgical cleanup.
+-   - Use the injected git-style workspace changes as the first routing pass:
++   - Use the injected unified workspace changes as the first routing pass:
+      - added/modified `raw_memories.md` and `rollout_summaries/*.md` = ingestion queue
+      - deleted `rollout_summaries/*.md` and `extensions/*/resources/*.md` = forgetting /
+        stale-cleanup queue
 diff --git a/codex-rs/state/BUILD.bazel b/codex-rs/state/BUILD.bazel
-index 35a3f65d4b37e21d769076b553fcbae84f2d700c..7ffd970d4721e0462d6dd571686d885692ea1e32 100644
+index 35a3f65d4b..7ffd970d47 100644
 --- a/codex-rs/state/BUILD.bazel
 +++ b/codex-rs/state/BUILD.bazel
 @@ -6,6 +6,8 @@ codex_rust_crate(
@@ -265,7 +1680,7 @@ index 35a3f65d4b37e21d769076b553fcbae84f2d700c..7ffd970d4721e0462d6dd571686d8856
          "thread_history_migrations/**",
 diff --git a/codex-rs/state/memory_hardening_migrations/0001_usage_and_leases.sql b/codex-rs/state/memory_hardening_migrations/0001_usage_and_leases.sql
 new file mode 100644
-index 0000000000000000000000000000000000000000..7d2459957209b8b12ba2248385f2f785c905fed4
+index 0000000000..7d24599572
 --- /dev/null
 +++ b/codex-rs/state/memory_hardening_migrations/0001_usage_and_leases.sql
 @@ -0,0 +1,11 @@
@@ -281,20 +1696,20 @@ index 0000000000000000000000000000000000000000..7d2459957209b8b12ba2248385f2f785
 +ON jobs(kind, lease_until, job_key)
 +WHERE status = 'running' AND lease_until IS NOT NULL;
 diff --git a/codex-rs/state/src/lib.rs b/codex-rs/state/src/lib.rs
-index be969b08cdad261dd4990193c2277bdb68fdae4e..f8f9539cd9f58894e39a19786627cabc100cb387 100644
+index 4c9960624f..92eee1950c 100644
 --- a/codex-rs/state/src/lib.rs
 +++ b/codex-rs/state/src/lib.rs
-@@ -13,6 +13,7 @@ mod audit;
+@@ -14,6 +14,7 @@ mod delegated_preview;
  mod extract;
  pub mod log_db;
  mod migrations;
 +mod memory_hardening;
  mod model;
+ mod nfs_migration;
  mod paths;
- mod runtime;
 diff --git a/codex-rs/state/src/memory_hardening.rs b/codex-rs/state/src/memory_hardening.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e7a20a59a1d8ec97888f3f7470941b3f9b94ae5e
+index 0000000000..e7a20a59a1
 --- /dev/null
 +++ b/codex-rs/state/src/memory_hardening.rs
 @@ -0,0 +1,81 @@
@@ -380,10 +1795,10 @@ index 0000000000000000000000000000000000000000..e7a20a59a1d8ec97888f3f7470941b3f
 +    }
 +}
 diff --git a/codex-rs/state/src/runtime/memories.rs b/codex-rs/state/src/runtime/memories.rs
-index 2cb66d1f8c84c9c26be40453495525afc299bd20..ecb6d064630f1e563ffcd23ffca97caf57a5809c 100644
+index 18c32ea49b..3425ec31e3 100644
 --- a/codex-rs/state/src/runtime/memories.rs
 +++ b/codex-rs/state/src/runtime/memories.rs
-@@ -54,7 +54,9 @@ impl MemoryStore {
+@@ -56,7 +56,9 @@ impl MemoryStore {
      /// Record usage for cited stage-1 outputs.
      ///
      /// Each thread id increments `usage_count` by one and sets `last_usage` to
@@ -394,7 +1809,7 @@ index 2cb66d1f8c84c9c26be40453495525afc299bd20..ecb6d064630f1e563ffcd23ffca97caf
      pub async fn record_stage1_output_usage(
          &self,
          thread_ids: &[ThreadId],
-@@ -69,15 +71,10 @@ impl MemoryStore {
+@@ -71,15 +73,10 @@ impl MemoryStore {
  
          for thread_id in thread_ids {
              updated_rows += sqlx::query(
@@ -412,7 +1827,7 @@ index 2cb66d1f8c84c9c26be40453495525afc299bd20..ecb6d064630f1e563ffcd23ffca97caf
              .bind(thread_id.to_string())
              .execute(&mut *tx)
              .await?
-@@ -463,7 +460,7 @@ WHERE thread_id IN (
+@@ -466,7 +463,7 @@ WHERE thread_id IN (
          let page_size = n.clamp(1, PHASE2_INPUT_SELECTION_PAGE_SIZE);
          let page_size_i64 = i64::try_from(page_size).unwrap_or(i64::MAX);
          let mut offset = 0_i64;
@@ -421,7 +1836,7 @@ index 2cb66d1f8c84c9c26be40453495525afc299bd20..ecb6d064630f1e563ffcd23ffca97caf
  
          while selected_keys.len() < n {
              let candidate_rows = sqlx::query(
-@@ -689,7 +686,7 @@ WHERE id = ? AND memory_mode != 'polluted'
+@@ -693,7 +690,7 @@ WHERE id = ? AND memory_mode != 'polluted'
      ) -> anyhow::Result<Stage1JobClaimOutcome> {
          let now = Utc::now().timestamp();
          let lease_until = now.saturating_add(lease_seconds.max(0));
@@ -430,7 +1845,7 @@ index 2cb66d1f8c84c9c26be40453495525afc299bd20..ecb6d064630f1e563ffcd23ffca97caf
          let ownership_token = Uuid::new_v4().to_string();
          let thread_id = thread_id.to_string();
          let worker_id = worker_id.to_string();
-@@ -856,7 +853,7 @@ WHERE kind = ? AND job_key = ?
+@@ -860,7 +857,7 @@ WHERE kind = ? AND job_key = ?
      /// Marks a claimed stage-1 job successful and upserts generated output.
      ///
      /// Transaction behavior:
@@ -439,11 +1854,13 @@ index 2cb66d1f8c84c9c26be40453495525afc299bd20..ecb6d064630f1e563ffcd23ffca97caf
      /// - sets `status='done'` and `last_success_watermark = input_watermark`
      /// - upserts `stage1_outputs` for the thread, replacing existing output only
      ///   when `source_updated_at` is newer or equal
-@@ -880,22 +877,13 @@ WHERE kind = ? AND job_key = ?
+@@ -883,26 +880,33 @@ WHERE kind = ? AND job_key = ?
+         let thread_id = thread_id.to_string();
  
-         let mut tx = self.pool.begin().await?;
-         let rows_affected = sqlx::query(
--            r#"
+         let mut tx = self.pool.begin_immediate().await?;
+-        let rows_affected = sqlx::query(
++        let Some(input_watermark) = sqlx::query(
+             r#"
 -UPDATE jobs
 -SET
 -    status = 'done',
@@ -453,18 +1870,47 @@ index 2cb66d1f8c84c9c26be40453495525afc299bd20..ecb6d064630f1e563ffcd23ffca97caf
 -    last_success_watermark = input_watermark
 -WHERE kind = ? AND job_key = ?
 -  AND status = 'running' AND ownership_token = ?
--            "#,
-+            include_str!("memory_hardening/complete_stage1.sql"),
++SELECT input_watermark
++FROM jobs
++WHERE kind = ? AND job_key = ? AND status = 'running' AND ownership_token = ?
+             "#,
          )
-         .bind(now)
+-        .bind(now)
          .bind(JOB_KIND_MEMORY_STAGE1)
          .bind(thread_id.as_str())
          .bind(ownership_token)
-+        .bind(source_updated_at)
-         .execute(&mut *tx)
+-        .execute(&mut *tx)
++        .fetch_optional(&mut *tx)
          .await?
-         .rows_affected();
-@@ -942,7 +930,7 @@ WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at
+-        .rows_affected();
++        .map(|row| row.try_get::<i64, _>("input_watermark"))
++        .transpose()? else {
++            tx.commit().await?;
++            return Ok(false);
++        };
++
++        let rows_affected = sqlx::query(include_str!("memory_hardening/complete_stage1.sql"))
++            .bind(now)
++            .bind(JOB_KIND_MEMORY_STAGE1)
++            .bind(thread_id.as_str())
++            .bind(ownership_token)
++            .bind(input_watermark)
++            .execute(&mut *tx)
++            .await?
++            .rows_affected();
+ 
+         if rows_affected == 0 {
+             tx.commit().await?;
+@@ -937,7 +941,7 @@ WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at
+         .execute(&mut *tx)
+         .await?;
+ 
+-        enqueue_global_consolidation_with_executor(&mut *tx, source_updated_at).await?;
++        enqueue_global_consolidation_with_executor(&mut *tx, input_watermark).await?;
+ 
+         tx.commit().await?;
+         Ok(true)
+@@ -946,7 +950,7 @@ WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at
      /// Marks a claimed stage-1 job successful when extraction produced no output.
      ///
      /// Transaction behavior:
@@ -473,9 +1919,70 @@ index 2cb66d1f8c84c9c26be40453495525afc299bd20..ecb6d064630f1e563ffcd23ffca97caf
      /// - sets `status='done'` and `last_success_watermark = input_watermark`
      /// - deletes any existing `stage1_outputs` row for the thread
      /// - enqueues/advances the global phase-2 job watermark using the claimed
-@@ -997,12 +985,10 @@ WHERE kind = ? AND job_key = ? AND ownership_token = ?
-         .try_get::<i64, _>("input_watermark")?;
+@@ -960,59 +964,50 @@ WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at
+         let thread_id = thread_id.to_string();
  
+         let mut tx = self.pool.begin_immediate().await?;
+-        let rows_affected = sqlx::query(
++        let Some(input_watermark) = sqlx::query(
+             r#"
+-UPDATE jobs
+-SET
+-    status = 'done',
+-    finished_at = ?,
+-    lease_until = NULL,
+-    last_error = NULL,
+-    last_success_watermark = input_watermark
+-WHERE kind = ? AND job_key = ?
+-  AND status = 'running' AND ownership_token = ?
++SELECT input_watermark
++FROM jobs
++WHERE kind = ? AND job_key = ? AND status = 'running' AND ownership_token = ?
+             "#,
+         )
+-        .bind(now)
+         .bind(JOB_KIND_MEMORY_STAGE1)
+         .bind(thread_id.as_str())
+         .bind(ownership_token)
+-        .execute(&mut *tx)
++        .fetch_optional(&mut *tx)
+         .await?
+-        .rows_affected();
++        .map(|row| row.try_get::<i64, _>("input_watermark"))
++        .transpose()? else {
++            tx.commit().await?;
++            return Ok(false);
++        };
++
++        let rows_affected = sqlx::query(include_str!("memory_hardening/complete_stage1.sql"))
++            .bind(now)
++            .bind(JOB_KIND_MEMORY_STAGE1)
++            .bind(thread_id.as_str())
++            .bind(ownership_token)
++            .bind(input_watermark)
++            .execute(&mut *tx)
++            .await?
++            .rows_affected();
+ 
+         if rows_affected == 0 {
+             tx.commit().await?;
+             return Ok(false);
+         }
+ 
+-        let source_updated_at = sqlx::query(
+-            r#"
+-SELECT input_watermark
+-FROM jobs
+-WHERE kind = ? AND job_key = ? AND ownership_token = ?
+-            "#,
+-        )
+-        .bind(JOB_KIND_MEMORY_STAGE1)
+-        .bind(thread_id.as_str())
+-        .bind(ownership_token)
+-        .fetch_one(&mut *tx)
+-        .await?
+-        .try_get::<i64, _>("input_watermark")?;
+-
          let deleted_rows = sqlx::query(
 -            r#"
 -DELETE FROM stage1_outputs
@@ -484,11 +1991,18 @@ index 2cb66d1f8c84c9c26be40453495525afc299bd20..ecb6d064630f1e563ffcd23ffca97caf
 +            include_str!("memory_hardening/delete_stale_output.sql"),
          )
          .bind(thread_id.as_str())
-+        .bind(source_updated_at)
++        .bind(input_watermark)
          .execute(&mut *tx)
          .await?
          .rows_affected();
-@@ -1041,7 +1027,7 @@ SET
+ 
+         if deleted_rows > 0 {
+-            enqueue_global_consolidation_with_executor(&mut *tx, source_updated_at).await?;
++            enqueue_global_consolidation_with_executor(&mut *tx, input_watermark).await?;
+         }
+ 
+         tx.commit().await?;
+@@ -1045,7 +1040,7 @@ SET
      finished_at = ?,
      lease_until = NULL,
      retry_at = ?,
@@ -497,7 +2011,7 @@ index 2cb66d1f8c84c9c26be40453495525afc299bd20..ecb6d064630f1e563ffcd23ffca97caf
      last_error = ?
  WHERE kind = ? AND job_key = ?
    AND status = 'running' AND ownership_token = ?
-@@ -1229,14 +1215,10 @@ WHERE kind = ? AND job_key = ?
+@@ -1236,14 +1231,10 @@ WHERE kind = ? AND job_key = ?
          let now = Utc::now().timestamp();
          let lease_until = now.saturating_add(lease_seconds.max(0));
          let rows_affected = sqlx::query(
@@ -516,7 +2030,7 @@ index 2cb66d1f8c84c9c26be40453495525afc299bd20..ecb6d064630f1e563ffcd23ffca97caf
          .bind(ownership_token)
 diff --git a/codex-rs/state/src/runtime/memory_hardening/complete_stage1.sql b/codex-rs/state/src/runtime/memory_hardening/complete_stage1.sql
 new file mode 100644
-index 0000000000000000000000000000000000000000..2d84c4059b65ee04eb6bab89cd10eff6b6ef6114
+index 0000000000..2d84c4059b
 --- /dev/null
 +++ b/codex-rs/state/src/runtime/memory_hardening/complete_stage1.sql
 @@ -0,0 +1,6 @@
@@ -528,7 +2042,7 @@ index 0000000000000000000000000000000000000000..2d84c4059b65ee04eb6bab89cd10eff6
 +  AND input_watermark = ?
 diff --git a/codex-rs/state/src/runtime/memory_hardening/delete_stale_output.sql b/codex-rs/state/src/runtime/memory_hardening/delete_stale_output.sql
 new file mode 100644
-index 0000000000000000000000000000000000000000..f30057d83fea40efc63a37bc8c50aba6cf265783
+index 0000000000..f30057d83f
 --- /dev/null
 +++ b/codex-rs/state/src/runtime/memory_hardening/delete_stale_output.sql
 @@ -0,0 +1,2 @@
@@ -536,7 +2050,7 @@ index 0000000000000000000000000000000000000000..f30057d83fea40efc63a37bc8c50aba6
 +WHERE thread_id = ? AND source_updated_at <= ?
 diff --git a/codex-rs/state/src/runtime/memory_hardening/heartbeat.sql b/codex-rs/state/src/runtime/memory_hardening/heartbeat.sql
 new file mode 100644
-index 0000000000000000000000000000000000000000..e31814185d707bb6c9d72884eb71d7f4a21c6095
+index 0000000000..e31814185d
 --- /dev/null
 +++ b/codex-rs/state/src/runtime/memory_hardening/heartbeat.sql
 @@ -0,0 +1,4 @@
@@ -546,7 +2060,7 @@ index 0000000000000000000000000000000000000000..e31814185d707bb6c9d72884eb71d7f4
 +  AND status = 'running' AND ownership_token = ?
 diff --git a/codex-rs/state/src/runtime/memory_hardening/record_usage.sql b/codex-rs/state/src/runtime/memory_hardening/record_usage.sql
 new file mode 100644
-index 0000000000000000000000000000000000000000..d8460d4cbf227cb8647c266c441b7b513a9a1983
+index 0000000000..d8460d4cbf
 --- /dev/null
 +++ b/codex-rs/state/src/runtime/memory_hardening/record_usage.sql
 @@ -0,0 +1,7 @@
@@ -558,10 +2072,10 @@ index 0000000000000000000000000000000000000000..d8460d4cbf227cb8647c266c441b7b51
 +    last_usage = MAX(COALESCE(last_usage, ?), ?)
 +WHERE thread_id = ?
 diff --git a/codex-rs/state/src/sqlite.rs b/codex-rs/state/src/sqlite.rs
-index 4d1c9e9819861eff9ac7f84057716901a5d51039..d436a0bc73e855ef94111932700cc5982cc45a4d 100644
+index b449f87c54..e36a3f5b5d 100644
 --- a/codex-rs/state/src/sqlite.rs
 +++ b/codex-rs/state/src/sqlite.rs
-@@ -173,12 +173,13 @@ impl SqliteConfig {
+@@ -289,12 +289,13 @@ impl SqliteConfig {
      }
  
      pub(crate) async fn open_memories_v2_db(&self) -> anyhow::Result<SqlitePool> {
@@ -578,7 +2092,7 @@ index 4d1c9e9819861eff9ac7f84057716901a5d51039..d436a0bc73e855ef94111932700cc598
      }
  
      /// Return the path to the durable user-message queue database.
-@@ -238,8 +239,9 @@ impl SqliteConfig {
+@@ -366,8 +367,9 @@ impl SqliteConfig {
          migrator: &Migrator,
          telemetry_override: Option<&dyn DbTelemetry>,
      ) -> anyhow::Result<SqlitePool> {

@@ -2,6 +2,10 @@
 # Put these tables in $CODEX_HOME/config.toml or $CODEX_HOME/<profile>.config.toml.
 # .mcr is audit output and is never used here.
 [instruction_overrides]
+# Inline selector values use canonical selectors; file-backed selectors win when
+# both forms name the same surface.
+# [instruction_overrides.inline]
+# "instructions.system" = "Use the reviewed inline system text."
 # system_instructions_file = "/data/codex/usr/home/instructions/system.md"
 # developer_instructions_file = "/data/codex/usr/home/instructions/developer.md"
 # operator_instructions_file = "/data/codex/usr/home/instructions/operator.md"

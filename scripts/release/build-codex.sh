@@ -80,12 +80,13 @@ It does not compile from the active workspace tree. Instead it:
      checkout.XXXXXX on the first run, or creating checkout/ when none exists)
   3) copies the local release overlay into that checkout
   4) applies the patch series there
-  5) applies an optional workspace package version override
-  6) regenerates config.schema.json with the selected artifact backend
-  7) builds every release binary with the selected backend(s)
-  8) stages the Cargo outputs for `both`/`cargo`, or Bazel outputs for `bazel`
-  9) writes a tarball containing every release binary and config.schema.json
- 10) verifies and publishes the tarball, retaining checkout/ and all backend caches
+  5) validates the instruction inventory and exports completed instruction bytes
+  6) applies an optional workspace package version override
+  7) regenerates config.schema.json with the selected artifact backend
+  8) builds every release binary with the selected backend(s)
+  9) stages the Cargo outputs for `both`/`cargo`, or Bazel outputs for `bazel`
+ 10) writes a tarball containing every release binary and config.schema.json
+ 11) verifies and publishes the tarball, retaining checkout/ and all backend caches
 
 `both` preserves the historical flow: Bazel validates the full optimized release
 target and Cargo produces the archive payload. `bazel` and `cargo` initialize and
@@ -499,6 +500,22 @@ collect_bazel_release_outputs() {
 
   rm -f -- "${raw_outputs_file}" "${output_map_file}"
   info "Resolved ${#BAZEL_RELEASE_BIN_PATHS[@]} Bazel release binary output(s)"
+}
+
+generate_config_schema_with_cargo() {
+  local checkout_dir="$1"
+  local config_schema_path="$2"
+
+  rm -f -- "${config_schema_path}"
+  info "Generating config schema with the pinned Cargo schema generator"
+  (
+    cd -- "${checkout_dir}"
+    run_with_release_rust "${RUST_CHANNEL}" cargo run --locked \
+      --target "${RUST_TARGET}" \
+      --manifest-path codex-rs/Cargo.toml \
+      -p codex-config-schema --bin codex-write-config-schema \
+      -- --out "${config_schema_path}"
+  )
 }
 
 generate_config_schema_with_bazel() {
@@ -1157,30 +1174,54 @@ RECONCILE_ARGS=(
 if [ -n "${WORKSPACE_VERSION_OVERRIDE}" ]; then
   RECONCILE_ARGS+=(--workspace-version "${WORKSPACE_VERSION_OVERRIDE}")
 fi
-if [ "${RUN_CARGO}" != "true" ]; then
-  RECONCILE_ARGS+=(--skip-generated-artifacts)
-fi
+# Build owns the post-patch ordering. Reconciliation must stop after strict
+# patch application so inventory validation and completed export precede every
+# schema generator or compiler backend.
+RECONCILE_ARGS+=(--skip-generated-artifacts)
 # This coordinator is the one child that must inherit the checkout lock.
-# reconcile.sh uses the pinned Rust launcher for schema generation itself.
 "${REPO_ROOT}/scripts/release/reconcile.sh" "${RECONCILE_ARGS[@]}"
 
 RELEASE_RUST_REPO_ROOT="${CHECKOUT_DIR}"
 CONFIG_SCHEMA_PATH="${CHECKOUT_DIR}/codex-rs/core/config.schema.json"
 
-info "Validating migration numeric versions after reconciliation"
+run_release_verifier_if_present \
+  "${CHECKOUT_DIR}" \
+  "verify_prompt_inventory_contract.py" \
+  "Validating instruction inventory after patch application" \
+  --source-only
+run python3 "${CHECKOUT_DIR}/scripts/release/scan_instruction_surfaces.py" \
+  --repo-root "${CHECKOUT_DIR}"
+
+COMPLETED_INSTRUCTION_DIR="${CHECKOUT_DIR}/.mcr/completed/config-instructions"
+EXPORT_ARGS=(
+  --repo-root "${CHECKOUT_DIR}"
+  --output-dir "${COMPLETED_INSTRUCTION_DIR}"
+)
+if [ -n "${CODEX_HOME:-}" ]; then
+  EXPORT_ARGS+=(--codex-home "${CODEX_HOME}")
+fi
+if [ -n "${CODEX_INSTRUCTION_ROOT:-}" ]; then
+  EXPORT_ARGS+=(--instruction-root "${CODEX_INSTRUCTION_ROOT}")
+fi
+info "Exporting completed instruction bytes before schema generation and compilation"
+run python3 "${CHECKOUT_DIR}/scripts/release/export_config_instructions.py" "${EXPORT_ARGS[@]}"
+
+info "Validating migration numeric versions after instruction export"
 run python3 \
   "${CHECKOUT_DIR}/${RELEASE_VERIFY_DIR}/verify_unique_migration_versions.py" \
   --migrations-dir "${CHECKOUT_DIR}/codex-rs/state/migrations"
 
-info "Validating release binary contract after reconciliation"
+info "Validating release binary contract after instruction export"
 run python3 "${CHECKOUT_DIR}/${RELEASE_VERIFY_DIR}/verify_release_bin_contract.py" --repo-root "${CHECKOUT_DIR}"
 
-info "Validating Rust release source contracts after reconciliation"
+info "Validating Rust release source contracts after instruction export"
 run python3 \
   "${CHECKOUT_DIR}/${RELEASE_VERIFY_DIR}/verify_rust_release_source_contract.py" \
   --repo-root "${CHECKOUT_DIR}"
 
 run python3 "${CHECKOUT_DIR}/scripts/release/test_memory_sql.py"
+run python3 "${CHECKOUT_DIR}/scripts/release/verify_runtime_no_mcr.py" --repo-root "${CHECKOUT_DIR}"
+run python3 "${CHECKOUT_DIR}/scripts/release/verify_memory_no_git_baseline.py" --repo-root "${CHECKOUT_DIR}"
 
 WORKSPACE_VERSION="$(read_workspace_version "${CHECKOUT_DIR}/codex-rs/Cargo.toml")"
 if [ -n "${WORKSPACE_VERSION_OVERRIDE}" ] \
@@ -1236,10 +1277,12 @@ if [ "${RUN_BAZEL}" = "true" ]; then
     "${RUST_TARGET_CPU}"
 fi
 
+if [ "${RUN_CARGO}" = "true" ]; then
+  generate_config_schema_with_cargo "${CHECKOUT_DIR}" "${CONFIG_SCHEMA_PATH}"
+fi
+
 if [ "${ARTIFACT_BACKEND}" = "bazel" ]; then
   generate_config_schema_with_bazel "${CONFIG_SCHEMA_PATH}"
-  run python3 "${CHECKOUT_DIR}/${RELEASE_VERIFY_DIR}/verify_prompt_inventory_contract.py" \
-    --repo-root "${CHECKOUT_DIR}" --source-only
 fi
 
 [ -f "${CONFIG_SCHEMA_PATH}" ] || die "missing generated config schema: ${CONFIG_SCHEMA_PATH}"

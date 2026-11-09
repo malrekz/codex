@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "override_assets": [
     {
       "target": "system.md",
@@ -13,7 +13,24 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/models-manager/prompt.md"
+      "source": "codex-rs/models-manager/prompt.md",
+      "canonical_selector": "instructions.system",
+      "aliases": [
+        "model_instructions_file"
+      ],
+      "actual_config_key": "instruction_overrides.system_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "system",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "system.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/models-manager/prompt.md",
+        "byte_length": 20903
+      }
     },
     {
       "target": "developer.md",
@@ -28,7 +45,23 @@
         }
       ],
       "generated_key": "operator_authored",
-      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source."
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "canonical_selector": "instructions.developer",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.developer_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "developer",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "developer.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "operator.md",
@@ -43,7 +76,23 @@
         }
       ],
       "generated_key": "operator_authored",
-      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source."
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "canonical_selector": "instructions.operator",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.operator_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "operator",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "operator.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "compact.md",
@@ -57,7 +106,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/prompts/templates/compact/prompt.md"
+      "source": "codex-rs/prompts/templates/compact/prompt.md",
+      "canonical_selector": "instructions.compact",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.compact_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "compact",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "compact.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/compact/prompt.md",
+        "byte_length": 426
+      }
     },
     {
       "target": "persistent.md",
@@ -72,7 +136,22 @@
         }
       ],
       "source": "codex-rs/prompts/templates/persistent_mode.md",
-      "catalog_text_leaf": "persistent_instructions"
+      "catalog_text_leaf": "persistent_instructions",
+      "canonical_selector": "instructions.persistent",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.persistent_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "persistent",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "persistent.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/persistent_mode.md",
+        "byte_length": 3376
+      }
     },
     {
       "target": "content_filter_guidance.md",
@@ -88,7 +167,22 @@
       ],
       "source": "codex-rs/prompts/src/model_messages.rs",
       "symbol": "CONTENT_FILTER_GUIDANCE",
-      "catalog_text_leaf": "content_filter_guidance"
+      "catalog_text_leaf": "content_filter_guidance",
+      "canonical_selector": "instructions.content_filter_guidance",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.content_filter_guidance_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "content_filter_guidance",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "content_filter_guidance.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages.rs",
+        "byte_length": 12531
+      }
     },
     {
       "target": "models/base.md",
@@ -103,7 +197,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/models-manager/prompt.md"
+      "source": "codex-rs/models-manager/prompt.md",
+      "canonical_selector": "instructions.models.base",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.models.base_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "models",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "models/base.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/models-manager/prompt.md",
+        "byte_length": 20903
+      }
     },
     {
       "target": "personality/custom.md",
@@ -119,7 +228,23 @@
         }
       ],
       "generated_key": "operator_authored",
-      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source."
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "canonical_selector": "instructions.personality.custom",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.personality.custom_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "personality",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "personality/custom.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "modes/default.md",
@@ -135,7 +260,22 @@
         }
       ],
       "source": "codex-rs/collaboration-mode-templates/templates/default.md",
-      "catalog_text_leaf": "collaboration_modes.default"
+      "catalog_text_leaf": "collaboration_modes.default",
+      "canonical_selector": "instructions.modes.default",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.modes.default_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "modes",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "modes/default.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/collaboration-mode-templates/templates/default.md",
+        "byte_length": 1288
+      }
     },
     {
       "target": "modes/plan.md",
@@ -151,7 +291,22 @@
         }
       ],
       "source": "codex-rs/collaboration-mode-templates/templates/plan.md",
-      "catalog_text_leaf": "collaboration_modes.plan"
+      "catalog_text_leaf": "collaboration_modes.plan",
+      "canonical_selector": "instructions.modes.plan",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.modes.plan_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "modes",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "modes/plan.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/collaboration-mode-templates/templates/plan.md",
+        "byte_length": 9184
+      }
     },
     {
       "target": "permissions/approval_policy_never.md",
@@ -167,7 +322,22 @@
         }
       ],
       "source": "codex-rs/prompts/templates/permissions/approval_policy/never.md",
-      "catalog_text_leaf": "approvals.never"
+      "catalog_text_leaf": "approvals.never",
+      "canonical_selector": "instructions.permissions.approval_policy_never",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.permissions.approval_policy_never_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "permissions",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "permissions/approval_policy_never.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/permissions/approval_policy/never.md",
+        "byte_length": 120
+      }
     },
     {
       "target": "permissions/approval_policy_unless_trusted.md",
@@ -183,7 +353,22 @@
         }
       ],
       "source": "codex-rs/prompts/templates/permissions/approval_policy/unless_trusted.md",
-      "catalog_text_leaf": "approvals.unless_trusted"
+      "catalog_text_leaf": "approvals.unless_trusted",
+      "canonical_selector": "instructions.permissions.approval_policy_unless_trusted",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.permissions.approval_policy_unless_trusted_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "permissions",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "permissions/approval_policy_unless_trusted.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/permissions/approval_policy/unless_trusted.md",
+        "byte_length": 152
+      }
     },
     {
       "target": "permissions/approval_policy_on_request.md",
@@ -199,7 +384,22 @@
         }
       ],
       "source": "codex-rs/prompts/templates/permissions/approval_policy/on_request.md",
-      "catalog_text_leaf": "approvals.on_request"
+      "catalog_text_leaf": "approvals.on_request",
+      "canonical_selector": "instructions.permissions.approval_policy_on_request",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.permissions.approval_policy_on_request_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "permissions",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "permissions/approval_policy_on_request.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/permissions/approval_policy/on_request.md",
+        "byte_length": 3661
+      }
     },
     {
       "target": "permissions/approval_policy_on_request_auto_review.md",
@@ -216,7 +416,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "approvals.on_request_auto_review"
+      "catalog_text_leaf": "approvals.on_request_auto_review",
+      "canonical_selector": "instructions.permissions.approval_policy_on_request_auto_review",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.permissions.approval_policy_on_request_auto_review_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "permissions",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "permissions/approval_policy_on_request_auto_review.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "permissions/sandbox_mode_danger_full_access.md",
@@ -232,7 +448,22 @@
         }
       ],
       "source": "codex-rs/prompts/templates/permissions/sandbox_mode/danger_full_access.md",
-      "catalog_text_leaf": "permissions.danger_full_access"
+      "catalog_text_leaf": "permissions.danger_full_access",
+      "canonical_selector": "instructions.permissions.sandbox_mode_danger_full_access",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.permissions.sandbox_mode_danger_full_access_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "permissions",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "permissions/sandbox_mode_danger_full_access.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/permissions/sandbox_mode/danger_full_access.md",
+        "byte_length": 201
+      }
     },
     {
       "target": "permissions/sandbox_mode_workspace_write.md",
@@ -248,7 +479,22 @@
         }
       ],
       "source": "codex-rs/prompts/templates/permissions/sandbox_mode/workspace_write.md",
-      "catalog_text_leaf": "permissions.workspace_write"
+      "catalog_text_leaf": "permissions.workspace_write",
+      "canonical_selector": "instructions.permissions.sandbox_mode_workspace_write",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.permissions.sandbox_mode_workspace_write_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "permissions",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "permissions/sandbox_mode_workspace_write.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/permissions/sandbox_mode/workspace_write.md",
+        "byte_length": 281
+      }
     },
     {
       "target": "permissions/sandbox_mode_read_only.md",
@@ -264,7 +510,22 @@
         }
       ],
       "source": "codex-rs/prompts/templates/permissions/sandbox_mode/read_only.md",
-      "catalog_text_leaf": "permissions.read_only"
+      "catalog_text_leaf": "permissions.read_only",
+      "canonical_selector": "instructions.permissions.sandbox_mode_read_only",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.permissions.sandbox_mode_read_only_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "permissions",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "permissions/sandbox_mode_read_only.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/permissions/sandbox_mode/read_only.md",
+        "byte_length": 177
+      }
     },
     {
       "target": "permissions/granular_intro.md",
@@ -280,7 +541,22 @@
         }
       ],
       "source": "codex-rs/prompts/src/permissions_instructions.rs",
-      "symbol": "GRANULAR_INTRO"
+      "symbol": "GRANULAR_INTRO",
+      "canonical_selector": "instructions.permissions.granular_intro",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.permissions.granular_intro_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "permissions",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "permissions/granular_intro.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/permissions_instructions.rs",
+        "byte_length": 21441
+      }
     },
     {
       "target": "permissions/granular_prompted_categories.md",
@@ -296,7 +572,22 @@
         }
       ],
       "source": "codex-rs/prompts/src/permissions_instructions.rs",
-      "symbol": "GRANULAR_PROMPTED_CATEGORIES"
+      "symbol": "GRANULAR_PROMPTED_CATEGORIES",
+      "canonical_selector": "instructions.permissions.granular_prompted_categories",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.permissions.granular_prompted_categories_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "permissions",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "permissions/granular_prompted_categories.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/permissions_instructions.rs",
+        "byte_length": 21441
+      }
     },
     {
       "target": "permissions/granular_rejected_categories.md",
@@ -312,7 +603,22 @@
         }
       ],
       "source": "codex-rs/prompts/src/permissions_instructions.rs",
-      "symbol": "GRANULAR_REJECTED_CATEGORIES"
+      "symbol": "GRANULAR_REJECTED_CATEGORIES",
+      "canonical_selector": "instructions.permissions.granular_rejected_categories",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.permissions.granular_rejected_categories_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "permissions",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "permissions/granular_rejected_categories.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/permissions_instructions.rs",
+        "byte_length": 21441
+      }
     },
     {
       "target": "permissions/request_permissions_tool.md",
@@ -328,7 +634,22 @@
         }
       ],
       "source": "codex-rs/prompts/src/permissions_instructions.rs",
-      "symbol": "REQUEST_PERMISSIONS_TOOL"
+      "symbol": "REQUEST_PERMISSIONS_TOOL",
+      "canonical_selector": "instructions.permissions.request_permissions_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.permissions.request_permissions_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "permissions",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "permissions/request_permissions_tool.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/permissions_instructions.rs",
+        "byte_length": 21441
+      }
     },
     {
       "target": "permissions/auto_review_approval_suffix.md",
@@ -344,11 +665,26 @@
         }
       ],
       "source": "codex-rs/prompts/src/permissions_instructions.rs",
-      "symbol": "AUTO_REVIEW_SUFFIX"
+      "symbol": "AUTO_REVIEW_SUFFIX",
+      "canonical_selector": "instructions.permissions.auto_review_approval_suffix",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.permissions.auto_review_approval_suffix_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "permissions",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "permissions/auto_review_approval_suffix.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/permissions_instructions.rs",
+        "byte_length": 21441
+      }
     },
     {
       "target": "permissions/approved_prefixes_intro.md",
-      "kind": "const",
+      "kind": "file",
       "config_bindings": [
         {
           "path": [
@@ -359,8 +695,23 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/prompts/src/permissions_instructions.rs",
-      "symbol": "APPROVED_PREFIXES"
+      "source": "codex-rs/prompts/templates/permissions/approved_prefixes.md",
+      "canonical_selector": "instructions.permissions.approved_prefixes_intro",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.permissions.approved_prefixes_intro_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "permissions",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "permissions/approved_prefixes_intro.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/permissions/approved_prefixes.md",
+        "byte_length": 108
+      },
+      "notes": "Current upstream resolves this catalog leaf from the bundled template file."
     },
     {
       "target": "permissions/approval_policy_on_request_rule_request_permission.md",
@@ -375,7 +726,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/prompts/templates/permissions/approval_policy/on_request_rule_request_permission.md"
+      "source": "codex-rs/prompts/templates/permissions/approval_policy/on_request_rule_request_permission.md",
+      "canonical_selector": "instructions.permissions.approval_policy_on_request_rule_request_permission",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.permissions.approval_policy_on_request_rule_request_permission_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "permissions",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "permissions/approval_policy_on_request_rule_request_permission.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/permissions/approval_policy/on_request_rule_request_permission.md",
+        "byte_length": 1725
+      }
     },
     {
       "target": "agents/root.md",
@@ -392,7 +758,22 @@
       ],
       "source": "codex-rs/prompts/src/model_messages/multi_agent.rs",
       "symbol": "DEFAULT_MULTI_AGENT_V2_ROOT_AGENT_USAGE_HINT_TEXT",
-      "catalog_text_leaf": "multi_agent.role.root"
+      "catalog_text_leaf": "multi_agent.role.root",
+      "canonical_selector": "instructions.agents.root",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.root_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "agents/root.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/multi_agent.rs",
+        "byte_length": 4652
+      }
     },
     {
       "target": "agents/subagent.md",
@@ -409,7 +790,24 @@
       ],
       "source": "codex-rs/prompts/src/model_messages/multi_agent.rs",
       "symbol": "DEFAULT_MULTI_AGENT_V2_SUBAGENT_USAGE_HINT_TEXT",
-      "catalog_text_leaf": "multi_agent.role.subagent"
+      "catalog_text_leaf": "multi_agent.role.subagent",
+      "canonical_selector": "instructions.agents.subagent",
+      "aliases": [
+        "subagent_developer_instructions"
+      ],
+      "actual_config_key": "instruction_overrides.agents.subagent_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "agents/subagent.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/multi_agent.rs",
+        "byte_length": 4652
+      }
     },
     {
       "target": "agents/explicit.md",
@@ -426,7 +824,22 @@
       ],
       "source": "codex-rs/prompts/src/model_messages/multi_agent.rs",
       "symbol": "EXPLICIT_REQUEST_ONLY_MULTI_AGENT_MODE_TEXT",
-      "catalog_text_leaf": "multi_agent.mode.explicit"
+      "catalog_text_leaf": "multi_agent.mode.explicit",
+      "canonical_selector": "instructions.agents.explicit",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.explicit_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "agents/explicit.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/multi_agent.rs",
+        "byte_length": 4652
+      }
     },
     {
       "target": "agents/proactive.md",
@@ -443,7 +856,22 @@
       ],
       "source": "codex-rs/prompts/src/model_messages/multi_agent.rs",
       "symbol": "PROACTIVE_MULTI_AGENT_MODE_TEXT",
-      "catalog_text_leaf": "multi_agent.mode.proactive"
+      "catalog_text_leaf": "multi_agent.mode.proactive",
+      "canonical_selector": "instructions.agents.proactive",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.proactive_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "agents/proactive.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/multi_agent.rs",
+        "byte_length": 4652
+      }
     },
     {
       "target": "agents/hint.md",
@@ -460,7 +888,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "multi_agent.mode.hint_text"
+      "catalog_text_leaf": "multi_agent.mode.hint_text",
+      "canonical_selector": "instructions.agents.hint",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.hint_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/hint.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/hierarchical.md",
@@ -476,7 +920,22 @@
         }
       ],
       "source": "codex-rs/prompts/src/model_messages/multi_agent.rs",
-      "symbol": "DEFAULT_MULTI_AGENT_V2_ROOT_AGENT_USAGE_HINT_TEXT"
+      "symbol": "DEFAULT_MULTI_AGENT_V2_ROOT_AGENT_USAGE_HINT_TEXT",
+      "canonical_selector": "instructions.agents.hierarchical",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.hierarchical_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "agents/hierarchical.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/multi_agent.rs",
+        "byte_length": 4652
+      }
     },
     {
       "target": "agents/spawn_agent_tool.md",
@@ -493,7 +952,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.spawn_agent.description"
+      "catalog_text_leaf": "tools.multi_agent.spawn_agent.description",
+      "canonical_selector": "instructions.agents.spawn_agent_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.spawn_agent_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/spawn_agent_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/send_message_tool.md",
@@ -510,7 +985,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.send_message.description"
+      "catalog_text_leaf": "tools.multi_agent.send_message.description",
+      "canonical_selector": "instructions.agents.send_message_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.send_message_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/send_message_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/followup_task_tool.md",
@@ -527,7 +1018,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.followup_task.description"
+      "catalog_text_leaf": "tools.multi_agent.followup_task.description",
+      "canonical_selector": "instructions.agents.followup_task_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.followup_task_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/followup_task_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/wait_agent_tool.md",
@@ -544,7 +1051,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.wait_agent.description"
+      "catalog_text_leaf": "tools.multi_agent.wait_agent.description",
+      "canonical_selector": "instructions.agents.wait_agent_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.wait_agent_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/wait_agent_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/interrupt_agent_tool.md",
@@ -561,7 +1084,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.interrupt_agent.description"
+      "catalog_text_leaf": "tools.multi_agent.interrupt_agent.description",
+      "canonical_selector": "instructions.agents.interrupt_agent_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.interrupt_agent_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/interrupt_agent_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/list_agents_tool.md",
@@ -578,7 +1117,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.list_agents.description"
+      "catalog_text_leaf": "tools.multi_agent.list_agents.description",
+      "canonical_selector": "instructions.agents.list_agents_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.list_agents_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/list_agents_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/create_channel_tool.md",
@@ -595,7 +1150,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.create_channel.description"
+      "catalog_text_leaf": "tools.multi_agent.create_channel.description",
+      "canonical_selector": "instructions.agents.create_channel_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.create_channel_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/create_channel_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/get_channels_tool.md",
@@ -612,7 +1183,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.get_channels.description"
+      "catalog_text_leaf": "tools.multi_agent.get_channels.description",
+      "canonical_selector": "instructions.agents.get_channels_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.get_channels_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/get_channels_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/list_threads_tool.md",
@@ -629,7 +1216,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.list_threads.description"
+      "catalog_text_leaf": "tools.multi_agent.list_threads.description",
+      "canonical_selector": "instructions.agents.list_threads_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.list_threads_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/list_threads_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/search_posts_tool.md",
@@ -646,7 +1249,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.search_posts.description"
+      "catalog_text_leaf": "tools.multi_agent.search_posts.description",
+      "canonical_selector": "instructions.agents.search_posts_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.search_posts_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/search_posts_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/read_thread_tool.md",
@@ -663,7 +1282,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.read_thread.description"
+      "catalog_text_leaf": "tools.multi_agent.read_thread.description",
+      "canonical_selector": "instructions.agents.read_thread_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.read_thread_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/read_thread_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/read_post_tool.md",
@@ -680,7 +1315,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.read_post.description"
+      "catalog_text_leaf": "tools.multi_agent.read_post.description",
+      "canonical_selector": "instructions.agents.read_post_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.read_post_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/read_post_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/subscribe_tool.md",
@@ -697,7 +1348,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.subscribe.description"
+      "catalog_text_leaf": "tools.multi_agent.subscribe.description",
+      "canonical_selector": "instructions.agents.subscribe_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.subscribe_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/subscribe_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/unsubscribe_tool.md",
@@ -714,7 +1381,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.unsubscribe.description"
+      "catalog_text_leaf": "tools.multi_agent.unsubscribe.description",
+      "canonical_selector": "instructions.agents.unsubscribe_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.unsubscribe_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/unsubscribe_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "agents/post_tool.md",
@@ -731,7 +1414,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.multi_agent.post.description"
+      "catalog_text_leaf": "tools.multi_agent.post.description",
+      "canonical_selector": "instructions.agents.post_tool",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.agents.post_tool_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "agents",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "agents/post_tool.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "guardian/policy.md",
@@ -747,7 +1446,22 @@
         }
       ],
       "source": "codex-rs/prompts/templates/guardian/policy.md",
-      "catalog_text_leaf": "auto_review.policy"
+      "catalog_text_leaf": "auto_review.policy",
+      "canonical_selector": "instructions.guardian.policy",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.guardian.policy_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "guardian",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "guardian/policy.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/guardian/policy.md",
+        "byte_length": 8281
+      }
     },
     {
       "target": "guardian/policy_template.md",
@@ -763,7 +1477,22 @@
         }
       ],
       "source": "codex-rs/prompts/templates/guardian/policy_template.md",
-      "catalog_text_leaf": "auto_review.policy_template"
+      "catalog_text_leaf": "auto_review.policy_template",
+      "canonical_selector": "instructions.guardian.policy_template",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.guardian.policy_template_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "guardian",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "guardian/policy_template.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/guardian/policy_template.md",
+        "byte_length": 9754
+      }
     },
     {
       "target": "guardian/node_repl_policy.md",
@@ -779,7 +1508,22 @@
         }
       ],
       "source": "codex-rs/prompts/templates/guardian/node_repl_policy.md",
-      "catalog_text_leaf": "auto_review.node_repl_policy"
+      "catalog_text_leaf": "auto_review.node_repl_policy",
+      "canonical_selector": "instructions.guardian.node_repl_policy",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.guardian.node_repl_policy_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "guardian",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "guardian/node_repl_policy.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/guardian/node_repl_policy.md",
+        "byte_length": 2860
+      }
     },
     {
       "target": "guardian/rejection.md",
@@ -796,7 +1540,22 @@
       ],
       "source": "codex-rs/prompts/src/model_messages/guardian.rs",
       "symbol": "REJECTION_INSTRUCTIONS",
-      "catalog_text_leaf": "auto_review.rejection_instructions"
+      "catalog_text_leaf": "auto_review.rejection_instructions",
+      "canonical_selector": "instructions.guardian.rejection",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.guardian.rejection_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "guardian",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "guardian/rejection.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/guardian.rs",
+        "byte_length": 2872
+      }
     },
     {
       "target": "guardian/timeout.md",
@@ -813,7 +1572,22 @@
       ],
       "source": "codex-rs/prompts/src/model_messages/guardian.rs",
       "symbol": "TIMEOUT_INSTRUCTIONS",
-      "catalog_text_leaf": "auto_review.timeout_instructions"
+      "catalog_text_leaf": "auto_review.timeout_instructions",
+      "canonical_selector": "instructions.guardian.timeout",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.guardian.timeout_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "guardian",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "guardian/timeout.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/guardian.rs",
+        "byte_length": 2872
+      }
     },
     {
       "target": "guardian/classifier.md",
@@ -829,7 +1603,22 @@
         }
       ],
       "source": "codex-rs/prompts/templates/guardian/classifier_instructions.md",
-      "catalog_text_leaf": "guardian_v2.classifier_instructions"
+      "catalog_text_leaf": "guardian_v2.classifier_instructions",
+      "canonical_selector": "instructions.guardian.classifier",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.guardian.classifier_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "guardian",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "guardian/classifier.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/guardian/classifier_instructions.md",
+        "byte_length": 10351
+      }
     },
     {
       "target": "tools/request_user_input_async.md",
@@ -846,7 +1635,22 @@
       ],
       "source": "codex-rs/prompts/src/model_messages.rs",
       "symbol": "REQUEST_USER_INPUT_ASYNC_DESCRIPTION",
-      "catalog_text_leaf": "tools.send_user_message_async.description"
+      "catalog_text_leaf": "tools.send_user_message_async.description",
+      "canonical_selector": "instructions.tools.request_user_input_async",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.tools.request_user_input_async_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "tools",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "tools/request_user_input_async.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages.rs",
+        "byte_length": 12531
+      }
     },
     {
       "target": "tools/code_mode_exec.md",
@@ -863,7 +1667,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.code_mode.exec.description"
+      "catalog_text_leaf": "tools.code_mode.exec.description",
+      "canonical_selector": "instructions.tools.code_mode_exec",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.tools.code_mode_exec_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "tools",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "tools/code_mode_exec.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "tools/code_mode_wait.md",
@@ -880,7 +1700,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.code_mode.wait.description"
+      "catalog_text_leaf": "tools.code_mode.wait.description",
+      "canonical_selector": "instructions.tools.code_mode_wait",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.tools.code_mode_wait_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "tools",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "tools/code_mode_wait.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "tools/code_mode_deferred.md",
@@ -897,7 +1733,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.code_mode.deferred_nested_tools_guidance"
+      "catalog_text_leaf": "tools.code_mode.deferred_nested_tools_guidance",
+      "canonical_selector": "instructions.tools.code_mode_deferred",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.tools.code_mode_deferred_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "tools",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "tools/code_mode_deferred.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "tools/list_mcp_resources.md",
@@ -914,7 +1766,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.mcp_resources.list_mcp_resources.description"
+      "catalog_text_leaf": "tools.mcp_resources.list_mcp_resources.description",
+      "canonical_selector": "instructions.tools.list_mcp_resources",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.tools.list_mcp_resources_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "tools",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "tools/list_mcp_resources.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "tools/list_mcp_resource_templates.md",
@@ -931,7 +1799,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.mcp_resources.list_mcp_resource_templates.description"
+      "catalog_text_leaf": "tools.mcp_resources.list_mcp_resource_templates.description",
+      "canonical_selector": "instructions.tools.list_mcp_resource_templates",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.tools.list_mcp_resource_templates_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "tools",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "tools/list_mcp_resource_templates.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "tools/read_mcp_resource.md",
@@ -948,7 +1832,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "tools.mcp_resources.read_mcp_resource.description"
+      "catalog_text_leaf": "tools.mcp_resources.read_mcp_resource.description",
+      "canonical_selector": "instructions.tools.read_mcp_resource",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.tools.read_mcp_resource_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "tools",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "tools/read_mcp_resource.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "tools/request_user_input.md",
@@ -964,7 +1864,23 @@
         }
       ],
       "generated_key": "operator_authored",
-      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source."
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "canonical_selector": "instructions.tools.request_user_input",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.tools.request_user_input_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "tools",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "tools/request_user_input.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "tools/search.md",
@@ -979,7 +1895,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/core/templates/search_tool/tool_description.md"
+      "source": "codex-rs/core/templates/search_tool/tool_description.md",
+      "canonical_selector": "instructions.tools.search",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.tools.search_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "tools",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "tools/search.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/core/templates/search_tool/tool_description.md",
+        "byte_length": 554
+      }
     },
     {
       "target": "confirmation/browser_use.md",
@@ -996,7 +1927,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "confirmation_policies.browser_use"
+      "catalog_text_leaf": "confirmation_policies.browser_use",
+      "canonical_selector": "instructions.confirmation.browser_use",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.confirmation.browser_use_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "confirmation",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "confirmation/browser_use.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "confirmation/computer_use.md",
@@ -1013,7 +1960,23 @@
       ],
       "generated_key": "operator_authored",
       "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
-      "catalog_text_leaf": "confirmation_policies.computer_use"
+      "catalog_text_leaf": "confirmation_policies.computer_use",
+      "canonical_selector": "instructions.confirmation.computer_use",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.confirmation.computer_use_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "confirmation",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "confirmation/computer_use.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "token_budget/reminder.md",
@@ -1029,7 +1992,22 @@
         }
       ],
       "source": "codex-rs/prompts/src/model_messages.rs",
-      "symbol": "REMINDER_MESSAGE_TEMPLATE"
+      "symbol": "REMINDER_MESSAGE_TEMPLATE",
+      "canonical_selector": "instructions.token_budget.reminder",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.token_budget.reminder_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "token_budget",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "token_budget/reminder.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages.rs",
+        "byte_length": 12531
+      }
     },
     {
       "target": "token_budget/guidance.md",
@@ -1045,7 +2023,23 @@
         }
       ],
       "generated_key": "operator_authored",
-      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source."
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "canonical_selector": "instructions.token_budget.guidance",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.token_budget.guidance_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "token_budget",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "token_budget/guidance.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "token_budget/auto_compact_fallback.md",
@@ -1061,7 +2055,23 @@
         }
       ],
       "generated_key": "operator_authored",
-      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source."
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "canonical_selector": "instructions.token_budget.auto_compact_fallback",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.token_budget.auto_compact_fallback_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "token_budget",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "token_budget/auto_compact_fallback.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "realtime/start.md",
@@ -1076,7 +2086,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/prompts/templates/realtime/realtime_start.md"
+      "source": "codex-rs/prompts/templates/realtime/realtime_start.md",
+      "canonical_selector": "instructions.realtime.start",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.realtime.start_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "realtime",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "realtime/start.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/realtime/realtime_start.md",
+        "byte_length": 796
+      }
     },
     {
       "target": "realtime/backend.md",
@@ -1091,7 +2116,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/prompts/templates/realtime/backend_prompt.md"
+      "source": "codex-rs/prompts/templates/realtime/backend_prompt.md",
+      "canonical_selector": "instructions.realtime.backend",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.realtime.backend_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "realtime",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "realtime/backend.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/realtime/backend_prompt.md",
+        "byte_length": 4913
+      }
     },
     {
       "target": "realtime/startup_context.md",
@@ -1107,7 +2147,23 @@
         }
       ],
       "generated_key": "operator_authored",
-      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source."
+      "notes": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "canonical_selector": "instructions.realtime.startup_context",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.realtime.startup_context_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "operator_authored",
+      "role": "realtime",
+      "override_permission": "file_or_inline",
+      "export_policy": "excluded",
+      "destination": "realtime/startup_context.md",
+      "operator_authored": true,
+      "placeholder": true,
+      "exclusion_reason": "No universal static default. This is an authoring placeholder, never an active runtime source.",
+      "source_identity": {
+        "path": null,
+        "byte_length": null
+      }
     },
     {
       "target": "review/rubric.md",
@@ -1122,7 +2178,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/prompts/templates/review/rubric.md"
+      "source": "codex-rs/prompts/templates/review/rubric.md",
+      "canonical_selector": "instructions.review.rubric",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.review.rubric_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "review",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "review/rubric.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/review/rubric.md",
+        "byte_length": 7685
+      }
     },
     {
       "target": "review/uncommitted.md",
@@ -1138,7 +2209,22 @@
         }
       ],
       "source": "codex-rs/prompts/src/review_request.rs",
-      "symbol": "UNCOMMITTED_PROMPT"
+      "symbol": "UNCOMMITTED_PROMPT",
+      "canonical_selector": "instructions.review.uncommitted",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.review.uncommitted_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "review",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "review/uncommitted.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/review_request.rs",
+        "byte_length": 7344
+      }
     },
     {
       "target": "review/base_branch.md",
@@ -1154,7 +2240,22 @@
         }
       ],
       "source": "codex-rs/prompts/src/review_request.rs",
-      "symbol": "BASE_BRANCH_PROMPT"
+      "symbol": "BASE_BRANCH_PROMPT",
+      "canonical_selector": "instructions.review.base_branch",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.review.base_branch_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "review",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "review/base_branch.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/review_request.rs",
+        "byte_length": 7344
+      }
     },
     {
       "target": "review/base_branch_backup.md",
@@ -1170,7 +2271,22 @@
         }
       ],
       "source": "codex-rs/prompts/src/review_request.rs",
-      "symbol": "BASE_BRANCH_PROMPT_BACKUP"
+      "symbol": "BASE_BRANCH_PROMPT_BACKUP",
+      "canonical_selector": "instructions.review.base_branch_backup",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.review.base_branch_backup_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "review",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "review/base_branch_backup.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/review_request.rs",
+        "byte_length": 7344
+      }
     },
     {
       "target": "review/commit.md",
@@ -1186,7 +2302,22 @@
         }
       ],
       "source": "codex-rs/prompts/src/review_request.rs",
-      "symbol": "COMMIT_PROMPT"
+      "symbol": "COMMIT_PROMPT",
+      "canonical_selector": "instructions.review.commit",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.review.commit_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "review",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "review/commit.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/review_request.rs",
+        "byte_length": 7344
+      }
     },
     {
       "target": "review/commit_with_title.md",
@@ -1202,7 +2333,54 @@
         }
       ],
       "source": "codex-rs/prompts/src/review_request.rs",
-      "symbol": "COMMIT_PROMPT_WITH_TITLE"
+      "symbol": "COMMIT_PROMPT_WITH_TITLE",
+      "canonical_selector": "instructions.review.commit_with_title",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.review.commit_with_title_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "review",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "review/commit_with_title.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/review_request.rs",
+        "byte_length": 7344
+      }
+    },
+    {
+      "target": "registered/const/thread_title__THREAD_TITLE_DEFAULT_INSTRUCTIONS.md",
+      "kind": "const",
+      "config_bindings": [
+        {
+          "path": [
+            "instruction_overrides",
+            "tui",
+            "thread_title_instructions_file"
+          ],
+          "kind": "file_path"
+        }
+      ],
+      "source": "codex-rs/tui/src/app/thread_title.rs",
+      "symbol": "THREAD_TITLE_DEFAULT_INSTRUCTIONS",
+      "canonical_selector": "instructions.tui.thread_title",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.tui.thread_title_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "embedded_const",
+      "role": "tui",
+      "override_permission": "file_or_inline",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/thread_title__THREAD_TITLE_DEFAULT_INSTRUCTIONS.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/tui/src/app/thread_title.rs",
+        "byte_length": 16589
+      },
+      "notes": "Registered static default for the prompt constructor; runtime applies the immutable session override when supplied."
     },
     {
       "target": "tui/init.md",
@@ -1217,7 +2395,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/tui/assets/prompt_for_init_command.md"
+      "source": "codex-rs/tui/assets/prompt_for_init_command.md",
+      "canonical_selector": "instructions.tui.init",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.tui.init_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "tui",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "tui/init.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/tui/assets/prompt_for_init_command.md",
+        "byte_length": 1836
+      }
     },
     {
       "target": "memory/stage_one_system.md",
@@ -1232,7 +2425,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/memories/write/templates/memories/stage_one_system.md"
+      "source": "codex-rs/memories/write/templates/memories/stage_one_system.md",
+      "canonical_selector": "instructions.memory.stage_one_system",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.memory.stage_one_system_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "memory",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "memory/stage_one_system.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/memories/write/templates/memories/stage_one_system.md",
+        "byte_length": 30449
+      }
     },
     {
       "target": "memory/stage_one_system_v2.md",
@@ -1247,7 +2455,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/memories/write/templates/memories/stage_one_system_v2.md"
+      "source": "codex-rs/memories/write/templates/memories/stage_one_system_v2.md",
+      "canonical_selector": "instructions.memory.stage_one_system_v2",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.memory.stage_one_system_v2_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "memory",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "memory/stage_one_system_v2.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/memories/write/templates/memories/stage_one_system_v2.md",
+        "byte_length": 3153
+      }
     },
     {
       "target": "memory/consolidation.md",
@@ -1262,7 +2485,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/memories/write/templates/memories/consolidation.md"
+      "source": "codex-rs/memories/write/templates/memories/consolidation.md",
+      "canonical_selector": "instructions.memory.consolidation",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.memory.consolidation_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "memory",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "memory/consolidation.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/memories/write/templates/memories/consolidation.md",
+        "byte_length": 51277
+      }
     },
     {
       "target": "memory/consolidation_v2.md",
@@ -1277,7 +2515,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/memories/write/templates/memories/consolidation_v2.md"
+      "source": "codex-rs/memories/write/templates/memories/consolidation_v2.md",
+      "canonical_selector": "instructions.memory.consolidation_v2",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.memory.consolidation_v2_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "memory",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "memory/consolidation_v2.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/memories/write/templates/memories/consolidation_v2.md",
+        "byte_length": 3128
+      }
     },
     {
       "target": "memory/read_path.md",
@@ -1292,7 +2545,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/ext/memories/templates/memories/read_path.md"
+      "source": "codex-rs/ext/memories/templates/memories/read_path.md",
+      "canonical_selector": "instructions.memory.read_path",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.memory.read_path_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "memory",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "memory/read_path.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/ext/memories/templates/memories/read_path.md",
+        "byte_length": 6593
+      }
     },
     {
       "target": "memory/read_path_v2.md",
@@ -1307,7 +2575,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/ext/memories/templates/memories/read_path_v2.md"
+      "source": "codex-rs/ext/memories/templates/memories/read_path_v2.md",
+      "canonical_selector": "instructions.memory.read_path_v2",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.memory.read_path_v2_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "memory",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "memory/read_path_v2.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/ext/memories/templates/memories/read_path_v2.md",
+        "byte_length": 2099
+      }
     },
     {
       "target": "goals/continuation.md",
@@ -1322,7 +2605,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/ext/goal/templates/goals/continuation.md"
+      "source": "codex-rs/ext/goal/templates/goals/continuation.md",
+      "canonical_selector": "instructions.goals.continuation",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.goals.continuation_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "goals",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "goals/continuation.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/ext/goal/templates/goals/continuation.md",
+        "byte_length": 6451
+      }
     },
     {
       "target": "goals/budget_limit.md",
@@ -1337,7 +2635,22 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/ext/goal/templates/goals/budget_limit.md"
+      "source": "codex-rs/ext/goal/templates/goals/budget_limit.md",
+      "canonical_selector": "instructions.goals.budget_limit",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.goals.budget_limit_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "goals",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "goals/budget_limit.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/ext/goal/templates/goals/budget_limit.md",
+        "byte_length": 725
+      }
     },
     {
       "target": "goals/objective_updated.md",
@@ -1352,10 +2665,1466 @@
           "kind": "file_path"
         }
       ],
-      "source": "codex-rs/ext/goal/templates/goals/objective_updated.md"
+      "source": "codex-rs/ext/goal/templates/goals/objective_updated.md",
+      "canonical_selector": "instructions.goals.objective_updated",
+      "aliases": [],
+      "actual_config_key": "instruction_overrides.goals.objective_updated_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "bundled_file",
+      "role": "goals",
+      "override_permission": "file_or_inline",
+      "export_policy": "original_bytes",
+      "destination": "goals/objective_updated.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "source_identity": {
+        "path": "codex-rs/ext/goal/templates/goals/objective_updated.md",
+        "byte_length": 692
+      }
     }
   ],
-  "static_generated_assets": [],
+  "static_generated_assets": [
+    {
+      "target": "registered/const/tools_budget__DESCRIPTION_TRUNCATION_SUFFIX.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/context/world_state/tools_budget.rs",
+      "symbol": "DESCRIPTION_TRUNCATION_SUFFIX",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_context_world_state_tools_budget_rs_description_truncation_suffix",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/tools_budget__DESCRIPTION_TRUNCATION_SUFFIX.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/context/world_state/tools_budget.rs",
+        "byte_length": 4730
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/mod__AUTO_REVIEW_DENIED_ACTION_APPROVAL_DEVELOPER_PREFIX.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/guardian/mod.rs",
+      "symbol": "AUTO_REVIEW_DENIED_ACTION_APPROVAL_DEVELOPER_PREFIX",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_guardian_mod_rs_auto_review_denied_action_approval_developer_prefix",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/mod__AUTO_REVIEW_DENIED_ACTION_APPROVAL_DEVELOPER_PREFIX.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/guardian/mod.rs",
+        "byte_length": 9500
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/realtime_conversation__AGENT_FINAL_MESSAGE_PREFIX.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/realtime_conversation.rs",
+      "symbol": "AGENT_FINAL_MESSAGE_PREFIX",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_realtime_conversation_rs_agent_final_message_prefix",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/realtime_conversation__AGENT_FINAL_MESSAGE_PREFIX.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/realtime_conversation.rs",
+        "byte_length": 108961
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/realtime_conversation__REALTIME_ACTIVE_RESPONSE_ERROR_PREFIX.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/realtime_conversation.rs",
+      "symbol": "REALTIME_ACTIVE_RESPONSE_ERROR_PREFIX",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_realtime_conversation_rs_realtime_active_response_error_prefix",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/realtime_conversation__REALTIME_ACTIVE_RESPONSE_ERROR_PREFIX.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/realtime_conversation.rs",
+        "byte_length": 108961
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/realtime_conversation__REALTIME_BACKEND_TEXT_PREFIX.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/realtime_conversation.rs",
+      "symbol": "REALTIME_BACKEND_TEXT_PREFIX",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_realtime_conversation_rs_realtime_backend_text_prefix",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/realtime_conversation__REALTIME_BACKEND_TEXT_PREFIX.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/realtime_conversation.rs",
+        "byte_length": 108961
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/realtime_conversation__REALTIME_USER_TEXT_PREFIX.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/realtime_conversation.rs",
+      "symbol": "REALTIME_USER_TEXT_PREFIX",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_realtime_conversation_rs_realtime_user_text_prefix",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/realtime_conversation__REALTIME_USER_TEXT_PREFIX.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/realtime_conversation.rs",
+        "byte_length": 108961
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/multi_agents__MULTI_AGENT_TOOL_SEARCH_SOURCE_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/tools/handlers/multi_agents.rs",
+      "symbol": "MULTI_AGENT_TOOL_SEARCH_SOURCE_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_tools_handlers_multi_agents_rs_multi_agent_tool_search_source_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/multi_agents__MULTI_AGENT_TOOL_SEARCH_SOURCE_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/tools/handlers/multi_agents.rs",
+        "byte_length": 3594
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/multi_agents_spec__MULTI_AGENT_V1_NAMESPACE_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/tools/handlers/multi_agents_spec.rs",
+      "symbol": "MULTI_AGENT_V1_NAMESPACE_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_tools_handlers_multi_agents_spec_rs_multi_agent_v1_namespace_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/multi_agents_spec__MULTI_AGENT_V1_NAMESPACE_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/tools/handlers/multi_agents_spec.rs",
+        "byte_length": 37769
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/multi_agents_spec__SPAWN_AGENT_INHERITED_MODEL_GUIDANCE.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/tools/handlers/multi_agents_spec.rs",
+      "symbol": "SPAWN_AGENT_INHERITED_MODEL_GUIDANCE",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_tools_handlers_multi_agents_spec_rs_spawn_agent_inherited_model_guidance",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/multi_agents_spec__SPAWN_AGENT_INHERITED_MODEL_GUIDANCE.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/tools/handlers/multi_agents_spec.rs",
+        "byte_length": 37769
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/multi_agents_spec__SPAWN_AGENT_MODEL_CATALOG_GUIDANCE.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/tools/handlers/multi_agents_spec.rs",
+      "symbol": "SPAWN_AGENT_MODEL_CATALOG_GUIDANCE",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_tools_handlers_multi_agents_spec_rs_spawn_agent_model_catalog_guidance",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/multi_agents_spec__SPAWN_AGENT_MODEL_CATALOG_GUIDANCE.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/tools/handlers/multi_agents_spec.rs",
+        "byte_length": 37769
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/multi_agents_spec__SPAWN_AGENT_MODEL_OVERRIDE_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/tools/handlers/multi_agents_spec.rs",
+      "symbol": "SPAWN_AGENT_MODEL_OVERRIDE_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_tools_handlers_multi_agents_spec_rs_spawn_agent_model_override_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/multi_agents_spec__SPAWN_AGENT_MODEL_OVERRIDE_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/tools/handlers/multi_agents_spec.rs",
+        "byte_length": 37769
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/wait_for_environment__DEFAULT_ENVIRONMENT_ID_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/tools/handlers/wait_for_environment.rs",
+      "symbol": "DEFAULT_ENVIRONMENT_ID_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_tools_handlers_wait_for_environment_rs_default_environment_id_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/wait_for_environment__DEFAULT_ENVIRONMENT_ID_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/tools/handlers/wait_for_environment.rs",
+        "byte_length": 7176
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/wait_for_environment__DEFAULT_TOOL_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/tools/handlers/wait_for_environment.rs",
+      "symbol": "DEFAULT_TOOL_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_tools_handlers_wait_for_environment_rs_default_tool_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/wait_for_environment__DEFAULT_TOOL_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/tools/handlers/wait_for_environment.rs",
+        "byte_length": 7176
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/multi_agent_tool__MULTI_AGENT_V2_NAMESPACE_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/tools/multi_agent_tool.rs",
+      "symbol": "MULTI_AGENT_V2_NAMESPACE_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_tools_multi_agent_tool_rs_multi_agent_v2_namespace_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/multi_agent_tool__MULTI_AGENT_V2_NAMESPACE_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/tools/multi_agent_tool.rs",
+        "byte_length": 4917
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/core__templates__agents__orchestrator.md",
+      "kind": "file",
+      "config_bindings": [],
+      "source": "codex-rs/core/templates/agents/orchestrator.md",
+      "symbol": null,
+      "canonical_selector": "instructions.registered.codex_rs_core_templates_agents_orchestrator_md_orchestrator_md",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "bundled_file",
+      "role": "static",
+      "override_permission": "file_only",
+      "export_policy": "original_bytes",
+      "destination": "registered/core__templates__agents__orchestrator.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/templates/agents/orchestrator.md",
+        "byte_length": 4972
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/core__templates__collab__experimental_prompt.md",
+      "kind": "file",
+      "config_bindings": [],
+      "source": "codex-rs/core/templates/collab/experimental_prompt.md",
+      "symbol": null,
+      "canonical_selector": "instructions.registered.codex_rs_core_templates_collab_experimental_prompt_md_experimental_prompt_md",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "bundled_file",
+      "role": "static",
+      "override_permission": "file_only",
+      "export_policy": "original_bytes",
+      "destination": "registered/core__templates__collab__experimental_prompt.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/templates/collab/experimental_prompt.md",
+        "byte_length": 1353
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/core__templates__search_tool__request_plugin_install_description.md",
+      "kind": "file",
+      "config_bindings": [],
+      "source": "codex-rs/core/templates/search_tool/request_plugin_install_description.md",
+      "symbol": null,
+      "canonical_selector": "instructions.registered.codex_rs_core_templates_search_tool_request_plugin_install_description_md_request_plugin_install_description_md",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "bundled_file",
+      "role": "static",
+      "override_permission": "file_only",
+      "export_policy": "original_bytes",
+      "destination": "registered/core__templates__search_tool__request_plugin_install_description.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/templates/search_tool/request_plugin_install_description.md",
+        "byte_length": 2173
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/completion__INPUT_BUDGET_MESSAGE.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/guardian-reviewer/src/completion.rs",
+      "symbol": "INPUT_BUDGET_MESSAGE",
+      "canonical_selector": "instructions.registered.codex_rs_ext_guardian_reviewer_src_completion_rs_input_budget_message",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/completion__INPUT_BUDGET_MESSAGE.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/guardian-reviewer/src/completion.rs",
+        "byte_length": 10245
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/completion__REVIEW_FAILURE_INSTRUCTIONS.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/guardian-reviewer/src/completion.rs",
+      "symbol": "REVIEW_FAILURE_INSTRUCTIONS",
+      "canonical_selector": "instructions.registered.codex_rs_ext_guardian_reviewer_src_completion_rs_review_failure_instructions",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/completion__REVIEW_FAILURE_INSTRUCTIONS.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/guardian-reviewer/src/completion.rs",
+        "byte_length": 10245
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/instructions__GUARDIAN_CONVERSATION_HISTORY_PROMPT.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/guardian-reviewer/src/instructions.rs",
+      "symbol": "GUARDIAN_CONVERSATION_HISTORY_PROMPT",
+      "canonical_selector": "instructions.registered.codex_rs_ext_guardian_reviewer_src_instructions_rs_guardian_conversation_history_prompt",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/instructions__GUARDIAN_CONVERSATION_HISTORY_PROMPT.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/guardian-reviewer/src/instructions.rs",
+        "byte_length": 4142
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/config__CLASSIFICATION_OUTPUT_INSTRUCTIONS.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/guardian-v2/src/async_scorer/config.rs",
+      "symbol": "CLASSIFICATION_OUTPUT_INSTRUCTIONS",
+      "canonical_selector": "instructions.registered.codex_rs_ext_guardian_v2_src_async_scorer_config_rs_classification_output_instructions",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/config__CLASSIFICATION_OUTPUT_INSTRUCTIONS.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/guardian-v2/src/async_scorer/config.rs",
+        "byte_length": 15850
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/housekeeper__HOUSEKEEPER_INSTRUCTIONS.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/guardian-v3/src/housekeeper.rs",
+      "symbol": "HOUSEKEEPER_INSTRUCTIONS",
+      "canonical_selector": "instructions.registered.codex_rs_ext_guardian_v3_src_housekeeper_rs_housekeeper_instructions",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/housekeeper__HOUSEKEEPER_INSTRUCTIONS.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/guardian-v3/src/housekeeper.rs",
+        "byte_length": 11699
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/selection__CHANNEL_SELECTION_INSTRUCTIONS.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/guardian-v3/src/selection.rs",
+      "symbol": "CHANNEL_SELECTION_INSTRUCTIONS",
+      "canonical_selector": "instructions.registered.codex_rs_ext_guardian_v3_src_selection_rs_channel_selection_instructions",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/selection__CHANNEL_SELECTION_INSTRUCTIONS.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/guardian-v3/src/selection.rs",
+        "byte_length": 8424
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/tools__HISTORY_AGENT_NAME_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/history-notes/src/tools.rs",
+      "symbol": "HISTORY_AGENT_NAME_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_ext_history_notes_src_tools_rs_history_agent_name_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/tools__HISTORY_AGENT_NAME_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/history-notes/src/tools.rs",
+        "byte_length": 23365
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/tools__HISTORY_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/history-notes/src/tools.rs",
+      "symbol": "HISTORY_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_ext_history_notes_src_tools_rs_history_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/tools__HISTORY_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/history-notes/src/tools.rs",
+        "byte_length": 23365
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/tools__NOTES_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/history-notes/src/tools.rs",
+      "symbol": "NOTES_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_ext_history_notes_src_tools_rs_notes_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/tools__NOTES_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/history-notes/src/tools.rs",
+        "byte_length": 23365
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/ext__image-generation__imagegen_description.md",
+      "kind": "file",
+      "config_bindings": [],
+      "source": "codex-rs/ext/image-generation/imagegen_description.md",
+      "symbol": null,
+      "canonical_selector": "instructions.registered.codex_rs_ext_image_generation_imagegen_description_md_imagegen_description_md",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "bundled_file",
+      "role": "static",
+      "override_permission": "file_only",
+      "export_policy": "original_bytes",
+      "destination": "registered/ext__image-generation__imagegen_description.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/image-generation/imagegen_description.md",
+        "byte_length": 2099
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/ext__image-generation__imagegen_gif_description.md",
+      "kind": "file",
+      "config_bindings": [],
+      "source": "codex-rs/ext/image-generation/imagegen_gif_description.md",
+      "symbol": null,
+      "canonical_selector": "instructions.registered.codex_rs_ext_image_generation_imagegen_gif_description_md_imagegen_gif_description_md",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "bundled_file",
+      "role": "static",
+      "override_permission": "file_only",
+      "export_policy": "original_bytes",
+      "destination": "registered/ext__image-generation__imagegen_gif_description.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/image-generation/imagegen_gif_description.md",
+        "byte_length": 557
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/tool__IMAGEGEN_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/image-generation/src/tool.rs",
+      "symbol": "IMAGEGEN_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_ext_image_generation_src_tool_rs_imagegen_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/tool__IMAGEGEN_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/image-generation/src/tool.rs",
+        "byte_length": 31310
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/tool__IMAGEGEN_GIF_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/image-generation/src/tool.rs",
+      "symbol": "IMAGEGEN_GIF_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_ext_image_generation_src_tool_rs_imagegen_gif_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/tool__IMAGEGEN_GIF_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/image-generation/src/tool.rs",
+        "byte_length": 31310
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/tool__SUFFIX.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/web-search/src/tool.rs",
+      "symbol": "SUFFIX",
+      "canonical_selector": "instructions.registered.codex_rs_ext_web_search_src_tool_rs_suffix",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/tool__SUFFIX.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/web-search/src/tool.rs",
+        "byte_length": 15244
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/tool__WEB_RUN_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/web-search/src/tool.rs",
+      "symbol": "WEB_RUN_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_ext_web_search_src_tool_rs_web_run_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/tool__WEB_RUN_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/web-search/src/tool.rs",
+        "byte_length": 15244
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/ext__web-search__web_run_description.md",
+      "kind": "file",
+      "config_bindings": [],
+      "source": "codex-rs/ext/web-search/web_run_description.md",
+      "symbol": null,
+      "canonical_selector": "instructions.registered.codex_rs_ext_web_search_web_run_description_md_web_run_description_md",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "bundled_file",
+      "role": "static",
+      "override_permission": "file_only",
+      "export_policy": "original_bytes",
+      "destination": "registered/ext__web-search__web_run_description.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/web-search/web_run_description.md",
+        "byte_length": 7507
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/memories__write__templates__extensions__ad_hoc__instructions.md",
+      "kind": "file",
+      "config_bindings": [],
+      "source": "codex-rs/memories/write/templates/extensions/ad_hoc/instructions.md",
+      "symbol": null,
+      "canonical_selector": "instructions.registered.codex_rs_memories_write_templates_extensions_ad_hoc_instructions_md_instructions_md",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "bundled_file",
+      "role": "static",
+      "override_permission": "file_only",
+      "export_policy": "original_bytes",
+      "destination": "registered/memories__write__templates__extensions__ad_hoc__instructions.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/memories/write/templates/extensions/ad_hoc/instructions.md",
+        "byte_length": 733
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/compact__SUMMARIZATION_PROMPT.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/compact.rs",
+      "symbol": "SUMMARIZATION_PROMPT",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_compact_rs_summarization_prompt",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/compact__SUMMARIZATION_PROMPT.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/compact.rs",
+        "byte_length": 176
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/compact__SUMMARY_PREFIX.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/compact.rs",
+      "symbol": "SUMMARY_PREFIX",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_compact_rs_summary_prefix",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/compact__SUMMARY_PREFIX.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/compact.rs",
+        "byte_length": 176
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/guardian__CLASSIFIER_INSTRUCTIONS.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/model_messages/guardian.rs",
+      "symbol": "CLASSIFIER_INSTRUCTIONS",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_model_messages_guardian_rs_classifier_instructions",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/guardian__CLASSIFIER_INSTRUCTIONS.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/guardian.rs",
+        "byte_length": 2872
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/guardian__POLICY_TEMPLATE.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/model_messages/guardian.rs",
+      "symbol": "POLICY_TEMPLATE",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_model_messages_guardian_rs_policy_template",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/guardian__POLICY_TEMPLATE.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/guardian.rs",
+        "byte_length": 2872
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/permissions__DANGER_FULL_ACCESS_TEMPLATE.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/model_messages/permissions.rs",
+      "symbol": "DANGER_FULL_ACCESS_TEMPLATE",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_model_messages_permissions_rs_danger_full_access_template",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/permissions__DANGER_FULL_ACCESS_TEMPLATE.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/permissions.rs",
+        "byte_length": 5069
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/permissions__DENIED_READS_TEMPLATE.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/model_messages/permissions.rs",
+      "symbol": "DENIED_READS_TEMPLATE",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_model_messages_permissions_rs_denied_reads_template",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/permissions__DENIED_READS_TEMPLATE.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/permissions.rs",
+        "byte_length": 5069
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/permissions__READ_ONLY_TEMPLATE.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/model_messages/permissions.rs",
+      "symbol": "READ_ONLY_TEMPLATE",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_model_messages_permissions_rs_read_only_template",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/permissions__READ_ONLY_TEMPLATE.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/permissions.rs",
+        "byte_length": 5069
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/permissions__WORKSPACE_WRITE_TEMPLATE.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/model_messages/permissions.rs",
+      "symbol": "WORKSPACE_WRITE_TEMPLATE",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_model_messages_permissions_rs_workspace_write_template",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/permissions__WORKSPACE_WRITE_TEMPLATE.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/permissions.rs",
+        "byte_length": 5069
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/permissions__WRITABLE_ROOT_TEMPLATE.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/model_messages/permissions.rs",
+      "symbol": "WRITABLE_ROOT_TEMPLATE",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_model_messages_permissions_rs_writable_root_template",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/permissions__WRITABLE_ROOT_TEMPLATE.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/permissions.rs",
+        "byte_length": 5069
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/permissions__WRITABLE_ROOTS_TEMPLATE.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/model_messages/permissions.rs",
+      "symbol": "WRITABLE_ROOTS_TEMPLATE",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_model_messages_permissions_rs_writable_roots_template",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/permissions__WRITABLE_ROOTS_TEMPLATE.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages/permissions.rs",
+        "byte_length": 5069
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/model_messages__PERSISTENT_INSTRUCTIONS.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/model_messages.rs",
+      "symbol": "PERSISTENT_INSTRUCTIONS",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_model_messages_rs_persistent_instructions",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/model_messages__PERSISTENT_INSTRUCTIONS.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/model_messages.rs",
+        "byte_length": 12531
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/multi_agent_instructions__DEFAULT_MULTI_AGENT_V2_MODEL_OVERRIDE_USAGE_HINT_TEXT.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/multi_agent_instructions.rs",
+      "symbol": "DEFAULT_MULTI_AGENT_V2_MODEL_OVERRIDE_USAGE_HINT_TEXT",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_multi_agent_instructions_rs_default_multi_agent_v2_model_override_usage_hint_text",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/multi_agent_instructions__DEFAULT_MULTI_AGENT_V2_MODEL_OVERRIDE_USAGE_HINT_TEXT.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/multi_agent_instructions.rs",
+        "byte_length": 4582
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/multi_agent_instructions__DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/multi_agent_instructions.rs",
+      "symbol": "DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_multi_agent_instructions_rs_default_multi_agent_v2_shared_usage_hint_text",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/multi_agent_instructions__DEFAULT_MULTI_AGENT_V2_SHARED_USAGE_HINT_TEXT.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/multi_agent_instructions.rs",
+        "byte_length": 4582
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/multi_agent_instructions__DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/multi_agent_instructions.rs",
+      "symbol": "DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_multi_agent_instructions_rs_default_multi_agent_v2_wait_agent_usage_hint_text",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/multi_agent_instructions__DEFAULT_MULTI_AGENT_V2_WAIT_AGENT_USAGE_HINT_TEXT.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/multi_agent_instructions.rs",
+        "byte_length": 4582
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/realtime__BACKEND_PROMPT.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/realtime.rs",
+      "symbol": "BACKEND_PROMPT",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_realtime_rs_backend_prompt",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/realtime__BACKEND_PROMPT.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/realtime.rs",
+        "byte_length": 274
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/realtime__END_INSTRUCTIONS.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/realtime.rs",
+      "symbol": "END_INSTRUCTIONS",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_realtime_rs_end_instructions",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/realtime__END_INSTRUCTIONS.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/realtime.rs",
+        "byte_length": 274
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/realtime__START_INSTRUCTIONS.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/realtime.rs",
+      "symbol": "START_INSTRUCTIONS",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_realtime_rs_start_instructions",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/realtime__START_INSTRUCTIONS.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/realtime.rs",
+        "byte_length": 274
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/review_exit__REVIEW_EXIT_INTERRUPTED_TEMPLATE_TEXT.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/review_exit.rs",
+      "symbol": "REVIEW_EXIT_INTERRUPTED_TEMPLATE_TEXT",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_review_exit_rs_review_exit_interrupted_template_text",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/review_exit__REVIEW_EXIT_INTERRUPTED_TEMPLATE_TEXT.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/review_exit.rs",
+        "byte_length": 1291
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/review_exit__REVIEW_EXIT_SUCCESS_TEMPLATE_TEXT.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/review_exit.rs",
+      "symbol": "REVIEW_EXIT_SUCCESS_TEMPLATE_TEXT",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_review_exit_rs_review_exit_success_template_text",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/review_exit__REVIEW_EXIT_SUCCESS_TEMPLATE_TEXT.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/review_exit.rs",
+        "byte_length": 1291
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/review_request__REVIEW_PROMPT.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/src/review_request.rs",
+      "symbol": "REVIEW_PROMPT",
+      "canonical_selector": "instructions.registered.codex_rs_prompts_src_review_request_rs_review_prompt",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/review_request__REVIEW_PROMPT.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/src/review_request.rs",
+        "byte_length": 7344
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/prompts__templates__compact__summary_prefix.md",
+      "kind": "file",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/templates/compact/summary_prefix.md",
+      "symbol": null,
+      "canonical_selector": "instructions.registered.codex_rs_prompts_templates_compact_summary_prefix_md_summary_prefix_md",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "bundled_file",
+      "role": "static",
+      "override_permission": "file_only",
+      "export_policy": "original_bytes",
+      "destination": "registered/prompts__templates__compact__summary_prefix.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/compact/summary_prefix.md",
+        "byte_length": 399
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/prompts__templates__permissions__approved_prefixes.md",
+      "kind": "file",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/templates/permissions/approved_prefixes.md",
+      "symbol": null,
+      "canonical_selector": "instructions.registered.codex_rs_prompts_templates_permissions_approved_prefixes_md_approved_prefixes_md",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "bundled_file",
+      "role": "static",
+      "override_permission": "file_only",
+      "export_policy": "original_bytes",
+      "destination": "registered/prompts__templates__permissions__approved_prefixes.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/permissions/approved_prefixes.md",
+        "byte_length": 108
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/prompts__templates__realtime__realtime_end.md",
+      "kind": "file",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/templates/realtime/realtime_end.md",
+      "symbol": null,
+      "canonical_selector": "instructions.registered.codex_rs_prompts_templates_realtime_realtime_end_md_realtime_end_md",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "bundled_file",
+      "role": "static",
+      "override_permission": "file_only",
+      "export_policy": "original_bytes",
+      "destination": "registered/prompts__templates__realtime__realtime_end.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/realtime/realtime_end.md",
+        "byte_length": 223
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/prompts__templates__review__exit_interrupted.xml",
+      "kind": "file",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/templates/review/exit_interrupted.xml",
+      "symbol": null,
+      "canonical_selector": "instructions.registered.codex_rs_prompts_templates_review_exit_interrupted_xml_exit_interrupted_xml",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "bundled_file",
+      "role": "static",
+      "override_permission": "file_only",
+      "export_policy": "original_bytes",
+      "destination": "registered/prompts__templates__review__exit_interrupted.xml",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/review/exit_interrupted.xml",
+        "byte_length": 264
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/prompts__templates__review__exit_success.xml",
+      "kind": "file",
+      "config_bindings": [],
+      "source": "codex-rs/prompts/templates/review/exit_success.xml",
+      "symbol": null,
+      "canonical_selector": "instructions.registered.codex_rs_prompts_templates_review_exit_success_xml_exit_success_xml",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "bundled_file",
+      "role": "static",
+      "override_permission": "file_only",
+      "export_policy": "original_bytes",
+      "destination": "registered/prompts__templates__review__exit_success.xml",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/prompts/templates/review/exit_success.xml",
+        "byte_length": 247
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/protocol__src__prompts__base_instructions__default.md",
+      "kind": "file",
+      "config_bindings": [],
+      "source": "codex-rs/protocol/src/prompts/base_instructions/default.md",
+      "symbol": null,
+      "canonical_selector": "instructions.registered.codex_rs_protocol_src_prompts_base_instructions_default_md_default_md",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "bundled_file",
+      "role": "static",
+      "override_permission": "file_only",
+      "export_policy": "original_bytes",
+      "destination": "registered/protocol__src__prompts__base_instructions__default.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/protocol/src/prompts/base_instructions/default.md",
+        "byte_length": 20903
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    }
+  ],
   "dynamic_bindings": [
     {
       "path": [
@@ -1366,6 +4135,15 @@
       ],
       "kind": "file_path",
       "notes": "Exact full tool description only; never parameters, arguments, results, or status text."
+    },
+    {
+      "path": [
+        "instruction_overrides",
+        "inline",
+        "<selector>"
+      ],
+      "kind": "inline_string",
+      "notes": "Canonical selector text; file-backed selectors take precedence when both are configured."
     }
   ],
   "exclusions": [
@@ -1394,5 +4172,154 @@
     "permissions.approval_policy_on_failure_instructions_file": "The current upstream approval enum no longer has OnFailure.",
     "review.exit_success_instructions_file": "History/status text is intentionally not overridable.",
     "review.exit_interrupted_instructions_file": "History/status text is intentionally not overridable."
-  }
+  },
+  "native_bindings": [
+    {
+      "selector": "native.model_instructions_file",
+      "canonical_selector": "native.model_instructions_file",
+      "aliases": [
+        "model_instructions"
+      ],
+      "actual_config_key": "model_instructions_file",
+      "binding_kind": "file_path",
+      "source_kind": "native_configuration",
+      "source": null,
+      "source_symbol": null,
+      "role": "model",
+      "override_permission": "native_file",
+      "export_policy": "excluded",
+      "destination": null,
+      "operator_authored": true,
+      "placeholder": false,
+      "exclusion_reason": "Native top-level configuration is resolved from the user file at runtime; no bundled source is fabricated.",
+      "notes": "Compatibility alias retains the native top-level namespace."
+    },
+    {
+      "selector": "native.subagent_developer_instructions",
+      "canonical_selector": "native.subagent_developer_instructions",
+      "aliases": [
+        "subagent_developer_instructions_file"
+      ],
+      "actual_config_key": "features.multi_agent_v2.subagent_developer_instructions",
+      "binding_kind": "file_path",
+      "source_kind": "native_configuration",
+      "source": null,
+      "source_symbol": null,
+      "role": "subagent",
+      "override_permission": "native_file",
+      "export_policy": "excluded",
+      "destination": null,
+      "operator_authored": true,
+      "placeholder": false,
+      "exclusion_reason": "Multi-agent feature configuration is resolved from the user file at runtime; no bundled source is fabricated.",
+      "notes": "Compatibility alias retains the multi-agent feature namespace."
+    }
+  ],
+  "inventory_contract": {
+    "selector_field": "canonical_selector",
+    "configuration_field": "actual_config_key",
+    "export_policies": [
+      "original_bytes",
+      "source_reference_only",
+      "excluded"
+    ],
+    "source_identity_fields": [
+      "source_identity.path",
+      "source_identity.byte_length"
+    ]
+  },
+  "scanner_exclusions": [
+    {
+      "pattern": "codex-rs/codex-api/src/endpoint/realtime_websocket/methods_common.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/codex-api/src/endpoint/realtime_websocket/methods_v2.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/codex-mcp/src/tools.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/core/src/mcp_tool_call.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/core/src/tools/handlers/mcp.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/core/src/tools/handlers/new_context_window.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/core/src/tools/handlers/plan.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/core/src/tools/handlers/view_image.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/core/src/tools/network_approval.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/core/templates/review/history_message_completed.md",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/core/templates/review/history_message_interrupted.md",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/ext/multi-env-copy-file/src/tool.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/external-agent-migration/src/memory_import.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/guardian-context/src/transcript.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/guardian-context/src/transcript_record.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/guardian-context/src/trusted_skills.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/guardian-context/src/trusted_tool.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/memories/write/templates/memories/stage_one_input.md",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/memories/write/templates/memories/stage_one_input_v2.md",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/protocol/src/permissions.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/protocol/src/review_format.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/tui/src/app/thread_goal_actions.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/tui/src/goal_files.rs",
+      "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    }
+  ]
 }

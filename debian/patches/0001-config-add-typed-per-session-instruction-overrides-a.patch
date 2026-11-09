@@ -1,29 +1,8 @@
-From 7f929b45832fec0bcf41008c95a022a75a5871ec Mon Sep 17 00:00:00 2001
-From: Fork patch maintenance <fork-maintenance@localhost>
-Date: Wed, 30 Sep 2026 18:52:18 +0000
-Subject: [PATCH 1/6] config: add typed per-session instruction overrides and
- sparse catalog selection
-
----
- codex-rs/config/src/config_toml.rs            |   3 +
- codex-rs/config/src/instruction_overrides.rs  | 490 ++++++++++++++++++
- codex-rs/config/src/lib.rs                    |   1 +
- codex-rs/core/config.schema.json              | 403 +++++++++++++-
- codex-rs/models-manager/src/config.rs         |   1 +
- codex-rs/models-manager/src/model_info.rs     |  16 +
- .../models-manager/src/model_info_tests.rs    |  47 ++
- codex-rs/prompts/src/instruction_overrides.rs | 231 +++++++++
- .../src/instruction_overrides_tests.rs        |  24 +
- 9 files changed, 1215 insertions(+), 1 deletion(-)
- create mode 100644 codex-rs/config/src/instruction_overrides.rs
- create mode 100644 codex-rs/prompts/src/instruction_overrides.rs
- create mode 100644 codex-rs/prompts/src/instruction_overrides_tests.rs
-
 diff --git a/codex-rs/config/src/config_toml.rs b/codex-rs/config/src/config_toml.rs
-index 9915de6b40cb46e207a363af4c7abd02e0c46d43..8888f5d80cb50bce991892638cfc814b1db2b461 100644
+index ed06a95fd7..619b82470c 100644
 --- a/codex-rs/config/src/config_toml.rs
 +++ b/codex-rs/config/src/config_toml.rs
-@@ -251,6 +251,9 @@ pub struct ConfigToml {
+@@ -255,6 +255,9 @@ pub struct ConfigToml {
      #[serde(default)]
      pub developer_instructions: Option<String>,
  
@@ -35,10 +14,10 @@ index 9915de6b40cb46e207a363af4c7abd02e0c46d43..8888f5d80cb50bce991892638cfc814b
  
 diff --git a/codex-rs/config/src/instruction_overrides.rs b/codex-rs/config/src/instruction_overrides.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7798fb141b5dc6df1bf8672588f82cf4abed5a6f
+index 0000000000..208f3a5539
 --- /dev/null
 +++ b/codex-rs/config/src/instruction_overrides.rs
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,498 @@
 +//! Operator-authored prompt files. These change text, never permissions or tool schemas.
 +use codex_utils_absolute_path::AbsolutePathBuf;
 +use schemars::JsonSchema;
@@ -51,6 +30,10 @@ index 0000000000000000000000000000000000000000..7798fb141b5dc6df1bf8672588f82cf4
 +#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
 +#[serde(deny_unknown_fields)]
 +pub struct InstructionOverridesToml {
++    /// Inline selector values. File-backed selectors take precedence when both
++    /// forms name the same canonical instruction surface.
++    #[serde(default)]
++    pub inline: BTreeMap<String, String>,
 +    pub system_instructions_file: Option<AbsolutePathBuf>,
 +    pub developer_instructions_file: Option<AbsolutePathBuf>,
 +    pub operator_instructions_file: Option<AbsolutePathBuf>,
@@ -204,6 +187,7 @@ index 0000000000000000000000000000000000000000..7798fb141b5dc6df1bf8672588f82cf4
 +#[serde(deny_unknown_fields)]
 +pub struct InstructionOverrideTuiToml {
 +    pub init_instructions_file: Option<AbsolutePathBuf>,
++    pub thread_title_instructions_file: Option<AbsolutePathBuf>,
 +}
 +
 +#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
@@ -472,6 +456,9 @@ index 0000000000000000000000000000000000000000..7798fb141b5dc6df1bf8672588f82cf4
 +            if let Some(path) = &group.init_instructions_file {
 +                paths.push(("tui.init_instructions_file".to_owned(), path));
 +            }
++            if let Some(path) = &group.thread_title_instructions_file {
++                paths.push(("tui.thread_title_instructions_file".to_owned(), path));
++            }
 +        }
 +        if let Some(group) = &self.memory {
 +            if let Some(path) = &group.stage_one_system_instructions_file {
@@ -530,10 +517,10 @@ index 0000000000000000000000000000000000000000..7798fb141b5dc6df1bf8672588f82cf4
 +    }
 +}
 diff --git a/codex-rs/config/src/lib.rs b/codex-rs/config/src/lib.rs
-index d90d57ae87741550e77995fd8846d5c76736f1e8..d3bdff40108fb8e6e119a01965dda17191e80123 100644
+index 6bff2b4f88..3717df5389 100644
 --- a/codex-rs/config/src/lib.rs
 +++ b/codex-rs/config/src/lib.rs
-@@ -18,6 +18,7 @@ mod guardian;
+@@ -20,6 +20,7 @@ mod guardian;
  mod hook_config;
  mod host_name;
  mod in_app_browser_requirements;
@@ -542,10 +529,10 @@ index d90d57ae87741550e77995fd8846d5c76736f1e8..d3bdff40108fb8e6e119a01965dda171
  pub mod loader;
  mod marketplace_edit;
 diff --git a/codex-rs/core/config.schema.json b/codex-rs/core/config.schema.json
-index 6aaa39c3f540bb2dc2ce36f2c8f1af6935742f8f..c1a867095520a0c9c4bd4d0260b3a15f9d073d03 100644
+index dabd2be17d..2ed452e65f 100644
 --- a/codex-rs/core/config.schema.json
 +++ b/codex-rs/core/config.schema.json
-@@ -2234,6 +2234,399 @@
+@@ -2711,6 +2711,408 @@
        },
        "type": "object"
      },
@@ -871,6 +858,9 @@ index 6aaa39c3f540bb2dc2ce36f2c8f1af6935742f8f..c1a867095520a0c9c4bd4d0260b3a15f
 +      "properties": {
 +        "init_instructions_file": {
 +          "$ref": "#/definitions/AbsolutePathBuf"
++        },
++        "thread_title_instructions_file": {
++          "$ref": "#/definitions/AbsolutePathBuf"
 +        }
 +      },
 +      "type": "object"
@@ -899,6 +889,12 @@ index 6aaa39c3f540bb2dc2ce36f2c8f1af6935742f8f..c1a867095520a0c9c4bd4d0260b3a15f
 +        },
 +        "guardian": {
 +          "$ref": "#/definitions/InstructionOverrideGuardianToml"
++        },
++        "inline": {
++          "additionalProperties": {
++            "type": "string"
++          },
++          "type": "object"
 +        },
 +        "memory": {
 +          "$ref": "#/definitions/InstructionOverrideMemoryToml"
@@ -945,7 +941,7 @@ index 6aaa39c3f540bb2dc2ce36f2c8f1af6935742f8f..c1a867095520a0c9c4bd4d0260b3a15f
      "KeybindingsSpec": {
        "anyOf": [
          {
-@@ -7343,6 +7736,14 @@
+@@ -8647,6 +9049,14 @@
        "description": "Whether to inject the `<permissions instructions>` developer block.",
        "type": "boolean"
      },
@@ -960,7 +956,7 @@ index 6aaa39c3f540bb2dc2ce36f2c8f1af6935742f8f..c1a867095520a0c9c4bd4d0260b3a15f
      "instructions": {
        "description": "System instructions.",
        "type": "string"
-@@ -7729,4 +8130,4 @@
+@@ -9034,4 +9444,4 @@
    },
    "title": "ConfigToml",
    "type": "object"
@@ -968,7 +964,7 @@ index 6aaa39c3f540bb2dc2ce36f2c8f1af6935742f8f..c1a867095520a0c9c4bd4d0260b3a15f
 \ No newline at end of file
 +}
 diff --git a/codex-rs/models-manager/src/config.rs b/codex-rs/models-manager/src/config.rs
-index 79ac9bcff10605c934b6daec640583776fad5bb0..fee4564d17a37f3b57d40ce885b28b867e2fc674 100644
+index 79ac9bcff1..fee4564d17 100644
 --- a/codex-rs/models-manager/src/config.rs
 +++ b/codex-rs/models-manager/src/config.rs
 @@ -7,6 +7,7 @@ pub struct ModelsManagerConfig {
@@ -980,7 +976,7 @@ index 79ac9bcff10605c934b6daec640583776fad5bb0..fee4564d17a37f3b57d40ce885b28b86
      pub model_catalog: Option<ModelsResponse>,
  }
 diff --git a/codex-rs/models-manager/src/model_info.rs b/codex-rs/models-manager/src/model_info.rs
-index 88ade7cfcf0c6d5c94c35c167ca01dc150b974c5..7ff1e4d39167c096e695f3e2f5e6849497097de7 100644
+index ca242dac85..da354c2dd1 100644
 --- a/codex-rs/models-manager/src/model_info.rs
 +++ b/codex-rs/models-manager/src/model_info.rs
 @@ -43,6 +43,8 @@ pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig)
@@ -992,7 +988,7 @@ index 88ade7cfcf0c6d5c94c35c167ca01dc150b974c5..7ff1e4d39167c096e695f3e2f5e68494
      if let Some(base_instructions) = &config.base_instructions {
          let model_messages = model.model_messages.get_or_insert_default();
          model_messages.instructions_template = Some(base_instructions.clone());
-@@ -56,6 +58,20 @@ pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig)
+@@ -55,6 +57,20 @@ pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig)
          *instructions_template = strip_personality_section(std::mem::take(instructions_template));
      }
  
@@ -1014,10 +1010,10 @@ index 88ade7cfcf0c6d5c94c35c167ca01dc150b974c5..7ff1e4d39167c096e695f3e2f5e68494
  }
  
 diff --git a/codex-rs/models-manager/src/model_info_tests.rs b/codex-rs/models-manager/src/model_info_tests.rs
-index 891d896e94abf7353fffe3868519951c2951434b..76da48e599613ef82fbf5eeb960a6795a2540e40 100644
+index a4a84ec23e..cffcc2092e 100644
 --- a/codex-rs/models-manager/src/model_info_tests.rs
 +++ b/codex-rs/models-manager/src/model_info_tests.rs
-@@ -276,3 +276,50 @@ fn model_context_window_uses_model_value_without_override() {
+@@ -279,3 +279,50 @@ fn model_context_window_uses_model_value_without_override() {
  
      assert_eq!(updated, model);
  }
@@ -1068,12 +1064,24 @@ index 891d896e94abf7353fffe3868519951c2951434b..76da48e599613ef82fbf5eeb960a6795
 +    codex_prompts::InstructionOverrides::default().apply_to_model(&mut model);
 +    assert_eq!(model, expected);
 +}
+diff --git a/codex-rs/prompts/Cargo.toml b/codex-rs/prompts/Cargo.toml
+index faf6be294f..f834542471 100644
+--- a/codex-rs/prompts/Cargo.toml
++++ b/codex-rs/prompts/Cargo.toml
+@@ -22,6 +22,7 @@ codex-guardian-context = { workspace = true }
+ codex-protocol = { workspace = true }
+ codex-utils-absolute-path = { workspace = true }
+ codex-utils-template = { workspace = true }
++sha2 = { workspace = true }
+ tracing = { workspace = true }
+ 
+ [dev-dependencies]
 diff --git a/codex-rs/prompts/src/instruction_overrides.rs b/codex-rs/prompts/src/instruction_overrides.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a4866deb403b9ec6d67f35ce34725bad2fdff66a
+index 0000000000..9f151f3db2
 --- /dev/null
 +++ b/codex-rs/prompts/src/instruction_overrides.rs
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,276 @@
 +//! Immutable, per-session operator prompt text. No process-global state or filesystem access.
 +use codex_protocol::openai_models::ApprovalMessages;
 +use codex_protocol::openai_models::AutoReviewMessages;
@@ -1083,34 +1091,61 @@ index 0000000000000000000000000000000000000000..a4866deb403b9ec6d67f35ce34725bad
 +use codex_protocol::openai_models::MultiAgentModeMessages;
 +use codex_protocol::openai_models::MultiAgentRoleMessages;
 +use codex_protocol::openai_models::PermissionMessages;
++use sha2::{Digest, Sha256};
 +use std::collections::BTreeMap;
 +use std::fmt;
 +use std::sync::Arc;
 +
-+#[derive(Clone, Default, PartialEq, Eq)]
-+pub struct InstructionOverrides(Arc<BTreeMap<String, String>>);
++#[derive(Clone, PartialEq, Eq)]
++pub struct InstructionOverrides {
++    values: Arc<BTreeMap<String, String>>,
++    hash: Arc<str>,
++}
++
++impl Default for InstructionOverrides {
++    fn default() -> Self {
++        Self::from_values(BTreeMap::new())
++    }
++}
 +
 +impl fmt::Debug for InstructionOverrides {
 +    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 +        // This snapshot's Debug shows keys only, never the selected file contents.
-+        f.debug_struct("InstructionOverrides").field("keys", &self.0.keys()).finish()
++        f.debug_struct("InstructionOverrides").field("keys", &self.values.keys()).field("sha256", &self.hash).finish()
 +    }
 +}
 +
 +impl InstructionOverrides {
 +    pub fn from_values(values: BTreeMap<String, String>) -> Self {
-+        Self(Arc::new(values))
++        let values = values
++            .into_iter()
++            .map(|(key, value)| (canonical_selector(&key), value))
++            .collect::<BTreeMap<_, _>>();
++        let mut digest = Sha256::new();
++        for (key, value) in &values {
++            digest.update((key.len() as u64).to_be_bytes());
++            digest.update(key.as_bytes());
++            digest.update((value.len() as u64).to_be_bytes());
++            digest.update(value.as_bytes());
++        }
++        let hash = Arc::<str>::from(format!("{:x}", digest.finalize()));
++        Self { values: Arc::new(values), hash }
 +    }
 +
 +    pub fn get(&self, key: &str) -> Option<&str> {
-+        self.0.get(key).map(String::as_str)
++        self.values.get(&canonical_selector(key)).map(String::as_str)
++    }
++
++    /// Stable SHA-256 of the canonical selector/value map captured for a session.
++    pub fn sha256(&self) -> &str {
++        &self.hash
 +    }
 +
 +    /// Whether the registry needs any text-only adapters for this snapshot.
 +    pub fn has_runtime_tool_overrides(&self) -> bool {
-+        self.0.keys().any(|key| key.starts_with("tools.descriptions.")
-+            || key == "tools.request_user_input_instructions_file"
-+            || key == "tools.search_instructions_file")
++        self.values.keys().any(|key| key.starts_with("instructions.tools.descriptions.")
++            || key == "instructions.tools.request_user_input"
++            || key == "instructions.tools.search")
 +    }
 +
 +    /// Render only named steering-template tokens. Runtime values remain literal data.
@@ -1175,6 +1210,9 @@ index 0000000000000000000000000000000000000000..a4866deb403b9ec6d67f35ce34725bad
 +        }
 +        if let Some(value) = self.get("permissions.sandbox_mode_read_only_instructions_file") {
 +            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None }).read_only = Some(value.to_owned());
++        }
++        if let Some(value) = self.get("permissions.approved_prefixes_intro_instructions_file") {
++            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None }).approved_prefixes = Some(value.to_owned());
 +        }
 +        if let Some(value) = self.get("agents.root_instructions_file") {
 +            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().role.get_or_insert_with(|| MultiAgentRoleMessages { root: None, subagent: None }).root = Some(value.to_owned());
@@ -1284,6 +1322,21 @@ index 0000000000000000000000000000000000000000..a4866deb403b9ec6d67f35ce34725bad
 +    }
 +}
 +
++fn canonical_selector(key: &str) -> String {
++    if key.starts_with("instructions.") {
++        return key.to_owned();
++    }
++    match key {
++        "model_instructions_file" => "instructions.system".to_owned(),
++        "subagent_developer_instructions" => "instructions.agents.subagent".to_owned(),
++        _ if key.starts_with("tools.descriptions.") => format!("instructions.{key}"),
++        _ if key.ends_with("_instructions_file") => {
++            format!("instructions.{}", key.trim_end_matches("_instructions_file"))
++        }
++        _ => key.to_owned(),
++    }
++}
++
 +/// Single-pass substitution. Inserted runtime values are data and are never re-interpreted
 +/// as template syntax, even when they contain another supported placeholder.
 +pub fn replace_instruction_tokens(source: &str, values: &[(&str, &str)]) -> String {
@@ -1307,10 +1360,10 @@ index 0000000000000000000000000000000000000000..a4866deb403b9ec6d67f35ce34725bad
 +mod tests;
 diff --git a/codex-rs/prompts/src/instruction_overrides_tests.rs b/codex-rs/prompts/src/instruction_overrides_tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a6d8550a1f3d28264454a726a8215d76c97755f9
+index 0000000000..299d81cb9e
 --- /dev/null
 +++ b/codex-rs/prompts/src/instruction_overrides_tests.rs
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,43 @@
 +use super::*;
 +
 +#[test]
@@ -1327,6 +1380,25 @@ index 0000000000000000000000000000000000000000..a6d8550a1f3d28264454a726a8215d76
 +    assert_eq!(first.clone().get("system"), Some("operator-secret"));
 +    assert_eq!(other.get("system"), Some("different"));
 +    assert!(!format!("{first:?}").contains("operator-secret"));
++}
++
++#[test]
++fn snapshot_hash_is_deterministic_over_canonical_selectors() {
++    let first = InstructionOverrides::from_values(BTreeMap::from([
++        ("system_instructions_file".to_owned(), "system".to_owned()),
++        ("instructions.compact".to_owned(), "compact".to_owned()),
++    ]));
++    let second = InstructionOverrides::from_values(BTreeMap::from([
++        ("instructions.compact".to_owned(), "compact".to_owned()),
++        ("instructions.system".to_owned(), "system".to_owned()),
++    ]));
++    let changed = InstructionOverrides::from_values(BTreeMap::from([
++        ("instructions.compact".to_owned(), "changed".to_owned()),
++        ("instructions.system".to_owned(), "system".to_owned()),
++    ]));
++    assert_eq!(first.sha256(), second.sha256());
++    assert_ne!(first.sha256(), changed.sha256());
++    assert_eq!(first.get("instructions.system"), Some("system"));
 +}
 +
 +#[test]
