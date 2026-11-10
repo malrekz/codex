@@ -16,7 +16,9 @@ The series is applied in this order and each patch depends on the previous one:
 | `0004` | Project-scoped Markdown goals under `$CODEX_HOME/.goals/<project>`, filesystem-RPC wrappers, secure metadata/path checks, and the seven-action `/goal` menu. |
 | `0005` | Bounded `.prompt` discovery, draft-only prompt insertion, `/prompt` compatibility, `/init` instruction resolution, and current TUI composer coverage. |
 | `0006` | Current Bazel module and compiler-compatibility edits that remain absent from the supplied source tree. |
-| `0007` | Pins the Buck2 `allocative` and `allocative_derive` packages to the nightly-compatible upstream revision until a registry release contains the never-type alias fix. |
+| `0007` | Pins the Buck2 `allocative`/Starlark packages to one nightly-compatible upstream revision, including the matching `hashbrown` API. |
+| `0008` | Constrains `rama-error` to the `0.3.0-alpha.4` API generation used by the network proxy's other Rama crates when the disposable lock is regenerated. |
+| `0009` | Refreshes instruction-override catalog constructors with upstream protocol defaults so newly added message fields remain preserved. |
 
 The protected Bazel overlay restores the release Starlark archive rule and
 hermetic `dsymutil` shim before a Bazel reconciliation. `release-bins.txt` and
@@ -24,12 +26,25 @@ hermetic `dsymutil` shim before a Bazel reconciliation. `release-bins.txt` and
 discovered non-Windows Cargo binary; only the two Windows sandbox packages are
 excluded.
 
-Patch `0007` is applied only to the disposable patched checkout. The registry
+Patches `0007`, `0008`, and `0009` are applied only to the disposable patched checkout. The registry
 `allocative` 0.3.6 source emits both `Allocative for Infallible` and
 `Allocative for !` on nightly, while current Rust treats `Infallible` as the
-never type alias. The pinned Buck2 revision contains the compatible source, so
-the release workflow can retain its nightly default without editing the
-unpatched source checkout.
+never type alias. The selected Buck2 revision
+`9711293c6de502d50583cafb12e4a7b764094d3a` contains the compatible source and
+retains allocative's `bumpalo` 3.11.1 floor, which is compatible with the
+workspace's locked `bumpalo` 3.19.1. Its workspace macro dependencies also
+package requirements, so the disposable checkout regenerates its lockfile from
+the complete patched graph. The same revision carries Starlark's `hashbrown`
+0.17 pins, which keep its `HashTable` types compatible with allocative's
+implementations. A later Buck2 revision raised the bumpalo floor to 3.20.3 and
+is intentionally not selected. The release workflow can retain its nightly
+default without editing the unpatched source checkout. Patch `0008` keeps the
+pre-release Rama crates on one API generation: without the exact `rama-error`
+constraint, Cargo may select stable `rama-error` 0.3.0 for the alpha.4
+`rama-core`, which does not export the `OpaqueError` API that alpha.4 expects.
+Patch `0009` uses `Default` struct update syntax for approval and permission
+catalogs so upstream-added textual message fields remain initialized without
+discarding their defaults.
 
 Do not apply individual patches in isolation. A disposable archive of the
 upstream commit must pass strict zero-fuzz checks for every entry:
@@ -54,21 +69,19 @@ ${REPO_ROOT}/.mcr/completed/config.schema.json
 
 The instruction bytes are read from the patched `${CHECKOUT_DIR}`; only the
 completed output is published into the unpatched repository that ran `make`.
-Cargo metadata is refreshed without `--locked` after the optional version
-override, first with `--offline` and then with registry access if the local
-cache cannot resolve the manifest. `Cargo.lock` may change inside the
-disposable checkout. The active source checkout is never modified by that
-refresh, and the next Makefile build starts from a newly recreated release
-checkout.
+The disposable checkout's `codex-rs/Cargo.lock` is removed before Cargo
+metadata is refreshed once without `--locked` after the optional version
+override. Cargo reuses cached registry and Git data and downloads only inputs
+that are missing from the persistent cache. The generated `Cargo.lock` remains
+inside the disposable checkout; the active source checkout is never modified,
+and the next Makefile build starts from a newly recreated release checkout.
 
-The validation run for this maintenance task intentionally did not invoke
-`make build`: Rust compilation, Cargo build/test, `rustc`, `rustup` compilation,
-Bazel compilation, and Rust binary execution were deliberately skipped. The
-`make build` workflow itself remains the full release workflow and reaches schema
-generation and compilation only after the completed export and source contracts.
-Its ordering is tested with a fake pipeline, and the exporter and inventory are
-validated with Python tests. A target release host must perform its own approved
-Rust/Bazel build after reviewing the patches.
+The no-build validation suite uses strict patch application, source contracts,
+Python/SQLite checks, inventory/export tests, and fake pipeline fixtures; it does
+not claim a Rust or Bazel release result. The production `make build` workflow
+remains the full release workflow and reaches schema generation and compilation
+only after the completed export and source contracts. A target release host
+must perform its own approved Rust/Bazel build after reviewing the patches.
 
 ## Instruction resolution and export
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Fork patch maintenance <fork-maintenance@localhost>
 Date: Mon, 09 Nov 2026 18:00:00 +0000
-Subject: [PATCH 4/6] goals: persist project-scoped Markdown goals and expose TUI actions
+Subject: [PATCH 4/7] goals: persist project-scoped Markdown goals and expose TUI actions
 
 Project goals are stored below `$CODEX_HOME/.goals/<canonical-project>` with
 validated metadata, bounded Markdown bodies, and filesystem RPC checks. The
@@ -10,7 +10,7 @@ thread pause, resume, edit, and inline goal commands remain available.
 
 ---
 diff --git a/codex-rs/ext/goal/src/extension.rs b/codex-rs/ext/goal/src/extension.rs
-index bdc75350c32da5ae18274a046b230e5339e1230e..adf7adad76fb075c5a6da1a23005fdb303328758 100644
+index 0f2f07f89f072aa4cd9e2a8cf1b0bed35a34e291..6e61772c429b1dfc7c08b2394a7c4215378997b5 100644
 --- a/codex-rs/ext/goal/src/extension.rs
 +++ b/codex-rs/ext/goal/src/extension.rs
 @@ -47,7 +47,7 @@ use crate::runtime::GoalRuntimeConfig;
@@ -43,21 +43,21 @@ index ccd091affce4646394f7c6e41f84b2153feb6654..a725e48bebbeecb18e67d2fe053bf673
  
  mod accounting;
 diff --git a/codex-rs/ext/goal/src/runtime.rs b/codex-rs/ext/goal/src/runtime.rs
-index 8744473a073c17219da85f017cadbdea428d205f..0b670e154bb34818e531749de3b5232ae42ada56 100644
+index e966119be6f4f14326b0c88dcd1ad2e3e048a0e9..3e7b42ce5eae1524df3f91136d8a846304f1452f 100644
 --- a/codex-rs/ext/goal/src/runtime.rs
 +++ b/codex-rs/ext/goal/src/runtime.rs
-@@ -18,8 +18,8 @@ use crate::analytics::GoalAnalytics;
+@@ -16,8 +16,8 @@ use crate::analytics::GoalAnalytics;
  use crate::analytics::GoalEventAttribution;
  use crate::events::GoalEventEmitter;
  use crate::metrics::GoalMetrics;
--use crate::steering::continuation_steering_item;
+-use crate::steering::continuation_request;
 -use crate::steering::objective_updated_steering_item;
-+use crate::steering::continuation_steering_item_with_overrides;
++use crate::steering::continuation_request_with_overrides;
 +use crate::steering::objective_updated_steering_item_with_overrides;
  use crate::tool::protocol_goal_from_state;
  use tokio::sync::Semaphore;
  use tokio::sync::SemaphorePermit;
-@@ -88,6 +88,15 @@ impl std::fmt::Debug for GoalRuntimeHandle {
+@@ -86,6 +86,15 @@ impl std::fmt::Debug for GoalRuntimeHandle {
  }
  
  impl GoalRuntimeHandle {
@@ -73,23 +73,26 @@ index 8744473a073c17219da85f017cadbdea428d205f..0b670e154bb34818e531749de3b5232a
      pub(crate) fn new(
          thread_id: ThreadId,
          state_dbs: Arc<codex_state::StateRuntime>,
-@@ -235,7 +244,8 @@ impl GoalRuntimeHandle {
+@@ -233,7 +242,11 @@ impl GoalRuntimeHandle {
                          .mark_idle_goal_active(goal.goal_id.clone());
                  }
                  if objective_changed {
 -                    let item = objective_updated_steering_item(&protocol_goal_from_state(goal));
 +                    let overrides = self.instruction_overrides().await;
-+                    let item = objective_updated_steering_item_with_overrides(&protocol_goal_from_state(goal), &overrides);
++                    let item = objective_updated_steering_item_with_overrides(
++                        &protocol_goal_from_state(goal),
++                        &overrides,
++                    );
                      self.inject_active_turn_steering(item).await;
                  }
                  self.continue_if_idle().await?;
-@@ -482,9 +492,11 @@ impl GoalRuntimeHandle {
+@@ -480,9 +493,11 @@ impl GoalRuntimeHandle {
              .get::<TurnStartOptions>()
              .map(|options| options.as_ref().clone())
              .unwrap_or_default();
--        let item = continuation_steering_item(
+-        let request = continuation_request(
 +        let config = thread.config().await;
-+        let item = continuation_steering_item_with_overrides(
++        let request = continuation_request_with_overrides(
              &protocol_goal_from_state(goal),
 -            thread.config().await.update_plan_enabled,
 +            config.update_plan_enabled,
@@ -98,15 +101,17 @@ index 8744473a073c17219da85f017cadbdea428d205f..0b670e154bb34818e531749de3b5232a
  
          match thread
 diff --git a/codex-rs/ext/goal/src/steering.rs b/codex-rs/ext/goal/src/steering.rs
-index 4e623e69b6bbe7e0d84afcee8d5d85cec9a4bfff..7aaac2648cc126cc0780c594571174528bc3aa32 100644
+index ad2e45f05bce780a69c601dba7bc74d62a32506b..5a93b50d14bb5e89ffaac12930e1635c164509fa 100644
 --- a/codex-rs/ext/goal/src/steering.rs
 +++ b/codex-rs/ext/goal/src/steering.rs
-@@ -1,3 +1,4 @@
+@@ -1,5 +1,6 @@
+ use codex_core::TurnInput;
+ use codex_core::TurnInputRequest;
 +use codex_core::config::InstructionOverrides;
  use codex_core::context::ContextualUserFragment;
  use codex_core::context::InternalContextSource;
  use codex_core::context::InternalModelContextFragment;
-@@ -42,19 +43,35 @@ fn parse_embedded_template(source: &str, template_name: &str) -> Template {
+@@ -46,21 +47,54 @@ fn parse_embedded_template(source: &str, template_name: &str) -> Template {
      }
  }
  
@@ -116,7 +121,10 @@ index 4e623e69b6bbe7e0d84afcee8d5d85cec9a4bfff..7aaac2648cc126cc0780c59457117452
 +    budget_limit_steering_item_with_overrides(goal, &InstructionOverrides::default())
  }
  
-+pub(crate) fn budget_limit_steering_item_with_overrides(goal: &ThreadGoal, overrides: &InstructionOverrides) -> ResponseItem {
++pub(crate) fn budget_limit_steering_item_with_overrides(
++    goal: &ThreadGoal,
++    overrides: &InstructionOverrides,
++) -> ResponseItem {
 +    goal_context_input_item(budget_limit_prompt(goal, overrides))
 +}
 +
@@ -126,52 +134,75 @@ index 4e623e69b6bbe7e0d84afcee8d5d85cec9a4bfff..7aaac2648cc126cc0780c59457117452
 +    objective_updated_steering_item_with_overrides(goal, &InstructionOverrides::default())
 +}
 +
-+pub(crate) fn objective_updated_steering_item_with_overrides(goal: &ThreadGoal, overrides: &InstructionOverrides) -> ResponseItem {
++pub(crate) fn objective_updated_steering_item_with_overrides(
++    goal: &ThreadGoal,
++    overrides: &InstructionOverrides,
++) -> ResponseItem {
 +    goal_context_input_item(objective_updated_prompt(goal, overrides))
-+}
-+
-+#[cfg(test)]
-+pub(crate) fn continuation_steering_item(goal: &ThreadGoal, update_plan_enabled: bool) -> ResponseItem {
-+    continuation_steering_item_with_overrides(goal, update_plan_enabled, &InstructionOverrides::default())
  }
  
--pub(crate) fn continuation_steering_item(
-+pub(crate) fn continuation_steering_item_with_overrides(
+ pub(crate) const GOAL_OBJECTIVE_CONTEXT: &str = "goal_objective";
+ 
++#[cfg(test)]
+ pub(crate) fn continuation_request(
      goal: &ThreadGoal,
      update_plan_enabled: bool,
+ ) -> TurnInputRequest {
+-    let steering = goal_context_input_item(continuation_prompt(goal, update_plan_enabled));
++    continuation_request_with_overrides(
++        goal,
++        update_plan_enabled,
++        &InstructionOverrides::default(),
++    )
++}
++
++pub(crate) fn continuation_request_with_overrides(
++    goal: &ThreadGoal,
++    update_plan_enabled: bool,
 +    overrides: &InstructionOverrides,
- ) -> ResponseItem {
--    goal_context_input_item(continuation_prompt(goal, update_plan_enabled))
-+    goal_context_input_item(continuation_prompt(goal, update_plan_enabled, overrides))
- }
- 
- fn goal_context_input_item(prompt: String) -> ResponseItem {
-@@ -64,7 +81,7 @@ fn goal_context_input_item(prompt: String) -> ResponseItem {
++) -> TurnInputRequest {
++    let steering = goal_context_input_item(continuation_prompt(
++        goal,
++        update_plan_enabled,
++        overrides,
++    ));
+     TurnInputRequest::new(TurnInput::ResponseItem(steering)).with_additional_context(
+         [(
+             GOAL_OBJECTIVE_CONTEXT.to_owned(),
+@@ -77,7 +111,12 @@ fn goal_context_input_item(prompt: String) -> ResponseItem {
      ))
  }
  
 -fn continuation_prompt(goal: &ThreadGoal, update_plan_enabled: bool) -> String {
-+fn continuation_prompt(goal: &ThreadGoal, update_plan_enabled: bool, overrides: &InstructionOverrides) -> String {
-     let objective = escape_xml_text(&goal.objective);
++fn continuation_prompt(
++    goal: &ThreadGoal,
++    update_plan_enabled: bool,
++    overrides: &InstructionOverrides,
++) -> String {
++    let objective = escape_xml_text(&goal.objective);
      let tokens_used = goal.tokens_used.to_string();
      let token_budget = goal
-@@ -76,6 +93,15 @@ fn continuation_prompt(goal: &ThreadGoal, update_plan_enabled: bool) -> String {
+         .token_budget
+@@ -88,6 +127,18 @@ fn continuation_prompt(goal: &ThreadGoal, update_plan_enabled: bool) -> String {
          .map(|budget| (budget - goal.tokens_used).max(0).to_string())
          .unwrap_or_else(|| "unbounded".to_string());
  
-+    if let Some(prompt) = overrides.render("goals.continuation_instructions_file", &[
-+        ("objective", objective.as_str()),
-+        ("tokens_used", tokens_used.as_str()),
-+        ("token_budget", token_budget.as_str()),
-+        ("remaining_tokens", remaining_tokens.as_str()),
-+    ]) {
++    if let Some(prompt) = overrides.render(
++        "goals.continuation_instructions_file",
++        &[
++            ("objective", objective.as_str()),
++            ("tokens_used", tokens_used.as_str()),
++            ("token_budget", token_budget.as_str()),
++            ("remaining_tokens", remaining_tokens.as_str()),
++        ],
++    ) {
 +        return prompt;
 +    }
 +
      let template = if update_plan_enabled {
          &*CONTINUATION_PROMPT_TEMPLATE
      } else {
-@@ -93,7 +119,7 @@ fn continuation_prompt(goal: &ThreadGoal, update_plan_enabled: bool) -> String {
+@@ -104,7 +155,7 @@ fn continuation_prompt(goal: &ThreadGoal, update_plan_enabled: bool) -> String {
          })
  }
  
@@ -180,23 +211,26 @@ index 4e623e69b6bbe7e0d84afcee8d5d85cec9a4bfff..7aaac2648cc126cc0780c59457117452
      let objective = escape_xml_text(&goal.objective);
      let time_used_seconds = goal.time_used_seconds.to_string();
      let tokens_used = goal.tokens_used.to_string();
-@@ -102,6 +128,15 @@ fn budget_limit_prompt(goal: &ThreadGoal) -> String {
+@@ -113,6 +164,18 @@ fn budget_limit_prompt(goal: &ThreadGoal) -> String {
          .map(|budget| budget.to_string())
          .unwrap_or_else(|| "none".to_string());
  
-+    if let Some(prompt) = overrides.render("goals.budget_limit_instructions_file", &[
-+        ("objective", objective.as_str()),
-+        ("time_used_seconds", time_used_seconds.as_str()),
-+        ("tokens_used", tokens_used.as_str()),
-+        ("token_budget", token_budget.as_str()),
-+    ]) {
++    if let Some(prompt) = overrides.render(
++        "goals.budget_limit_instructions_file",
++        &[
++            ("objective", objective.as_str()),
++            ("time_used_seconds", time_used_seconds.as_str()),
++            ("tokens_used", tokens_used.as_str()),
++            ("token_budget", token_budget.as_str()),
++        ],
++    ) {
 +        return prompt;
 +    }
 +
      BUDGET_LIMIT_PROMPT_TEMPLATE
          .render([
              ("objective", objective.as_str()),
-@@ -114,7 +149,7 @@ fn budget_limit_prompt(goal: &ThreadGoal) -> String {
+@@ -125,7 +188,7 @@ fn budget_limit_prompt(goal: &ThreadGoal) -> String {
          })
  }
  
@@ -205,16 +239,19 @@ index 4e623e69b6bbe7e0d84afcee8d5d85cec9a4bfff..7aaac2648cc126cc0780c59457117452
      let objective = escape_xml_text(&goal.objective);
      let tokens_used = goal.tokens_used.to_string();
      let (token_budget, remaining_tokens) = match goal.token_budget {
-@@ -125,6 +160,15 @@ fn objective_updated_prompt(goal: &ThreadGoal) -> String {
+@@ -136,6 +199,18 @@ fn objective_updated_prompt(goal: &ThreadGoal) -> String {
          None => ("none".to_string(), "unknown".to_string()),
      };
  
-+    if let Some(prompt) = overrides.render("goals.objective_updated_instructions_file", &[
-+        ("objective", objective.as_str()),
-+        ("tokens_used", tokens_used.as_str()),
-+        ("token_budget", token_budget.as_str()),
-+        ("remaining_tokens", remaining_tokens.as_str()),
-+    ]) {
++    if let Some(prompt) = overrides.render(
++        "goals.objective_updated_instructions_file",
++        &[
++            ("objective", objective.as_str()),
++            ("tokens_used", tokens_used.as_str()),
++            ("token_budget", token_budget.as_str()),
++            ("remaining_tokens", remaining_tokens.as_str()),
++        ],
++    ) {
 +        return prompt;
 +    }
 +
@@ -222,10 +259,10 @@ index 4e623e69b6bbe7e0d84afcee8d5d85cec9a4bfff..7aaac2648cc126cc0780c59457117452
          .render([
              ("objective", objective.as_str()),
 diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event_dispatch.rs
-index 3881aacea926f53fcaa99413ea80803300ed143d..82105c142dd54e2d1792623d3eedfecc7a686f10 100644
+index 13c4ed103ad2d05b0feb60eef1f1c93b410bfde5..fbab73a4d80175a2146df166e229582155c28cbf 100644
 --- a/codex-rs/tui/src/app/event_dispatch.rs
 +++ b/codex-rs/tui/src/app/event_dispatch.rs
-@@ -2086,6 +2086,51 @@ impl App {
+@@ -2087,6 +2087,51 @@ impl App {
              AppEvent::OpenThreadGoalMenu { thread_id } => {
                  self.open_thread_goal_menu(app_server, thread_id).await;
              }
@@ -624,7 +661,7 @@ index 166e090109271b234fb719f87cdd33e8874fe8c3..d32c7f846d4076e09407e3a010e3f047
      app_server: &mut AppServerSession,
      output_dir: Option<goal_files::GoalFilePath>,
 diff --git a/codex-rs/tui/src/app_event.rs b/codex-rs/tui/src/app_event.rs
-index 07f509dfb16a6a91c58eeddb40f436b828b924e6..780fcab2983064fbf97e3658826be04b0c55d12d 100644
+index a60bfdafa4897bb7537e60046a45d3db373b893f..9c8c67eb92b0e2691567ba772f34d7422461e7f4 100644
 --- a/codex-rs/tui/src/app_event.rs
 +++ b/codex-rs/tui/src/app_event.rs
 @@ -61,6 +61,7 @@ use crate::chatwidget::ThreadUsageOutcome;
@@ -635,7 +672,7 @@ index 07f509dfb16a6a91c58eeddb40f436b828b924e6..780fcab2983064fbf97e3658826be04b
  use codex_app_server_protocol::AskForApproval;
  use codex_config::types::ApprovalsReviewer;
  use codex_features::Feature;
-@@ -867,6 +868,44 @@ pub(crate) enum AppEvent {
+@@ -880,6 +881,44 @@ pub(crate) enum AppEvent {
          thread_id: Option<ThreadId>,
      },
  
@@ -951,10 +988,10 @@ index e8bfa62b23241230c931fce4dde3462d4515f7e4..f674544815780a27b7d5267043a07b47
          if self
              .thread_id
 diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
-index 115f0835c2c07a8dfb09e412d5d07dab8c4fbb9c..af17242575709981285d09505715eb475108c8e3 100644
+index 2d124a4f3b97a5ca2fe202aaf7b76dbfc9dd7cb4..507b25e49030f07dc9da7a03214ed3e4c471effd 100644
 --- a/codex-rs/tui/src/lib.rs
 +++ b/codex-rs/tui/src/lib.rs
-@@ -160,6 +160,7 @@ mod get_git_diff;
+@@ -161,6 +161,7 @@ mod get_git_diff;
  mod git_action_directives;
  mod goal_display;
  mod goal_files;

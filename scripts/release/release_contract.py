@@ -122,6 +122,9 @@ def validate_instruction_inventory(
     for index, exclusion in enumerate(scanner_exclusions):
         if not isinstance(exclusion, dict) or not isinstance(exclusion.get("pattern"), str) or not exclusion.get("pattern") or not isinstance(exclusion.get("reason"), str) or not exclusion.get("reason"):
             raise ValueError(f"{inventory_path} scanner_exclusions[{index}] requires pattern and reason")
+        symbol = exclusion.get("symbol")
+        if symbol is not None and (not isinstance(symbol, str) or not symbol):
+            raise ValueError(f"{inventory_path} scanner_exclusions[{index}].symbol must be a non-empty string when present")
 
     seen_binding_paths: dict[tuple[str, ...], str] = {}
     for asset in assets_by_section["override_assets"]:

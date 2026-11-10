@@ -1,0 +1,16 @@
+diff --git a/codex-rs/network-proxy/Cargo.toml b/codex-rs/network-proxy/Cargo.toml
+--- a/codex-rs/network-proxy/Cargo.toml
++++ b/codex-rs/network-proxy/Cargo.toml
+@@ -44,6 +44,12 @@
+ tracing = { workspace = true }
+ tracing-subscriber = { workspace = true, features = ["env-filter"] }
+ url = { workspace = true }
++# Keep Rama's pre-release crates on one API generation. Their broad
++# 0.3.0-alpha.4 requirements otherwise permit stable helper crates, whose
++# APIs are incompatible with the alpha.4 consumers.
++rama-error = { version = "=0.3.0-alpha.4" }
++rama-macros = { version = "=0.3.0-alpha.4" }
++rama-utils = { version = "=0.3.0-alpha.4" }
+ rama-core = { version = "=0.3.0-alpha.4" }
+ rama-http = { version = "=0.3.0-alpha.4" }
+ rama-http-backend = { version = "=0.3.0-alpha.4", features = ["tls"] }

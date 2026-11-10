@@ -659,17 +659,11 @@ refresh_cargo_metadata() {
   local toolchain="$2"
 
   info "Refreshing Cargo.lock and dependency metadata in the disposable checkout"
-  if ! run_with_release_rust "${toolchain}" cargo metadata \
-      --manifest-path "${manifest_path}" \
-      --format-version 1 \
-      --offline \
-      >/dev/null; then
-    info "Offline Cargo metadata refresh failed; retrying with registry access"
-    run_with_release_rust "${toolchain}" cargo metadata \
-      --manifest-path "${manifest_path}" \
-      --format-version 1 \
-      >/dev/null
-  fi
+  reset_disposable_cargo_lock "${manifest_path}"
+  run_with_release_rust "${toolchain}" cargo metadata \
+    --manifest-path "${manifest_path}" \
+    --format-version 1 \
+    >/dev/null
 }
 
 write_build_manifest() {

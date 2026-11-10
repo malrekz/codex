@@ -261,7 +261,7 @@ def check_linker(env: dict[str, str], rustc: str | None = None) -> None:
                 rustc, "--edition=2024", "--crate-name=codex_linker_probe", "--target", TARGET,
                 *inherited_flags(env), "-Copt-level=3", "-Clto=thin", "-Ccodegen-units=1",
                 "-Cembed-bitcode=yes", str(source), "-o", str(work / "rust"),
-            ], env, timeout=180)
+            ], env, timeout=120)
             verify_elf(work / "rust", selection["backend"], env)
 
 

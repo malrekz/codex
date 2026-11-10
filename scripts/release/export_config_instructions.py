@@ -688,15 +688,23 @@ def _inventory_entries(inventory: dict[str, Any]) -> Iterable[dict[str, Any]]:
         pattern = exclusion.get("pattern")
         if not isinstance(pattern, str) or not pattern:
             _fail("inventory scanner_exclusions requires a pattern")
-        selector = "excluded.scanner." + pattern.replace("/", ".").replace(" ", "_")
-        yield {
+        symbol = exclusion.get("symbol")
+        if symbol is not None and (not isinstance(symbol, str) or not symbol):
+            _fail("inventory scanner_exclusions symbol must be a non-empty string when present")
+        surface = pattern if symbol is None else f"{pattern}::{symbol}"
+        selector = "excluded.scanner." + surface.replace("/", ".").replace(" ", "_").replace(":", "_")
+        entry = {
             "selector": selector,
             "aliases": [],
             "source_kind": "classified_scanner_exclusion",
             "export_policy": "excluded",
             "exclusion_reason": exclusion.get("reason", "classified as excluded"),
-            "surface": pattern,
+            "surface": surface,
         }
+        if symbol is not None:
+            entry["source"] = pattern
+            entry["source_symbol"] = symbol
+        yield entry
 
 
 def load_inventory(path: Path) -> dict[str, Any]:

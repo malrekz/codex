@@ -36,7 +36,8 @@ keys = ("RUSTUP_TOOLCHAIN", "RELEASE_RUST_TOOLCHAIN", "CARGO_BUILD_TARGET",
         "CARGO_HOME", "CARGO_TARGET_DIR", "RUSTUP_HOME", "RUSTC_WRAPPER",
         "CARGO_BUILD_RUSTC_WRAPPER", "SCCACHE_DIR", "SSH_AUTH_SOCK")
 record = {"tool": name, "args": sys.argv[1:], "cwd": os.getcwd(),
-          "env": {key: os.environ.get(key) for key in keys}}
+          "env": {key: os.environ.get(key) for key in keys},
+          "cargo_lock_exists": pathlib.Path(os.getcwd(), "codex-rs/Cargo.lock").exists()}
 with open(os.environ["FAKE_CALL_LOG"], "a", encoding="utf-8") as stream:
     stream.write(json.dumps(record) + "\n")
 print(json.dumps(record))
@@ -66,6 +67,8 @@ class RustToolchainTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="codex rust tools ")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        self.disk_cache = Path(tempfile.mkdtemp(prefix="codex-rust-cache-", dir="/var/tmp"))
+        self.addCleanup(shutil.rmtree, self.disk_cache, ignore_errors=True)
         self.repo = self.root / "repo"
         (self.repo / "codex-rs").mkdir(parents=True)
         (self.repo / "codex-rs/rust-toolchain.toml").write_text(
@@ -93,7 +96,7 @@ class RustToolchainTest(unittest.TestCase):
             PATH=str(self.ambient) + os.pathsep + os.defpath,
             FAKE_TOOL_BIN=str(self.bin),
             FAKE_CALL_LOG=str(self.log),
-            RELEASE_CACHE_ROOT=str(self.root / "cache"),
+            RELEASE_CACHE_ROOT=str(self.disk_cache),
             RELEASE_LINKER="system",
             RUSTUP_TOOLCHAIN="nightly",
             RUSTC="/ambient/nightly/rustc",
@@ -261,6 +264,12 @@ class RustToolchainTest(unittest.TestCase):
         self.assertEqual(record["args"][record["args"].index("--target") + 1], TARGET)
         self.assertIn("codex-write-config-schema", record["args"])
 
+    def test_build_metadata_refresh_uses_one_registry_capable_call(self) -> None:
+        source = (ROOT / "scripts/release/build-codex.sh").read_text(encoding="utf-8")
+        function = source[source.index("refresh_cargo_metadata() {"):source.index("write_build_manifest() {")]
+        self.assertEqual(function.count("cargo metadata"), 1)
+        self.assertNotIn("--offline", function)
+
     def install_reconcile_fixture(self) -> None:
         # Only reconciliation is stubbed; run_in_reconciled_worktree.sh and its
         # metadata/command execution and cleanup are the actual release scripts.
@@ -276,7 +285,7 @@ shutil.copytree(repo / "codex-rs", worktree / "codex-rs")
 (worktree / "codex-rs/Cargo.lock").write_text('version = 4\n', encoding='utf-8')
 ''')
 
-    def test_reconciled_metadata_refresh_and_final_command_are_both_pinned(self) -> None:
+    def test_reconciled_metadata_refresh_runs_once_and_final_command_is_pinned(self) -> None:
         self.install_reconcile_fixture()
         result = subprocess.run(
             [str(self.scripts / "run_in_reconciled_worktree.sh"), "cargo", "check"],
@@ -284,13 +293,13 @@ shutil.copytree(repo / "codex-rs", worktree / "codex-rs")
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual(len(calls), 3)
-        self.assertIn("--offline", calls[0]["args"])
-        self.assertNotIn("--offline", calls[1]["args"])
-        self.assertEqual(calls[2]["args"], ["check"])
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("--offline", calls[0]["args"])
+        self.assertFalse(calls[0]["cargo_lock_exists"])
+        self.assertEqual(calls[1]["args"], ["check"])
         for record in calls:
             self.assert_pinned(record)
-        self.assertEqual(list((self.root / "cache").glob("reconcile-run.*")), [])
+        self.assertEqual(list(self.disk_cache.glob("reconcile-run.*")), [])
 
     def test_reconciled_command_failure_and_cleanup(self) -> None:
         self.install_reconcile_fixture()
@@ -299,7 +308,7 @@ shutil.copytree(repo / "codex-rs", worktree / "codex-rs")
             env=self.env, encoding="utf-8", capture_output=True, check=False,
         )
         self.assertEqual(result.returncode, 101, result.stderr)
-        self.assertEqual(list((self.root / "cache").glob("reconcile-run.*")), [])
+        self.assertEqual(list(self.disk_cache.glob("reconcile-run.*")), [])
 
 
 if __name__ == "__main__":

@@ -79,13 +79,29 @@ def inventory_index(inventory: dict[str, Any]) -> tuple[set[str], set[tuple[str,
         if isinstance(exclusion, dict):
             pattern = exclusion.get("pattern") or exclusion.get("surface")
             reason = exclusion.get("reason")
+            symbol = exclusion.get("symbol")
             if isinstance(pattern, str) and isinstance(reason, str):
-                classifications.append({"pattern": pattern, "reason": reason})
+                if symbol is not None and not isinstance(symbol, str):
+                    raise ValueError("inventory scanner exclusion symbol must be a string")
+                classification = {"pattern": pattern, "reason": reason}
+                if isinstance(symbol, str) and symbol:
+                    classification["symbol"] = symbol
+                classifications.append(classification)
     return sources, symbols, classifications
 
 
-def classified(relative: str, classifications: list[dict[str, str]]) -> bool:
-    return any(fnmatch.fnmatch(relative, item["pattern"]) or item["pattern"] in relative for item in classifications)
+def classified(
+    relative: str,
+    classifications: list[dict[str, str]],
+    symbol: str | None = None,
+) -> bool:
+    for item in classifications:
+        item_symbol = item.get("symbol")
+        if item_symbol is not None and item_symbol != symbol:
+            continue
+        if fnmatch.fnmatch(relative, item["pattern"]) or item["pattern"] in relative:
+            return True
+    return False
 
 
 def resolve_include(source: Path, include: str, repo_root: Path) -> str | None:
@@ -121,7 +137,7 @@ def scan(repo_root: Path, inventory_path: Path) -> dict[str, Any]:
         for symbol in CONST_NAME.findall(text):
             if symbol.endswith(("PROMPT", "INSTRUCTIONS", "DESCRIPTION", "TEXT", "MESSAGE", "PREFIX", "SUFFIX", "GUIDANCE", "TEMPLATE")):
                 key = (relative_source, symbol)
-                if key not in registered_symbols and key not in seen and not classified(relative_source, classifications):
+                if key not in registered_symbols and key not in seen and not classified(relative_source, classifications, symbol):
                     seen.add(key)
                     findings.append({"kind": "const", "source": relative_source, "symbol": symbol})
     for source in sorted(repo_root.rglob("*.md")):

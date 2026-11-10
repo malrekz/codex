@@ -28,13 +28,9 @@ refresh_cargo_metadata() {
   local manifest_path="$1"
 
   [ -f "${manifest_path}" ] || return 0
-  if ! "${RUST_RUNNER[@]}" -- cargo metadata \
-    --manifest-path "${manifest_path}" --format-version 1 --offline \
-    >/dev/null 2>&1; then
-    printf 'INFO: offline metadata refresh failed; retrying with registry access\n' >&2
-    "${RUST_RUNNER[@]}" -- cargo metadata \
-      --manifest-path "${manifest_path}" --format-version 1 >/dev/null
-  fi
+  reset_disposable_cargo_lock "${manifest_path}"
+  "${RUST_RUNNER[@]}" -- cargo metadata \
+    --manifest-path "${manifest_path}" --format-version 1 >/dev/null
 }
 
 WORKTREE_DIR="$(create_release_scratch_dir "reconcile-run")"
@@ -56,7 +52,7 @@ trap cleanup EXIT INT TERM
 
 cd -- "${WORKTREE_DIR}"
 RUST_RUNNER=(python3 "${WORKTREE_DIR}/scripts/release/rust_toolchain.py" --repo-root "${WORKTREE_DIR}")
-# Report a toolchain error once, before the offline/online metadata fallback.
+# Report a toolchain error once before metadata refresh and the requested command.
 "${RUST_RUNNER[@]}" --check
 if [ -f codex-rs/Cargo.toml ]; then
   refresh_cargo_metadata "${WORKTREE_DIR}/codex-rs/Cargo.toml"

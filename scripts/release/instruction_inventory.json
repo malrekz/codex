@@ -4320,6 +4320,11 @@
     {
       "pattern": "codex-rs/tui/src/goal_files.rs",
       "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/ext/goal/src/steering.rs",
+      "symbol": "GOAL_OBJECTIVE_CONTEXT",
+      "reason": "Protocol context-key constant for untrusted goal metadata; it is not model-facing instruction content."
     }
   ]
 }

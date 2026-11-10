@@ -5,3 +5,5 @@
 0005-tui-restore-bounded-prompt-picker-without-submitting.patch
 0006-build-rebase-remaining-compiler-and-Bazel-compatibil.patch
 0007-build-pin-nightly-compatible-allocative-after-never-type-alias.patch
+0008-build-pin-rama-error-alpha-compatible-with-network-proxy.patch
+0009-core-refresh-instruction-override-catalog-defaults.patch

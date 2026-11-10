@@ -10,6 +10,7 @@ PATCH_SERIES_FILE="${PATCH_SERIES_FILE:-${PATCH_RELEASE_DIR}/series}"
 RELEASE_VERIFY_DIR="${RELEASE_VERIFY_DIR:-patches/release}"
 RELEASE_CONTRACT_HELPER="${RELEASE_CONTRACT_HELPER:-${REPO_ROOT}/scripts/release/release_contract.py}"
 RELEASE_PROTECTED_PATHS=(
+  "AGENTS.md"
   "AGENTS.override.md"
   ".gitlab-ci.yml"
   "Makefile"
@@ -76,6 +77,19 @@ run() {
     )
   else
     "$@"
+  fi
+}
+
+reset_disposable_cargo_lock() {
+  local manifest_path="$1"
+  local lock_path
+
+  lock_path="$(dirname -- "${manifest_path}")/Cargo.lock"
+  if [ -L "${lock_path}" ]; then
+    die "refusing to remove symlinked disposable Cargo.lock: ${lock_path}"
+  fi
+  if [ -e "${lock_path}" ]; then
+    run rm -- "${lock_path}"
   fi
 }
 

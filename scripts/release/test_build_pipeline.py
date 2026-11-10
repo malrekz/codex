@@ -173,8 +173,10 @@ else:
 
 
 def command(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+    # Agent test harnesses have a hard two-minute bound. Production release
+    # commands do not use this helper and are not subject to this timeout.
     return subprocess.run(args, encoding='utf-8', errors='backslashreplace',
-                          capture_output=True, check=False, timeout=180, **kwargs)
+                          capture_output=True, check=False, timeout=120, **kwargs)
 
 
 class BuildPipelineTest(unittest.TestCase):
@@ -193,7 +195,7 @@ class BuildPipelineTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         # Include uncommitted protected maintenance changes when run during
         # development; never copy changes in the upstream source tree.
-        for name in ('scripts/release', 'patches/release', 'debian', 'bazel'):
+        for name in ('AGENTS.md', 'scripts/release', 'patches/release', 'debian', 'bazel'):
             shutil.copytree(ROOT / name, repo / name, dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns('__pycache__'))
         for name in ('Makefile', '.bazelrc'):

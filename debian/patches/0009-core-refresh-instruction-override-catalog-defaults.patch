@@ -1,0 +1,40 @@
+diff --git a/codex-rs/prompts/src/instruction_overrides.rs b/codex-rs/prompts/src/instruction_overrides.rs
+--- a/codex-rs/prompts/src/instruction_overrides.rs
++++ b/codex-rs/prompts/src/instruction_overrides.rs
+@@ -107,28 +107,28 @@
+             model.model_messages.get_or_insert_default().collaboration_modes.get_or_insert_with(|| CollaborationModeMessages { default: None, plan: None }).plan = Some(value.to_owned());
+         }
+         if let Some(value) = self.get("permissions.approval_policy_never_instructions_file") {
+-            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None }).never = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None, ..Default::default() }).never = Some(value.to_owned());
+         }
+         if let Some(value) = self.get("permissions.approval_policy_unless_trusted_instructions_file") {
+-            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None }).unless_trusted = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None, ..Default::default() }).unless_trusted = Some(value.to_owned());
+         }
+         if let Some(value) = self.get("permissions.approval_policy_on_request_instructions_file") {
+-            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None }).on_request = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None, ..Default::default() }).on_request = Some(value.to_owned());
+         }
+         if let Some(value) = self.get("permissions.approval_policy_on_request_auto_review_instructions_file") {
+-            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None }).on_request_auto_review = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None, ..Default::default() }).on_request_auto_review = Some(value.to_owned());
+         }
+         if let Some(value) = self.get("permissions.sandbox_mode_danger_full_access_instructions_file") {
+-            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None }).danger_full_access = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None, ..Default::default() }).danger_full_access = Some(value.to_owned());
+         }
+         if let Some(value) = self.get("permissions.sandbox_mode_workspace_write_instructions_file") {
+-            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None }).workspace_write = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None, ..Default::default() }).workspace_write = Some(value.to_owned());
+         }
+         if let Some(value) = self.get("permissions.sandbox_mode_read_only_instructions_file") {
+-            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None }).read_only = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None, ..Default::default() }).read_only = Some(value.to_owned());
+         }
+         if let Some(value) = self.get("permissions.approved_prefixes_intro_instructions_file") {
+-            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None }).approved_prefixes = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None, ..Default::default() }).approved_prefixes = Some(value.to_owned());
+         }
+         if let Some(value) = self.get("agents.root_instructions_file") {
+             model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().role.get_or_insert_with(|| MultiAgentRoleMessages { root: None, subagent: None }).root = Some(value.to_owned());

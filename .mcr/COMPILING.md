@@ -65,18 +65,28 @@ The default build is optimized for a complete, fast release:
 | incremental compilation | disabled for release builds |
 | dependency mode | Cargo may refresh `Cargo.lock` in the disposable checkout |
 
-The wrapper refreshes metadata without `--locked`, trying `--offline` first and
-retrying with registry access when the local Cargo cache cannot resolve the
-updated manifest. The source checkout's lockfile is never changed by release
-reconciliation.
+The wrapper removes only the disposable checkout's `codex-rs/Cargo.lock` and
+refreshes metadata once without `--locked`. Cargo uses the persistent cache for
+packages already present and downloads only missing registry or Git inputs. The
+source checkout's lockfile is never changed by release reconciliation.
 
-The release patch series includes `0007`, which pins the Buck2 `allocative` and
+The release patch series includes `0007`, `0008`, and `0009`. Patch `0007` pins the Buck2 `allocative` and
 `allocative_derive` packages to a nightly-compatible upstream revision. The
 registry `allocative` 0.3.6 source declares overlapping implementations for
 `Infallible` and `!` when nightly enables its compatibility configuration;
-modern Rust treats `Infallible` as the never-type alias. This pin is applied in
-the disposable patched checkout and keeps the default nightly toolchain
-usable without modifying the unpatched source checkout.
+modern Rust treats `Infallible` as the never-type alias. The selected Buck2
+revision is `9711293c6de502d50583cafb12e4a7b764094d3a`; it retains the
+allocative `bumpalo` 3.11.1 floor, which is compatible with the locked 3.19.1
+workspace dependency. The same revision carries Starlark's `hashbrown` 0.17
+pins so its `HashTable` types match allocative's implementations. The
+disposable lock is regenerated from that complete patched graph. This pin is applied in the
+disposable patched checkout and keeps the default nightly toolchain usable
+without modifying the unpatched source checkout. Patch `0008` pins
+`rama-error` to `0.3.0-alpha.4` so Cargo cannot combine Rama alpha.4 crates
+with the incompatible stable 0.3.0 error API.
+Patch `0009` refreshes the instruction-override catalog constructors with
+upstream default fields so new approval and permission message fields remain
+preserved.
 
 The default linker selection does not assume a fixed LLVM version. It searches
 the absolute `PATH` for Clang, mold, and `ld.lld`; `auto` prefers mold and falls

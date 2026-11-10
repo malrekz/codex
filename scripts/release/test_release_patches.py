@@ -150,6 +150,34 @@ class ReleasePatchTests(unittest.TestCase):
         self.apply(patch)
         self.assertEqual(self.git("show", f":{REGISTRY}").stdout, before)
 
+    def test_allocative_and_starlark_pins_share_one_hashbrown_compatible_revision(self) -> None:
+        patch = self.before_patch("0007-")
+        revision = "9711293c6de502d50583cafb12e4a7b764094d3a"
+        data = patch.read_text(encoding="utf-8")
+        for package in (
+            "allocative",
+            "allocative_derive",
+            "starlark",
+            "starlark_derive",
+            "starlark_map",
+            "starlark_syntax",
+        ):
+            self.assertIn(
+                f'+{package} = {{ git = "https://github.com/facebook/buck2", '
+                f'rev = "{revision}", package = "{package}" }}',
+                data,
+            )
+        self.apply(patch)
+
+    def test_rama_error_pin_keeps_alpha4_network_proxy_graph_coherent(self) -> None:
+        patch = self.before_patch("0008-")
+        data = patch.read_text(encoding="utf-8")
+        self.assertIn(
+            '+rama-error = { version = "=0.3.0-alpha.4" }',
+            data,
+        )
+        self.apply(patch)
+
     def test_reintroduced_absorbed_hunk_fails_atomically(self) -> None:
         patch = self.before_patch("0006-")
         stale = (

@@ -1,5 +1,5 @@
 diff --git a/MODULE.bazel b/MODULE.bazel
-index e248f79ee6..d0bd6531db 100644
+index e513a2ddceca140ba2b366236d4ac387f1bd0fd5..b8032e0ec8d5589ee0681019c83a7f976c950fe8 100644
 --- a/MODULE.bazel
 +++ b/MODULE.bazel
 @@ -2,7 +2,7 @@ module(name = "codex")
@@ -9,22 +9,13 @@ index e248f79ee6..d0bd6531db 100644
 -bazel_dep(name = "platforms", version = "1.0.0")
 +bazel_dep(name = "platforms", version = "1.1.0")
  
- # Expose the public protobuf rules already used transitively by rules_rs.
- bazel_dep(name = "protobuf", version = "34.0.bcr.1", repo_name = "com_google_protobuf")
-@@ -145,7 +145,7 @@ use_repo(osx, "macos_sdk")
- 
- # Needed to disable xcode...
- bazel_dep(name = "apple_support", version = "2.1.0")
--bazel_dep(name = "rules_cc", version = "0.2.18")
-+bazel_dep(name = "rules_cc", version = "0.2.20")
- 
- # Windows voice jobs explicitly select the installed MSVC C toolchains.
- cc_configure = use_extension("@rules_cc//cc:extensions.bzl", "cc_configure_extension")
+ # Expose rules_rs's existing dependency for the openssl-sys replacement's SBOM.
+ bazel_dep(name = "package_metadata", version = "0.0.7")
 diff --git a/codex-rs/app-server/src/lib.rs b/codex-rs/app-server/src/lib.rs
-index b1e4d4e4a8..65b58f5f8c 100644
+index 7a2892b5984f815b1aaab59e584364b82f66e755..36fb2a571b27fbc764427fdb62f7cde477b05854 100644
 --- a/codex-rs/app-server/src/lib.rs
 +++ b/codex-rs/app-server/src/lib.rs
-@@ -1557,9 +1557,12 @@ fn test_user_config_file_from_env() -> Option<std::path::PathBuf> {
+@@ -1565,9 +1565,12 @@ fn test_user_config_file_from_env() -> Option<std::path::PathBuf> {
  }
  
  fn loader_overrides_with_test_user_config_file(
@@ -39,7 +30,7 @@ index b1e4d4e4a8..65b58f5f8c 100644
      if let Some(path) = test_user_config_file {
          let path = AbsolutePathBuf::from_absolute_path(path).map_err(|err| {
 diff --git a/codex-rs/app-server/src/main.rs b/codex-rs/app-server/src/main.rs
-index 9e527dea70..86131362b4 100644
+index 9e527dea7010411526fa139cb76bca84060f14a2..86131362b437e4b248b2fc22b91525fb6824f38b 100644
 --- a/codex-rs/app-server/src/main.rs
 +++ b/codex-rs/app-server/src/main.rs
 @@ -4,7 +4,6 @@ use clap::Parser;
@@ -70,7 +61,7 @@ index 9e527dea70..86131362b4 100644
          runtime_options.remote_control_startup_mode =
              match (remote_control, remote_control_disabled) {
 diff --git a/codex-rs/app-server/src/message_processor.rs b/codex-rs/app-server/src/message_processor.rs
-index 309d579403..54e97241b1 100644
+index 309d5794039b2a24ac7a934f6476c70dd3a937ab..54e97241b13917082eb97117e4008dc1a53ef469 100644
 --- a/codex-rs/app-server/src/message_processor.rs
 +++ b/codex-rs/app-server/src/message_processor.rs
 @@ -1289,7 +1289,7 @@ impl MessageProcessor {
@@ -101,10 +92,10 @@ index 309d579403..54e97241b1 100644
              }
              ClientRequest::ReviewStart { params, .. } => {
 diff --git a/codex-rs/cli/src/doctor.rs b/codex-rs/cli/src/doctor.rs
-index 87792d5f5d..48f7689a80 100644
+index ab43884ac83d15f6313822c0624bff15dc1d088e..23bc34a050bd7d81bcab59da0990df648b54b3fa 100644
 --- a/codex-rs/cli/src/doctor.rs
 +++ b/codex-rs/cli/src/doctor.rs
-@@ -4339,6 +4339,10 @@ mod tests {
+@@ -4355,6 +4355,10 @@ mod tests {
      fn read_probe_file_rejects_unreadable_file() {
          use std::os::unix::fs::PermissionsExt;
  
@@ -116,7 +107,7 @@ index 87792d5f5d..48f7689a80 100644
          std::fs::write(file.path(), "cert").expect("write temp file");
          let mut permissions = std::fs::metadata(file.path())
 diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
-index a1462ee2a3..f3c3c5f9cd 100644
+index 285c1222ec8e52970d67390bc5351fa6a8d060fa..dbc860af527bb101eb07c9aff13e5c024fa5cf27 100644
 --- a/codex-rs/cli/src/main.rs
 +++ b/codex-rs/cli/src/main.rs
 @@ -1,3 +1,5 @@
@@ -126,7 +117,7 @@ index a1462ee2a3..f3c3c5f9cd 100644
  use clap::CommandFactory;
  use clap::Parser;
 diff --git a/codex-rs/cloud-tasks/src/lib.rs b/codex-rs/cloud-tasks/src/lib.rs
-index 864e9e067c..4c41c25974 100644
+index 864e9e067c2578d08c5f2b01c405b4b060e4f386..4c41c259747494782a7e93608da68731d503c090 100644
 --- a/codex-rs/cloud-tasks/src/lib.rs
 +++ b/codex-rs/cloud-tasks/src/lib.rs
 @@ -15,6 +15,10 @@ use codex_cloud_tasks_client::TaskStatus;
@@ -141,7 +132,7 @@ index 864e9e067c..4c41c25974 100644
  use codex_login::CodexAuth;
  use codex_login::default_client::get_codex_user_agent;
 diff --git a/codex-rs/code-mode-runtime/src/session_runtime/mod.rs b/codex-rs/code-mode-runtime/src/session_runtime/mod.rs
-index 06224d5a72..f8da480dbf 100644
+index 06224d5a72989ef5464f6d789645652d85ef89d0..f8da480dbf84f82bb8d37745ca48c5dfb7857c50 100644
 --- a/codex-rs/code-mode-runtime/src/session_runtime/mod.rs
 +++ b/codex-rs/code-mode-runtime/src/session_runtime/mod.rs
 @@ -153,7 +153,7 @@ impl SessionRuntime {
@@ -154,7 +145,7 @@ index 06224d5a72..f8da480dbf 100644
              })
              .map(|cell_id| CellId::new(cell_id.to_string()))
 diff --git a/codex-rs/exec/src/main.rs b/codex-rs/exec/src/main.rs
-index 69d432acc0..6a35bb3184 100644
+index 69d432acc0908303dd44ff5371ecb5797c00d1d1..6a35bb3184e7a3a850f42928867b228e9400fda0 100644
 --- a/codex-rs/exec/src/main.rs
 +++ b/codex-rs/exec/src/main.rs
 @@ -1,6 +1,7 @@
@@ -167,7 +158,7 @@ index 69d432acc0..6a35bb3184 100644
  //! Entry-point for the `codex-exec` binary.
  //!
 diff --git a/codex-rs/external-agent-migration/src/mcp.rs b/codex-rs/external-agent-migration/src/mcp.rs
-index eb820ce247..46889af75a 100644
+index eb820ce247cd8642c64b997883636dd5b0e533f5..46889af75a4f5f827abf068fa7f5dc6403eaa8df 100644
 --- a/codex-rs/external-agent-migration/src/mcp.rs
 +++ b/codex-rs/external-agent-migration/src/mcp.rs
 @@ -222,7 +222,8 @@ fn mcp_server_toml_table(
@@ -190,7 +181,7 @@ index eb820ce247..46889af75a 100644
  
      Some(table)
 diff --git a/codex-rs/shell-command/src/bash.rs b/codex-rs/shell-command/src/bash.rs
-index ddd5807bfc..d092127c55 100644
+index ddd5807bfce5d1a54796e7a557b77d589be14d35..d092127c556a170970f0b7971d8fa25c3a46f495 100644
 --- a/codex-rs/shell-command/src/bash.rs
 +++ b/codex-rs/shell-command/src/bash.rs
 @@ -88,11 +88,8 @@ pub fn try_parse_word_only_commands_sequence(tree: &Tree, src: &str) -> Option<V
@@ -208,7 +199,7 @@ index ddd5807bfc..d092127c55 100644
      Some(commands)
  }
 diff --git a/codex-rs/tui/src/main.rs b/codex-rs/tui/src/main.rs
-index 1e5c8d2513..a73563dd24 100644
+index 1e5c8d2513d8422075c8dde16c82d8ef0f2c0047..a73563dd24c12fd1be6045c27a7ce6acf87829bb 100644
 --- a/codex-rs/tui/src/main.rs
 +++ b/codex-rs/tui/src/main.rs
 @@ -1,6 +1,7 @@
@@ -221,7 +212,7 @@ index 1e5c8d2513..a73563dd24 100644
  use clap::Parser;
  use codex_arg0::Arg0DispatchPaths;
 diff --git a/codex-rs/utils/stream-parser/src/inline_hidden_tag.rs b/codex-rs/utils/stream-parser/src/inline_hidden_tag.rs
-index 0e0d44b427..ccb08d8637 100644
+index 0e0d44b427b1efe75a0e87c252bf4ff9eabe2e21..ccb08d86377cb89e2adf7b5dcb3c961421996b1a 100644
 --- a/codex-rs/utils/stream-parser/src/inline_hidden_tag.rs
 +++ b/codex-rs/utils/stream-parser/src/inline_hidden_tag.rs
 @@ -92,7 +92,7 @@ where
