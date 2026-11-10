@@ -257,7 +257,7 @@ class RustToolchainTest(unittest.TestCase):
         record = json.loads(result.stdout)
         self.assert_pinned(record)
         self.assertEqual(record["cwd"], str(self.repo))
-        self.assertIn("--locked", record["args"])
+        self.assertNotIn("--locked", record["args"])
         self.assertEqual(record["args"][record["args"].index("--target") + 1], TARGET)
         self.assertIn("codex-write-config-schema", record["args"])
 
@@ -276,10 +276,10 @@ shutil.copytree(repo / "codex-rs", worktree / "codex-rs")
 (worktree / "codex-rs/Cargo.lock").write_text('version = 4\n', encoding='utf-8')
 ''')
 
-    def test_reconciled_metadata_and_final_command_are_both_pinned(self) -> None:
+    def test_reconciled_metadata_refresh_and_final_command_are_both_pinned(self) -> None:
         self.install_reconcile_fixture()
         result = subprocess.run(
-            [str(self.scripts / "run_in_reconciled_worktree.sh"), "cargo", "check", "--locked"],
+            [str(self.scripts / "run_in_reconciled_worktree.sh"), "cargo", "check"],
             env=self.env | {"FAKE_OFFLINE_FAIL": "1"}, encoding="utf-8", capture_output=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -287,7 +287,7 @@ shutil.copytree(repo / "codex-rs", worktree / "codex-rs")
         self.assertEqual(len(calls), 3)
         self.assertIn("--offline", calls[0]["args"])
         self.assertNotIn("--offline", calls[1]["args"])
-        self.assertEqual(calls[2]["args"], ["check", "--locked"])
+        self.assertEqual(calls[2]["args"], ["check"])
         for record in calls:
             self.assert_pinned(record)
         self.assertEqual(list((self.root / "cache").glob("reconcile-run.*")), [])

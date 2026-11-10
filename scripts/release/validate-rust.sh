@@ -28,16 +28,16 @@ cd codex-rs
 cargo_cmd=(python3 "${SCRIPT_DIR}/rust_toolchain.py" --repo-root "${REPO_ROOT}" -- cargo)
 python3 "${SCRIPT_DIR}/rust_toolchain.py" --repo-root "${REPO_ROOT}" --check --check-linker
 # Isolate the reported transitive dependency failure before the full checks.
-"${cargo_cmd[@]}" check --locked --target "${CARGO_BUILD_TARGET}" --lib -p allocative
-"${cargo_cmd[@]}" check --locked --target "${CARGO_BUILD_TARGET}" \
+"${cargo_cmd[@]}" check --target "${CARGO_BUILD_TARGET}" --lib -p allocative
+"${cargo_cmd[@]}" check --target "${CARGO_BUILD_TARGET}" \
   -p codex-cli -p codex-state -p codex-models-manager -p codex-prompts -p codex-config
 # Include integration tests as well as library tests for changed subsystems.
-"${cargo_cmd[@]}" test --locked --target "${CARGO_BUILD_TARGET}" \
+"${cargo_cmd[@]}" test --target "${CARGO_BUILD_TARGET}" \
   -p codex-config -p codex-prompts -p codex-models-manager -p codex-state \
   -p codex-memories-extension -p codex-memories-write -p codex-goal-extension -p codex-core -p codex-tui
 schema="$(mktemp "${CARGO_TARGET_DIR}/config-schema.XXXXXX.json")"
 trap 'rm -f -- "${schema}"' EXIT
-"${cargo_cmd[@]}" run --locked --target "${CARGO_BUILD_TARGET}" \
+"${cargo_cmd[@]}" run --target "${CARGO_BUILD_TARGET}" \
   -p codex-config-schema --bin codex-write-config-schema -- --out "${schema}"
 python3 - core/config.schema.json "${schema}" <<'PY'
 import json, sys
@@ -45,5 +45,5 @@ with open(sys.argv[1], encoding='utf-8') as a, open(sys.argv[2], encoding='utf-8
     if json.load(a) != json.load(b):
         raise SystemExit('config schema differs from Rust derivation; refresh the schema patch in a temporary checkout')
 PY
-"${cargo_cmd[@]}" build --locked --release --target "${CARGO_BUILD_TARGET}" -p codex-cli --bin codex
+"${cargo_cmd[@]}" build --release --target "${CARGO_BUILD_TARGET}" -p codex-cli --bin codex
 "${CARGO_TARGET_DIR}/${CARGO_BUILD_TARGET}/release/codex" --version

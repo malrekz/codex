@@ -63,7 +63,20 @@ The default build is optimized for a complete, fast release:
 | debug information | `none` |
 | codegen units | `1` |
 | incremental compilation | disabled for release builds |
-| dependency mode | `--locked` |
+| dependency mode | Cargo may refresh `Cargo.lock` in the disposable checkout |
+
+The wrapper refreshes metadata without `--locked`, trying `--offline` first and
+retrying with registry access when the local Cargo cache cannot resolve the
+updated manifest. The source checkout's lockfile is never changed by release
+reconciliation.
+
+The release patch series includes `0007`, which pins the Buck2 `allocative` and
+`allocative_derive` packages to a nightly-compatible upstream revision. The
+registry `allocative` 0.3.6 source declares overlapping implementations for
+`Infallible` and `!` when nightly enables its compatibility configuration;
+modern Rust treats `Infallible` as the never-type alias. This pin is applied in
+the disposable patched checkout and keeps the default nightly toolchain
+usable without modifying the unpatched source checkout.
 
 The default linker selection does not assume a fixed LLVM version. It searches
 the absolute `PATH` for Clang, mold, and `ld.lld`; `auto` prefers mold and falls
@@ -119,7 +132,6 @@ make package-build
 
 cargo build \
   --manifest-path codex-rs/Cargo.toml \
-  --locked \
   --target x86_64-unknown-linux-gnu \
   --release \
   -p codex-cli \
@@ -208,8 +220,8 @@ scripts/release/build-codex.sh \
 
 ## Cargo command assembled by the wrapper
 
-After the release checkout has been reconciled, the config schema has been
-generated, and locked dependencies have been fetched, the Cargo backend runs
+After the release checkout has been reconciled, Cargo has refreshed its lockfile
+and dependencies have been fetched, the Cargo backend runs
 this inner command. It is documentation of the command after bootstrap; do not
 run it as the first command in a fresh clone. The wrapper resolves the selected
 Cargo, rustc, and rustdoc through
@@ -225,7 +237,6 @@ cargo build \
   --exclude codex-windows-sandbox \
   --exclude codex-windows-sandbox-service \
   --release \
-  --locked \
   --target x86_64-unknown-linux-gnu \
   --jobs "${JOBS}" \
   --bin apply_patch \
@@ -294,7 +305,7 @@ The schema generator is run before the final Cargo build with the selected
 release toolchain:
 
 ```sh
-cargo run --locked \
+cargo run \
   --target x86_64-unknown-linux-gnu \
   --manifest-path codex-rs/Cargo.toml \
   -p codex-config-schema \
@@ -369,7 +380,7 @@ The wrapper performs these steps in order:
 7. Apply the requested workspace `VERSION`.
 8. Generate and validate the config schema, then copy the generated schema to
    `.mcr/completed/config.schema.json` in the invoking repository.
-9. Fetch locked dependencies and build every release binary with the selected
+9. Refresh the disposable checkout's lockfile, fetch dependencies, and build every release binary with the selected
    backend.
 10. Verify ELF/linker identity, stage binaries, and publish the archive.
 

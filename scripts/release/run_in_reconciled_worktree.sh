@@ -24,27 +24,16 @@ if [ "$#" -eq 0 ]; then
   exit 1
 fi
 
-verify_locked_metadata() {
+refresh_cargo_metadata() {
   local manifest_path="$1"
-  local lockfile_path
-  local before_hash
-  local after_hash
 
-  lockfile_path="$(dirname "${manifest_path}")/Cargo.lock"
-  [ -f "${lockfile_path}" ] || return 0
-
-  before_hash="$(sha256sum "${lockfile_path}" | awk '{print $1}')"
+  [ -f "${manifest_path}" ] || return 0
   if ! "${RUST_RUNNER[@]}" -- cargo metadata \
-    --manifest-path "${manifest_path}" --format-version 1 --locked --offline \
+    --manifest-path "${manifest_path}" --format-version 1 --offline \
     >/dev/null 2>&1; then
-    printf 'INFO: offline locked metadata failed; retrying with registry access\n' >&2
+    printf 'INFO: offline metadata refresh failed; retrying with registry access\n' >&2
     "${RUST_RUNNER[@]}" -- cargo metadata \
-      --manifest-path "${manifest_path}" --format-version 1 --locked >/dev/null
-  fi
-  after_hash="$(sha256sum "${lockfile_path}" | awk '{print $1}')"
-
-  if [ "${before_hash}" != "${after_hash}" ]; then
-    die "Cargo.lock changed during locked metadata validation"
+      --manifest-path "${manifest_path}" --format-version 1 >/dev/null
   fi
 }
 
@@ -70,6 +59,6 @@ RUST_RUNNER=(python3 "${WORKTREE_DIR}/scripts/release/rust_toolchain.py" --repo-
 # Report a toolchain error once, before the offline/online metadata fallback.
 "${RUST_RUNNER[@]}" --check
 if [ -f codex-rs/Cargo.toml ]; then
-  verify_locked_metadata "${WORKTREE_DIR}/codex-rs/Cargo.toml"
+  refresh_cargo_metadata "${WORKTREE_DIR}/codex-rs/Cargo.toml"
 fi
 "${RUST_RUNNER[@]}" -- "$@"

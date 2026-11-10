@@ -523,7 +523,7 @@ generate_config_schema_with_cargo() {
   info "Generating config schema with the pinned Cargo schema generator"
   (
     cd -- "${checkout_dir}"
-    run_with_release_rust "${RUST_CHANNEL}" cargo run --locked \
+    run_with_release_rust "${RUST_CHANNEL}" cargo run \
       --target "${RUST_TARGET}" \
       --manifest-path codex-rs/Cargo.toml \
       -p codex-config-schema --bin codex-write-config-schema \
@@ -654,24 +654,21 @@ raise SystemExit("workspace.package version not found")
 PY
 }
 
-verify_locked_metadata() {
+refresh_cargo_metadata() {
   local manifest_path="$1"
   local toolchain="$2"
-  local lockfile_path
-  local before_hash after_hash
 
-  lockfile_path="$(dirname "${manifest_path}")/Cargo.lock"
-  before_hash="$(sha256sum "${lockfile_path}" | awk '{print $1}')"
-
-  info "Verifying locked dependency metadata in the reusable checkout"
-  run_with_release_rust "${toolchain}" cargo metadata --locked \
-    --manifest-path "${manifest_path}" \
-    --format-version 1 \
-    >/dev/null
-
-  after_hash="$(sha256sum "${lockfile_path}" | awk '{print $1}')"
-  if [ "${before_hash}" != "${after_hash}" ]; then
-    die "Cargo.lock changed despite --locked; refusing to publish"
+  info "Refreshing Cargo.lock and dependency metadata in the disposable checkout"
+  if ! run_with_release_rust "${toolchain}" cargo metadata \
+      --manifest-path "${manifest_path}" \
+      --format-version 1 \
+      --offline \
+      >/dev/null; then
+    info "Offline Cargo metadata refresh failed; retrying with registry access"
+    run_with_release_rust "${toolchain}" cargo metadata \
+      --manifest-path "${manifest_path}" \
+      --format-version 1 \
+      >/dev/null
   fi
 }
 
@@ -1289,7 +1286,7 @@ RELEASE_BIN_LIST_FILE="${CACHE_ROOT}/release-bins.${BUILD_ID}.txt"
 printf '%s\n' "${RELEASE_BINS[@]}" > "${RELEASE_BIN_LIST_FILE}"
 
 if [ "${RUN_CARGO}" = "true" ]; then
-  verify_locked_metadata "${CHECKOUT_DIR}/codex-rs/Cargo.toml" "${RUST_CHANNEL}"
+  refresh_cargo_metadata "${CHECKOUT_DIR}/codex-rs/Cargo.toml" "${RUST_CHANNEL}"
   configure_cargo_rusty_v8_artifacts "${CHECKOUT_DIR}"
 fi
 
@@ -1321,9 +1318,8 @@ run python3 "${REPO_ROOT}/scripts/release/prepare_completed_output.py" \
 if [ "${RUN_CARGO}" = "true" ]; then
   # Cargo produces the archive payload in both/cargo modes. Its compiler flags
   # include the selected native target CPU by default.
-  info "Fetching locked Rust dependencies"
+  info "Fetching Rust dependencies using the refreshed Cargo.lock"
   run_with_release_rust "${RUST_CHANNEL}" cargo fetch \
-    --locked \
     --target "${RUST_TARGET}" \
     --manifest-path "${CHECKOUT_DIR}/codex-rs/Cargo.toml"
 
@@ -1334,7 +1330,6 @@ if [ "${RUN_CARGO}" = "true" ]; then
     --exclude codex-windows-sandbox
     --exclude codex-windows-sandbox-service
     --release
-    --locked
     --target "${RUST_TARGET}"
   )
   BUILD_CMD+=(--jobs "${CARGO_JOBS}")

@@ -19,7 +19,7 @@ RUST_BINARY ?= codex
 RUST_PROFILE ?= release
 RUST_TARGET ?= x86_64-unknown-linux-gnu
 RUST_TARGET_DIR ?= $(if $(strip $(CARGO_TARGET_DIR)),$(CARGO_TARGET_DIR),codex-rs/target)
-PACKAGE_CARGO_FLAGS ?= --manifest-path $(RUST_MANIFEST_PATH) --locked --target $(RUST_TARGET) --release -p $(RUST_PACKAGE) --bin $(RUST_BINARY)
+PACKAGE_CARGO_FLAGS ?= --manifest-path $(RUST_MANIFEST_PATH) --target $(RUST_TARGET) --release -p $(RUST_PACKAGE) --bin $(RUST_BINARY)
 PACKAGE_BINARY_PATH ?= $(RUST_TARGET_DIR)/$(RUST_TARGET)/$(RUST_PROFILE)/$(RUST_BINARY)
 
 RELEASE_BUILD_SCRIPT ?= $(REPO_ROOT)/scripts/release/build-codex.sh

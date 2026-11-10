@@ -16,12 +16,20 @@ The series is applied in this order and each patch depends on the previous one:
 | `0004` | Project-scoped Markdown goals under `$CODEX_HOME/.goals/<project>`, filesystem-RPC wrappers, secure metadata/path checks, and the seven-action `/goal` menu. |
 | `0005` | Bounded `.prompt` discovery, draft-only prompt insertion, `/prompt` compatibility, `/init` instruction resolution, and current TUI composer coverage. |
 | `0006` | Current Bazel module and compiler-compatibility edits that remain absent from the supplied source tree. |
+| `0007` | Pins the Buck2 `allocative` and `allocative_derive` packages to the nightly-compatible upstream revision until a registry release contains the never-type alias fix. |
 
 The protected Bazel overlay restores the release Starlark archive rule and
 hermetic `dsymutil` shim before a Bazel reconciliation. `release-bins.txt` and
 `bazel/release/BUILD.bazel` are checked as one contract containing every
 discovered non-Windows Cargo binary; only the two Windows sandbox packages are
 excluded.
+
+Patch `0007` is applied only to the disposable patched checkout. The registry
+`allocative` 0.3.6 source emits both `Allocative for Infallible` and
+`Allocative for !` on nightly, while current Rust treats `Infallible` as the
+never type alias. The pinned Buck2 revision contains the compatible source, so
+the release workflow can retain its nightly default without editing the
+unpatched source checkout.
 
 Do not apply individual patches in isolation. A disposable archive of the
 upstream commit must pass strict zero-fuzz checks for every entry:
@@ -46,6 +54,12 @@ ${REPO_ROOT}/.mcr/completed/config.schema.json
 
 The instruction bytes are read from the patched `${CHECKOUT_DIR}`; only the
 completed output is published into the unpatched repository that ran `make`.
+Cargo metadata is refreshed without `--locked` after the optional version
+override, first with `--offline` and then with registry access if the local
+cache cannot resolve the manifest. `Cargo.lock` may change inside the
+disposable checkout. The active source checkout is never modified by that
+refresh, and the next Makefile build starts from a newly recreated release
+checkout.
 
 The validation run for this maintenance task intentionally did not invoke
 `make build`: Rust compilation, Cargo build/test, `rustc`, `rustup` compilation,

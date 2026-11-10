@@ -1,0 +1,14 @@
+diff --git a/codex-rs/Cargo.toml b/codex-rs/Cargo.toml
+--- a/codex-rs/Cargo.toml
++++ b/codex-rs/Cargo.toml
+@@ -677,6 +677,10 @@
+ opt-level = 0
+ 
+ [patch.crates-io]
++# allocative 0.3.6 emits overlapping nightly impls after Rust aliases Infallible to !.
++# Keep the nightly-compatible upstream fix pinned until a registry release contains it.
++allocative = { git = "https://github.com/facebook/buck2", rev = "3fc66b7b8ea622257b7688d322674c8c700bcb54", package = "allocative" }
++allocative_derive = { git = "https://github.com/facebook/buck2", rev = "3fc66b7b8ea622257b7688d322674c8c700bcb54", package = "allocative_derive" }
+ # Uncomment to debug local changes.
+ # ratatui = { path = "../../ratatui" }
+ crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "ed1cdab335221515706178d68495bba2aed1924f" }

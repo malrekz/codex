@@ -36,6 +36,7 @@ class ExportPipelineOrderTests(unittest.TestCase):
         self.assertIn('--fresh-worktree', main)
         self.assertIn('--schema-source "${CONFIG_SCHEMA_PATH}"', main)
         self.assertIn('--backend "${COMP}"', main)
+        self.assertNotIn('--locked', main)
         self.assertNotIn('sync_generated_artifacts_back "${CHECKOUT_DIR}"', main)
 
     def test_fake_pipeline_records_export_before_contracts_schema_and_compilers(self) -> None:

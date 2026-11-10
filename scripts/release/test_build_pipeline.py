@@ -350,7 +350,7 @@ class BuildPipelineTest(unittest.TestCase):
             self.assertEqual(sum(flag.startswith('-Clink-arg=--ld-path=') for flag in flags), 1)
             self.assertEqual(record['env']['RUSTUP_TOOLCHAIN'], '1.95.0-x86_64-unknown-linux-gnu')
             self.assertEqual(record['env']['PYTHONSAFEPATH'], '1')
-            self.assertIn('--locked', record['args'])
+            self.assertNotIn('--locked', record['args'])
             self.assertEqual(record['env']['CARGO_TARGET_DIR'], str(cache / 'target'))
             manifest_arg = record['args'][record['args'].index('--manifest-path') + 1]
             manifest_path = Path(manifest_arg)

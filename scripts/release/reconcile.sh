@@ -110,7 +110,7 @@ generate_overlay_artifacts() {
       CARGO_INCREMENTAL=0 \
       CARGO_PROFILE_DEV_DEBUG="${schema_debug}" \
       python3 "${worktree_dir}/scripts/release/rust_toolchain.py" \
-      --repo-root "${worktree_dir}" -- cargo run --locked \
+      --repo-root "${worktree_dir}" -- cargo run \
       --target x86_64-unknown-linux-gnu --manifest-path codex-rs/Cargo.toml \
       -p codex-config-schema --bin codex-write-config-schema
   )
