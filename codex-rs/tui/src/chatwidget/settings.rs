@@ -254,7 +254,7 @@ impl ChatWidget {
     ) {
         // Account-update notifications are the identity boundary. The visible account fields can
         // be identical across two accounts, so always invalidate account-scoped requests and data.
-        self.model_popup_request_id = None;
+        self.dismiss_stale_model_picker();
         let api_key_changed = self.status_account_display == Some(StatusAccountDisplay::ApiKey)
             || status_account_display == Some(StatusAccountDisplay::ApiKey);
         self.invalidate_permission_discovery();
@@ -529,6 +529,10 @@ impl ChatWidget {
     fn apply_thread_settings(&mut self, mut settings: ThreadSettings) {
         self.invalidate_permission_discovery();
         let cwd_changed = self.config.cwd != settings.cwd;
+        if let Some(environments) = &settings.environments {
+            self.primary_environment_cwd =
+                crate::session_state::primary_environment_cwd(environments);
+        }
         self.apply_thread_settings_cwd(settings.cwd.clone());
         self.config.model_provider_id = settings.model_provider.clone();
         self.set_daybreak_enabled(self.daybreak_enabled);
@@ -576,6 +580,7 @@ impl ChatWidget {
         }
         settings.collaboration_mode.settings.model = settings.model;
         settings.collaboration_mode.settings.reasoning_effort = settings.effort;
+        self.thread_settings_confirmed = true;
         self.set_effective_collaboration_mode(settings.collaboration_mode);
         self.refresh_effective_service_tier();
         self.refresh_status_surfaces();

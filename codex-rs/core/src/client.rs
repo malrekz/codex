@@ -373,7 +373,7 @@ struct WebsocketSession {
     /// Owner of the cached state, including before a connection is opened.
     auth_owner: Option<AuthOwner>,
     connection_key: Option<ResponsesConnectionKey>,
-    last_request: Option<ResponsesApiRequest>,
+    last_request: Option<Arc<ResponsesApiRequest>>,
     last_response_rx: Option<oneshot::Receiver<LastResponse>>,
     last_response_from_untraced_warmup: bool,
     connection_reused: StdMutex<bool>,
@@ -1317,7 +1317,11 @@ impl ModelClient {
 
     fn prepare_response_items_for_request(&self, input: &mut [ResponseItem]) {
         for item in input {
-            if item.id().is_some_and(|id| !id.is_prefixed()) {
+            // A provider can echo a bare reserved prefix or return an opaque ID.
+            if item
+                .id()
+                .is_some_and(|id| id.allocation().is_none() && !id.is_prefixed())
+            {
                 item.set_id(/*new_id*/ None);
             }
             if !self.state.content_item_kinds_enabled {
@@ -1967,7 +1971,7 @@ impl ResponsesHttpExecutor<'_> {
         turn_state: &Arc<OnceLock<String>>,
         expected_auth_owner: Option<AuthOwner>,
         event_sender: Option<&Sender<ProtocolEvent>>,
-        prompt: &Prompt,
+        prompt: &Arc<Prompt>,
         model_info: &ModelInfo,
         session_telemetry: &SessionTelemetry,
         effort: Option<ReasoningEffortConfig>,
@@ -2092,14 +2096,21 @@ impl ResponsesHttpExecutor<'_> {
                 }
                 request.input = input;
             }
-            inference_trace_attempt.record_started(&request);
             let client = ApiResponsesClient::new(
                 transport,
                 client_setup.api_provider,
                 client_setup.api_auth,
             )
             .with_telemetry(Some(request_telemetry), Some(sse_telemetry));
-            let stream_result = client.stream_request(request, options).await;
+            let stream_result = client
+                .stream_request_with_observer(request, options, |wire| {
+                    inference_trace_attempt.record_started(
+                        wire.clone(),
+                        Arc::clone(prompt),
+                        || Ok(None),
+                    );
+                })
+                .await;
 
             match stream_result {
                 Ok(stream) => {
@@ -2174,7 +2185,7 @@ impl ModelClientSession {
     )]
     async fn stream_responses_websocket(
         &mut self,
-        prompt: &Prompt,
+        prompt: &Arc<Prompt>,
         model_info: &ModelInfo,
         session_telemetry: &SessionTelemetry,
         effort: Option<ReasoningEffortConfig>,
@@ -2363,13 +2374,6 @@ impl ModelClientSession {
             } else {
                 inference_trace.start_attempt()
             };
-            if previous_response_id_from_untraced_warmup {
-                // The transport can reuse an untraced warmup response id and omit the
-                // already-sent input, but rollout replay needs the logical model-visible
-                // request rather than the compressed websocket delta.
-                inference_trace_attempt.record_started(&request);
-            }
-
             let (previous_response_id, mut incremental_items) = match continuation {
                 Some(continuation) => (Some(continuation.response_id), Some(continuation.items)),
                 None => (None, None),
@@ -2388,6 +2392,7 @@ impl ModelClientSession {
                     .prepare_response_items_for_request(&mut request.input);
                 Some(original_item_ids)
             };
+            let mut request = Arc::new(request);
             let mut ws_payload = ResponseCreateWsRequest {
                 previous_response_id,
                 input: incremental_items.as_deref().unwrap_or(&request.input),
@@ -2396,7 +2401,7 @@ impl ModelClientSession {
                     Some(client_metadata),
                     request_trace.as_ref(),
                 ),
-                ..ResponseCreateWsRequest::from(&request)
+                ..ResponseCreateWsRequest::from(request.as_ref())
             };
             self.client.set_guardian_metadata(
                 &mut ws_payload.client_metadata,
@@ -2422,9 +2427,12 @@ impl ModelClientSession {
                 let ResponsesWsRequest::ResponseCreate(payload) = &mut ws_request;
                 payload.input = input;
             }
-            if !previous_response_id_from_untraced_warmup {
-                inference_trace_attempt.record_started(&ws_request);
-            }
+            // A generate=false warmup can send [A]. An inference that reuses it sends
+            // only [B] (or []) with previous_response_id pointing to the warmup.
+            // Replay has no inference row for that ID. Keep the delta as sent and
+            // supply the full provider-formatted input so replay can recover A.
+            let warmup_request =
+                previous_response_id_from_untraced_warmup.then(|| Arc::clone(&request));
 
             let websocket_connection =
                 self.websocket_session.connection.as_ref().ok_or_else(|| {
@@ -2448,14 +2456,33 @@ impl ModelClientSession {
                 ],
             );
             let stream_result = websocket_connection
-                .stream_request(
+                .stream_request_with_observer(
                     ws_request,
                     self.websocket_session.connection_reused(),
                     Some(Arc::clone(&self.turn_state)),
+                    |wire| {
+                        inference_trace_attempt.record_started(
+                            wire.clone(),
+                            Arc::clone(prompt),
+                            move || {
+                                #[derive(serde::Serialize)]
+                                struct WarmupContext<'a> {
+                                    input: &'a [ResponseItem],
+                                }
+                                warmup_request
+                                    .map(|r| serde_json::to_vec(&WarmupContext { input: &r.input }))
+                                    .transpose()
+                            },
+                        )
+                    },
                 )
                 .await;
             if let Some(original_item_ids) = original_item_ids {
-                for (item, original_item_id) in request.input.iter_mut().zip(original_item_ids) {
+                for (item, original_item_id) in Arc::make_mut(&mut request)
+                    .input
+                    .iter_mut()
+                    .zip(original_item_ids)
+                {
                     item.set_id(original_item_id);
                 }
             }
@@ -2535,7 +2562,7 @@ impl ModelClientSession {
     #[allow(clippy::too_many_arguments)]
     pub async fn prewarm_websocket(
         &mut self,
-        prompt: &Prompt,
+        prompt: &Arc<Prompt>,
         model_info: &ModelInfo,
         session_telemetry: &SessionTelemetry,
         effort: Option<ReasoningEffortConfig>,
@@ -2571,6 +2598,10 @@ impl ModelClientSession {
                 while let Some(event) = stream.next().await {
                     match event {
                         Ok(ResponseEvent::Completed { .. }) => break,
+                        Err(err) if err.requires_http_fallback() => {
+                            self.try_switch_fallback_transport(session_telemetry, model_info);
+                            break;
+                        }
                         Err(err) => return Err(err),
                         _ => {}
                     }
@@ -2596,7 +2627,7 @@ impl ModelClientSession {
     /// branches.
     pub async fn stream(
         &mut self,
-        prompt: &Prompt,
+        prompt: &Arc<Prompt>,
         model_info: &ModelInfo,
         session_telemetry: &SessionTelemetry,
         effort: Option<ReasoningEffortConfig>,
@@ -2740,9 +2771,10 @@ fn map_response_stream(
     let routing_affinity = api_stream.routing_affinity.take();
     let upstream_request_id = api_stream.upstream_request_id.take();
     let interrupt = api_stream.interrupt.take();
+    let events = crate::model_request::intercept_stream(Box::pin(api_stream), interceptors);
     let mut stream = map_response_events(
         upstream_request_id,
-        crate::model_request::intercept_stream(Box::pin(api_stream), interceptors),
+        events,
         session_telemetry,
         inference_trace_attempt,
         client,
@@ -2833,6 +2865,7 @@ where
                     response_id,
                     token_usage,
                     usage_metadata,
+                    reasoning_removals,
                     end_turn,
                 }) => {
                     feedback_tags!(last_model_response_id = &response_id);
@@ -2857,6 +2890,7 @@ where
                             response_id,
                             token_usage,
                             usage_metadata,
+                            reasoning_removals,
                             end_turn,
                         }))
                         .await

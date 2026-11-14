@@ -313,11 +313,11 @@ pub(crate) enum CapturedSideStream {
 /// Presentation retained alongside the transcript while its composer is inactive.
 #[derive(Debug)]
 pub(crate) struct CapturedSideDisplay {
-    pub(crate) rendered_completion_turn_ids: std::collections::HashSet<String>,
+    pub(crate) rendered_completion_turn_ids: std::collections::HashMap<String, bool>,
     pub(crate) active: Option<Box<dyn HistoryCell>>,
     pub(crate) auxiliary: Vec<crate::terminal_hyperlinks::HyperlinkLine>,
     pub(crate) draft: Box<crate::bottom_pane::TextArea>,
-    pub(crate) status: Option<String>,
+    pub(crate) status_line: Option<crate::bottom_pane::StatusLine>,
     pub(crate) work: Option<CapturedSideWork>,
     pub(crate) last_completed_agent_message: Option<(String, String)>,
     pub(crate) cwd: AbsolutePathBuf,
@@ -387,6 +387,7 @@ pub(crate) enum AppEvent {
     },
     /// Create an empty thread from the command center.
     NewAgentsOverviewSession {
+        backend_id: Option<crate::backend_id::BackendId>,
         cwd: Option<AbsolutePathBuf>,
     },
     /// Update the agents overview after a background thread listing finishes.
@@ -400,6 +401,7 @@ pub(crate) enum AppEvent {
     },
     /// Create an empty session in a worktree from the selected project's default branch.
     NewAgentsOverviewWorktree {
+        backend_id: Option<crate::backend_id::BackendId>,
         cwd: Option<AbsolutePathBuf>,
     },
     AgentsOverviewWorktreeCreated(Result<crate::app::PendingWorktree, String>),
@@ -439,6 +441,8 @@ pub(crate) enum AppEvent {
         thread_id: ThreadId,
         destination: ThreadTitleDestination,
         prompt: String,
+        expected_name: Option<String>,
+        fallback_title: Option<String>,
         effort: Option<ReasoningEffort>,
         result: Result<String, String>,
     },
@@ -505,6 +509,16 @@ pub(crate) enum AppEvent {
         target: ThreadId,
     },
 
+    SavedChatPrepared {
+        target: crate::app::sidebar_loading::Target,
+        request: uuid::Uuid,
+        result: Box<crate::app::thread_attachment::Prepared>,
+    },
+    SavedChatReleased {
+        target: crate::app::sidebar_loading::Target,
+        request: uuid::Uuid,
+    },
+    StartQueuedSavedChat,
     SavedSideChatsLoaded {
         backend_id: crate::backend_id::BackendId,
         parent: ThreadId,
@@ -762,12 +776,9 @@ pub(crate) enum AppEvent {
         enabled: bool,
     },
 
-    /// Clear the current context, start a fresh session, and submit an initial user message.
-    ///
-    /// This is the Plan Mode handoff path: the previous thread remains resumable, but the model
-    /// sees only the explicit prompt carried in `text` once the new session is configured.
-    ClearUiAndSubmitUserMessage {
-        text: String,
+    /// Start a fresh session with a reference to the approved plan file.
+    ImplementPlanInFreshSession {
+        plan: String,
     },
 
     /// Open the resume picker inside the running TUI session.
@@ -948,13 +959,13 @@ pub(crate) enum AppEvent {
     /// Fetch backend-estimated usage for the currently visible enterprise thread.
     RefreshThreadUsage {
         thread_id: ThreadId,
-        request_id: u64,
+        request_id: Uuid,
     },
 
     /// Result of fetching backend-estimated usage for a specific thread.
     ThreadUsageLoaded {
         thread_id: ThreadId,
-        request_id: u64,
+        request_id: Uuid,
         result: Result<ThreadUsageOutcome, String>,
     },
 
@@ -967,7 +978,7 @@ pub(crate) enum AppEvent {
 
     /// Fetch workspace messages for the status-line headline item.
     RefreshStatusLineWorkspaceHeadline {
-        request_id: u64,
+        request_id: Uuid,
     },
 
     /// Commit settled asynchronous usage output after active-output barriers clear.
@@ -1276,6 +1287,7 @@ pub(crate) enum AppEvent {
 
     StartMcpLogin {
         name: String,
+        environment_id: Option<String>,
         thread_id: ThreadId,
     },
 
@@ -1359,6 +1371,7 @@ pub(crate) enum AppEvent {
     /// `deferred_history_cell` lets callers add the final stream tail to the
     /// transcript without first writing its provisional render to scrollback.
     ConsolidateAgentMessage {
+        phase: Option<codex_protocol::models::MessagePhase>,
         interrupted_item: Option<(String, String)>,
         source: String,
         copy_source: Option<String>,
@@ -1422,6 +1435,13 @@ pub(crate) enum AppEvent {
         thread_id: ThreadId,
         attempt_id: u64,
         result: Result<StartedRealtimeWebrtcSession, RealtimeWebrtcStartupFailure>,
+    },
+
+    /// Provider negotiation completed for this local voice startup attempt.
+    RealtimeCallCreated {
+        thread_id: ThreadId,
+        attempt_id: u64,
+        result: color_eyre::Result<crate::realtime_call::CreatedCall>,
     },
 
     /// Result of establishing the WebRTC connection for an active voice attempt.
@@ -1501,6 +1521,12 @@ pub(crate) enum AppEvent {
     /// Save the voice for subsequent conversations through the app server.
     PersistRealtimeVoiceSelection {
         voice: codex_protocol::protocol::RealtimeVoice,
+    },
+
+    /// Toggle the service tier staged for the next Cloud submission.
+    ToggleCloudServiceTier {
+        thread_id: ThreadId,
+        tier: String,
     },
 
     /// Persist the selected service tier to the appropriate config.
@@ -1771,13 +1797,16 @@ pub(crate) enum AppEvent {
         crate::bottom_pane::user_verification::UserVerificationRequest,
     ),
 
+    /// Open feedback for the active connection.
+    OpenFeedback,
+
     /// Open the feedback note entry overlay after the user selects a category.
     OpenFeedbackNote {
         category: FeedbackCategory,
         include_logs: bool,
     },
 
-    /// Open the upload consent popup for feedback after selecting a category.
+    /// Open the attachment consent popup for feedback after selecting a category.
     OpenFeedbackConsent {
         category: FeedbackCategory,
     },
@@ -1788,14 +1817,15 @@ pub(crate) enum AppEvent {
         reason: Option<String>,
         turn_id: Option<String>,
         include_logs: bool,
+        destination: FeedbackDestination,
     },
 
-    /// Result of a feedback upload request initiated by the TUI.
+    /// Delivery result for the thread that requested feedback.
     FeedbackSubmitted {
         origin_thread_id: Option<ThreadId>,
         category: FeedbackCategory,
         include_logs: bool,
-        result: Result<String, String>,
+        result: Result<FeedbackReceipt, String>,
     },
 
     /// Launch the external editor after a normal draw has completed.
@@ -1813,7 +1843,7 @@ pub(crate) enum AppEvent {
     },
     /// Async update of the workspace notification headline for status line rendering.
     StatusLineWorkspaceHeadlineUpdated {
-        request_id: u64,
+        request_id: Uuid,
         result: Result<crate::workspace_messages::WorkspaceHeadlineFetchResult, String>,
     },
     /// Apply a user-confirmed status-line item ordering/selection.
@@ -1979,6 +2009,18 @@ pub(crate) enum FeedbackCategory {
     Bug,
     SafetyCheck,
     Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FeedbackDestination {
+    OpenAi,
+    LocalZip,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FeedbackReceipt {
+    Uploaded { thread_id: String },
+    Saved { path: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

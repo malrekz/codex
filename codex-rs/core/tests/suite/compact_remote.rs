@@ -439,11 +439,7 @@ async fn remote_compact_v2_retains_only_client_developer_messages_when_enabled(
         .context("remote compaction should persist a checkpoint")?;
     let retained_client_developers = replacement_history
         .iter()
-        .filter(|item| {
-            item.metadata
-                .as_ref()
-                .is_some_and(|metadata| metadata.client_authored)
-        })
+        .filter(|item| item.is_always_retained())
         .count();
     assert_eq!(retained_client_developers, usize::from(enabled));
     Ok(())
@@ -583,6 +579,10 @@ async fn provider_automatic_compaction_uses_v2_responses_endpoint(
                         config.model_reasoning_summary = Some(ReasoningSummary::Detailed);
                         config
                             .features
+                            .enable(Feature::IncrementalToolsLegacyGcp)
+                            .expect("enable incremental tools on Vertex");
+                        config
+                            .features
                             .enable(Feature::RemoteCompactionV2)
                             .expect("test config should allow feature update");
                     }),
@@ -652,7 +652,7 @@ async fn provider_automatic_compaction_uses_v2_responses_endpoint(
                     request.header("x-openai-internal-codex-responses-lite"),
                     None
                 );
-                assert!(request.inputs_of_type("additional_tools").is_empty());
+                assert!(!request.inputs_of_type("additional_tools").is_empty());
             }
         }
     }

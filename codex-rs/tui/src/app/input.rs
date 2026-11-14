@@ -182,8 +182,8 @@ impl App {
             .advance(key_event, &self.keymap.chords, contexts)
         {
             crate::keymap::KeyChordMatch::PassThrough => {
-                if was_pending && !self.key_chord_matcher.is_pending() {
-                    self.set_key_chord_hint_override(/*items*/ None);
+                if was_pending {
+                    self.chat_widget.request_redraw();
                 }
                 Some(key_event)
             }
@@ -191,27 +191,17 @@ impl App {
                 if self.backtrack.primed && !self.backtrack.overlay_preview_active {
                     self.reset_backtrack_state();
                 }
-                if self.key_chord_matcher.workspace_leader().is_some() {
-                    tui.frame_requester()
-                        .schedule_frame_in(super::workspace_hud::REVEAL_DELAY);
-                    return None;
-                }
-                self.set_key_chord_hint_override(self.key_chord_matcher.pending_hint_items(
-                    &self.keymap.chords,
-                    tui.terminal.last_known_screen_size.width,
-                ));
-                tui.frame_requester()
-                    .schedule_frame_in(crate::keymap::KEY_CHORD_TIMEOUT);
+                tui.frame_requester().schedule_frame();
                 None
             }
             crate::keymap::KeyChordMatch::Completed(dispatch_event) => {
-                self.set_key_chord_hint_override(/*items*/ None);
+                self.chat_widget.request_redraw();
                 // A view transition needs the physical completion key to suppress held input.
                 self.routed_key_activation = Some(KeyBinding::from_event(key_event));
                 Some(dispatch_event)
             }
             crate::keymap::KeyChordMatch::Cancelled => {
-                self.set_key_chord_hint_override(/*items*/ None);
+                self.chat_widget.request_redraw();
                 None
             }
             crate::keymap::KeyChordMatch::Ignored => None,
@@ -224,27 +214,15 @@ impl App {
         }
         let contexts = self.key_chord_contexts(tui);
         if self.key_chord_matcher.expire(contexts) {
-            self.set_key_chord_hint_override(/*items*/ None);
+            self.chat_widget.request_redraw();
         }
     }
 
     pub(super) fn cancel_pending_key_chord(&mut self) {
         self.chat_widget.cancel_quick_dial_menu();
         if self.key_chord_matcher.cancel() {
-            self.set_key_chord_hint_override(/*items*/ None);
+            self.chat_widget.request_redraw();
         }
-    }
-
-    fn set_key_chord_hint_override(&mut self, items: Option<Vec<(String, String)>>) {
-        if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
-            overlay.key_chord_hint = items.clone();
-        }
-        self.agents_overview
-            .view_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .key_chord_hint = items.clone();
-        self.chat_widget.set_footer_hint_override(items);
     }
 
     fn focused_sidebar_chooser(&self, tui: &tui::Tui) -> bool {
@@ -296,30 +274,26 @@ impl App {
         use crate::keymap::KeymapContextSet;
 
         if let Some(overlay) = &self.overlay {
-            let context = if matches!(overlay, Overlay::Transcript(view) if view.is_search_editing())
-            {
-                KeymapContext::Editor
-            } else {
-                KeymapContext::Pager
-            };
-            let contexts =
-                if matches!(overlay, Overlay::Transcript(_)) && context == KeymapContext::Pager {
-                    KeymapContextSet::transcript()
-                } else {
-                    KeymapContextSet::new(context)
+            let contexts = match overlay {
+                Overlay::Transcript(view) if view.is_search_editing() => {
+                    KeymapContextSet::new(KeymapContext::Editor)
                 }
-                .with_voice_toggle(&self.keymap);
-            return if self.backtrack.overlay_preview_active && context == KeymapContext::Pager {
-                KeymapContextSet::browsing().with_voice_toggle(&self.keymap)
-            } else {
-                contexts
+                Overlay::Transcript(view) if view.is_select_mode() => {
+                    KeymapContextSet::transcript().with_transcript_select()
+                }
+                _ if self.backtrack.overlay_preview_active => KeymapContextSet::browsing(),
+                Overlay::Transcript(_) => KeymapContextSet::transcript(),
+                _ => KeymapContextSet::new(KeymapContext::Pager),
             };
+            return contexts.with_voice_toggle(&self.keymap);
         }
         if self.transcript_view.is_search_editing() && self.chat_widget.no_modal_or_popup_active() {
             return KeymapContextSet::new(KeymapContext::Editor).with_voice_toggle(&self.keymap);
         }
         if self.transcript_view.is_select_mode() && self.chat_widget.no_modal_or_popup_active() {
-            return KeymapContextSet::transcript().with_voice_toggle(&self.keymap);
+            return KeymapContextSet::transcript()
+                .with_transcript_select()
+                .with_voice_toggle(&self.keymap);
         }
         if self.transcript_view.is_activity_focused() && self.chat_widget.no_modal_or_popup_active()
         {
@@ -498,7 +472,7 @@ impl App {
                 _ => {}
             }
         }
-        if self.chat_widget.is_external_writer_view()
+        if self.chat_widget.is_read_only_view()
             && self.overlay.is_none()
             && self.chat_widget.no_modal_or_popup_active()
             && key_event.kind == KeyEventKind::Press
@@ -702,7 +676,7 @@ impl App {
             return;
         }
 
-        if self.chat_widget.is_external_writer_view()
+        if self.chat_widget.is_read_only_view()
             && self.overlay.is_none()
             && self.chat_widget.no_modal_or_popup_active()
         {
@@ -874,7 +848,7 @@ impl App {
     }
 
     pub(crate) fn should_handle_backtrack_esc(&self, key_event: KeyEvent) -> bool {
-        !self.chat_widget.is_external_writer_view()
+        !self.chat_widget.is_read_only_view()
             && !self.chat_widget.has_provider_error()
             && !self.chat_widget.side_conversation_active()
             && !self.chat_widget.shortcut_overlay_visible()

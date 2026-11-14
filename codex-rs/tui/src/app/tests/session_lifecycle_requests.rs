@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::session_lifecycle::FreshSessionStart;
 use crate::app_event::TranscriptExportDestination;
 use crate::bottom_pane::BottomPaneView;
 use crate::test_support::boxed_future;
@@ -434,11 +435,20 @@ async fn cloud_resume_picker_reconciles_admitted_steers() -> Result<()> {
                         Ok(serde_json::json!({"thread": thread}))
                     }
                     ClientRequest::ThreadResume { params, .. } => {
-                        let thread = if params.thread_id == original.to_string() {
-                            &original_thread
+                        let mut thread = if params.thread_id == original.to_string() {
+                            original_thread.clone()
                         } else {
-                            &other_thread
+                            other_thread.clone()
                         };
+                        if params.thread_id == original.to_string()
+                            && resumed_threads.contains(&params.thread_id)
+                        {
+                            thread.turns.push(test_turn(
+                                "missed-turn",
+                                TurnStatus::Completed,
+                                vec![agent_item("missed-item", "Missed response", None)],
+                            ));
+                        }
                         resumed_threads.push(params.thread_id);
                         Ok(serde_json::json!({
                             "thread": thread,
@@ -557,7 +567,40 @@ async fn cloud_resume_picker_reconciles_admitted_steers() -> Result<()> {
         /*replay_kind*/ None,
     );
     assert!(app.chat_widget.queued_user_message_texts().is_empty());
+    let current_session = SessionSelection::Resume(SessionTarget {
+        backend_id,
+        path: None,
+        thread_id: original,
+        cwd: None,
+        history_mode: None,
+    });
+    app.chat_widget.thread_stream_disconnected = true;
+    app.handle_backend_event(
+        &server,
+        crate::app_server_session::AppServerSessionEvent {
+            backend_id,
+            event: AppServerEvent::ThreadStreamReconnected(original.to_string()),
+        },
+    )
+    .await;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
     insta::assert_snapshot!(rendered_responses(&app), @"• Canonical response");
+
+    app.chat_widget
+        .apply_external_edit("Keep this draft".into());
+    app.apply_resume_picker_selection(&mut tui, &mut server, current_session.clone())
+        .await?;
+    drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+    insta::assert_snapshot!(rendered_responses(&app), @"
+    • Canonical response
+    • Missed response
+    ");
+    assert_eq!(
+        app.chat_widget.composer_text_with_pending(),
+        "Keep this draft"
+    );
+    app.apply_resume_picker_selection(&mut tui, &mut server, current_session)
+        .await?;
 
     for notification in [
         ServerNotification::ItemStarted(ItemStartedNotification::new(
@@ -581,13 +624,21 @@ async fn cloud_resume_picker_reconciles_admitted_steers() -> Result<()> {
     drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
     insta::assert_snapshot!(rendered_responses(&app), @"
     • Canonical response
+    • Missed response
     • New response
     ");
     assert!(
         !std::iter::from_fn(|| ops.try_recv().ok()).any(|op| matches!(op, Op::UserTurn { .. }))
     );
     server.shutdown().await?;
-    assert_eq!(serve.await?, [other.to_string(), original.to_string()]);
+    assert_eq!(
+        serve.await?,
+        [
+            other.to_string(),
+            original.to_string(),
+            original.to_string()
+        ]
+    );
     Ok(())
 }
 
@@ -1083,7 +1134,7 @@ async fn complete_managed_worktree_creation(
             .await?
             .ok_or_else(|| color_eyre::eyre::eyre!("worktree creation event channel closed"))?;
         if matches!(event, AppEvent::ManagedWorktreeCreated(_)) {
-            app.handle_event(tui, server, event).await?;
+            crate::boxed_future!(app.handle_event(tui, server, event)).await?;
             if let Some(created) = app.pending_managed_worktree_created.take() {
                 app.finish_managed_worktree(*created).await;
             }
@@ -1102,6 +1153,54 @@ async fn complete_managed_worktree_creation(
             return Ok(());
         }
     }
+}
+
+#[tokio::test]
+async fn returning_from_side_chat_reads_parent_only_when_reattaching() -> Result<()> {
+    let (mut app, _home) = make_history_test_app().await?;
+    enable_side_retention(&mut app)?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    let (mut server, requests, proxy) = start_recording_app_server(
+        &app.config,
+        /*blocked_thread_list*/ None,
+        /*failed_thread_name*/ None,
+    )
+    .await?;
+    let started = server.start_thread(&app.config).await?;
+    let parent = started.session.thread_id;
+    app.enqueue_primary_thread_session(started.session, started.turns)
+        .await?;
+    let side = server.start_thread(&app.config).await?;
+    let child = side.session.thread_id;
+    app.side_threads.insert(child, SideThreadState::new(parent));
+    app.ensure_thread_channel(child)
+        .store
+        .lock()
+        .await
+        .set_session(side.session, side.turns);
+
+    for needs_reattach in [false, true] {
+        app.select_agent_thread(&mut tui, &mut server, child)
+            .await?;
+        assert_eq!(app.current_displayed_thread_id(), Some(child));
+        if needs_reattach {
+            app.ensure_thread_channel(parent).mark_replay_only();
+        }
+        app.select_agent_thread(&mut tui, &mut server, parent)
+            .await?;
+        assert_eq!(app.current_displayed_thread_id(), Some(parent));
+        let reads = recorded_params(&requests, "thread/read");
+        assert_eq!(
+            reads
+                .iter()
+                .any(|params| params["threadId"] == parent.to_string()),
+            needs_reattach
+        );
+    }
+    server.shutdown().await?;
+    proxy.await??;
+    Ok(())
 }
 
 #[tokio::test]
@@ -1180,6 +1279,7 @@ pub(super) enum HistoryCapabilities {
     Current,
     LegacyOnly,
     LegacyOnlyUnsupportedVariant,
+    FirstTurnPageUnsupported,
     LegacyDynamicToolsAndHistory,
     ForkHydrationFails,
     ReadAfterResumeFails,
@@ -1382,6 +1482,12 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                     }
                     let request_id = request.id.clone();
                     let params = request.params.as_ref();
+                    let legacy_history = matches!(
+                        history_capabilities,
+                        HistoryCapabilities::LegacyOnly
+                            | HistoryCapabilities::LegacyOnlyUnsupportedVariant
+                            | HistoryCapabilities::LegacyDynamicToolsAndHistory
+                    );
                     let requires_pagination = match request.method.as_str() {
                         "thread/start" => params
                             .and_then(|params| params.get("historyMode"))
@@ -1552,12 +1658,9 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                                 message: "missing field `inputSchema`".to_string(),
                             },
                         })
-                    } else if matches!(
-                        history_capabilities,
-                        HistoryCapabilities::LegacyOnly
-                            | HistoryCapabilities::LegacyOnlyUnsupportedVariant
-                            | HistoryCapabilities::LegacyDynamicToolsAndHistory
-                    ) && requires_pagination
+                    } else if (legacy_history && requires_pagination)
+                        || (history_capabilities == HistoryCapabilities::FirstTurnPageUnsupported
+                            && request.method == "thread/turns/list")
                     {
                         let (code, message) = if history_capabilities
                             == HistoryCapabilities::LegacyOnlyUnsupportedVariant
@@ -1590,9 +1693,20 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                             matches!(inventories, 2 | 4)
                         };
                         let detach = request.method == "thread/unsubscribe";
-                        let request = serde_json::from_value::<ClientRequest>(
+                        let mut request = serde_json::from_value::<ClientRequest>(
                             serde_json::to_value(request)?,
                         )?;
+                        // Simulate an older store while advertising pagination for the first probe.
+                        if (legacy_history
+                            || history_capabilities
+                                == HistoryCapabilities::FirstTurnPageUnsupported)
+                            && let ClientRequest::ThreadStart { params, .. } = &mut request
+                        {
+                            params.history_mode = Some(ThreadHistoryMode::Legacy);
+                        }
+                        let advertise_paginated = history_capabilities
+                            == HistoryCapabilities::FirstTurnPageUnsupported
+                            && matches!(&request, ClientRequest::ThreadRead { params, .. } if !params.include_turns);
                         if let ClientRequest::ThreadList { params, .. } = &request
                             && let Some((root, started, release)) = blocked_thread_list.take()
                         {
@@ -1631,14 +1745,16 @@ pub(super) async fn start_recording_app_server_with_realtime_speech(
                                     ClientRequest::ThreadRealtimeListVoices { .. }
                                 );
                             let mut result = embedded.request(request).await?;
+                            if advertise_paginated && let Ok(value) = &mut result {
+                                value["thread"]["historyMode"] = serde_json::json!("paginated");
+                            }
                             if unknown_voice && let Ok(value) = &mut result {
                                 value["config"]["realtime"]["voice"] =
                                     serde_json::json!("future_voice");
                             }
                             if custom_voice_catalog && let Ok(value) = &mut result {
-                                value["voices"]["v1"] =
+                                value["voices"]["v3"] =
                                     serde_json::json!(["maple", "cove", "juniper"]);
-                                value["voices"]["defaultV1"] = serde_json::json!("maple");
                             }
                             if background {
                                 let terminal = r#"{"data":[{"itemId":"x","processId":"x","command":"x","cwd":"/"}],"nextCursor":null}"#;
@@ -1758,12 +1874,81 @@ async fn make_history_test_app() -> Result<(Box<App>, tempfile::TempDir)> {
 }
 
 #[tokio::test]
+async fn read_only_history_hides_the_statusline_until_interactive_resume() -> Result<()> {
+    let (mut app, _codex_home) = make_history_test_app().await?;
+    let thread_id = create_history_rollout(&app.config, ThreadHistoryMode::Legacy, "saved prompt")?;
+    app.config
+        .permissions
+        .set_permission_profile(PermissionProfile::read_only())?;
+    let mut server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    app.chat_widget.setup_status_line(
+        vec![crate::bottom_pane::StatusLineItem::SessionId],
+        /*use_theme_colors*/ false,
+    );
+
+    app.enqueue_primary_thread_session(
+        test_thread_session(thread_id, app.config.cwd.to_path_buf()),
+        Vec::new(),
+    )
+    .await?;
+    assert!(render_bottom_popup(&app.chat_widget, /*width*/ 100).contains(&thread_id.to_string()));
+
+    let (view, _) = server
+        .read_thread_for_viewing(&app.config, &app.local_settings, thread_id)
+        .await?;
+    app.enqueue_primary_thread_session(view.session, view.turns)
+        .await?;
+    assert!(app.chat_widget.statusline_state().is_none());
+    let footer = render_bottom_popup(&app.chat_widget, /*width*/ 100);
+    insta::assert_snapshot!(footer, @r"
+    › Ask Codex to do anything
+
+      ? for shortcuts
+    ");
+
+    for window in [Some(100_000), None] {
+        app.chat_widget.handle_server_notification(
+            token_usage_notification(thread_id, "turn-1", window),
+            /*replay_kind*/ None,
+        );
+        assert_eq!(render_bottom_popup(&app.chat_widget, /*width*/ 100), footer);
+    }
+
+    let live = server
+        .resume_thread(
+            &app.local_settings,
+            app.config.clone(),
+            thread_id,
+            app.resume_model_settings(),
+        )
+        .await?;
+    assert_eq!(
+        live.session.permission_profile,
+        PermissionProfile::read_only()
+    );
+    app.enqueue_primary_thread_session(live.session, live.turns)
+        .await?;
+    assert!(app.chat_widget.statusline_state().is_some());
+    let footer = render_bottom_popup(&app.chat_widget, /*width*/ 100);
+    assert!(footer.contains(&thread_id.to_string()), "{footer}");
+    app.chat_widget
+        .setup_status_line(Vec::new(), /*use_theme_colors*/ false);
+    app.chat_widget.handle_server_notification(
+        token_usage_notification(thread_id, "turn-2", /*model_context_window*/ None),
+        /*replay_kind*/ None,
+    );
+    assert!(render_bottom_popup(&app.chat_widget, /*width*/ 100).contains("10 used"));
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn cloud_resume_with_current_directory_needs_no_cwd_override() -> Result<()> {
     use codex_config::types::ResumeCwdMode;
 
     let (mut app, codex_home) = make_history_test_app().await?;
     std::fs::write(
-        codex_home.path().join("config.toml"),
+        &app.local_settings.user_config_path,
         "[tui]\nresume_cwd = 'current'\n",
     )?;
     app.launch_cwd = codex_home.path().to_path_buf();
@@ -2252,7 +2437,11 @@ async fn archive_current_thread_returns_to_agents() -> Result<()> {
                 break;
             }
         }
-        assert!(app.agents_overview.initialized);
+        assert!(
+            app.agents_overview
+                .initialized
+                .contains(&server.backend_id())
+        );
         assert_eq!(
             (
                 app.active_thread_id,
@@ -2342,6 +2531,7 @@ async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths_sc
         .request_typed(ClientRequest::McpServerStatusList {
             request_id: AppServerRequestId::String("tui-tool-inventory".to_string()),
             params: codex_app_server_protocol::ListMcpServerStatusParams {
+                environment_id: None,
                 server_name: None,
                 cursor: None,
                 limit: None,
@@ -2422,7 +2612,8 @@ async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths_sc
         resumed["config"]["mcp_servers.codex_tui"],
         starts[0]["config"]["mcp_servers.codex_tui"]
     );
-    Box::pin(app_server.resume_thread(
+    let mut attachment = app_server.attachment_view(delegation_source);
+    Box::pin(attachment.resume_thread(
         &app.local_settings,
         app.config.clone(),
         delegation_source,
@@ -2610,54 +2801,26 @@ async fn local_daemon_registers_approval_gated_mcp_tools_for_both_start_paths_sc
 
 #[tokio::test]
 async fn local_mcp_respects_configured_servers_and_managed_requirements() -> Result<()> {
-    for scenario in ["conflicting", "blocked", "mismatched", "allowed"] {
-        let (mut app, _codex_home) = make_history_test_app().await?;
-        if scenario == "conflicting" {
-            let raw = serde_json::from_value::<codex_config::RawMcpServerConfig>(
-                serde_json::json!({"url": "http://127.0.0.1:1/mcp", "enabled": false}),
-            )?;
-            let mut servers = app.config.mcp_servers.get().clone();
-            servers.insert(
-                crate::dynamic_tools::NAMESPACE.to_string(),
-                codex_config::McpServerConfig::try_from(raw)
-                    .map_err(color_eyre::eyre::Report::msg)?,
-            );
-            app.config.mcp_servers.set(servers)?;
-        } else {
-            let mut allowed_servers = std::collections::BTreeMap::new();
-            if matches!(scenario, "mismatched" | "allowed") {
-                let requirement = if scenario == "allowed" {
-                    codex_config::McpServerRequirement::Url(
-                        codex_protocol::mcp_policy::McpServerValueMatcher::Prefix {
-                            value: "http://127.0.0.1:".to_string(),
-                        },
-                    )
-                } else {
-                    codex_config::McpServerRequirement::Identity {
-                        identity: codex_config::McpServerIdentity::Url {
-                            url: "http://127.0.0.1:1/mcp".to_string(),
-                        },
-                    }
-                };
-                allowed_servers.insert(crate::dynamic_tools::NAMESPACE.to_string(), requirement);
-            }
-            let requirements = codex_config::ConfigRequirements {
-                mcp_servers: Some(codex_config::Sourced::new(
-                    allowed_servers,
-                    codex_config::RequirementSource::Unknown,
-                )),
-                ..Default::default()
-            };
-            app.config.config_layer_stack = codex_config::ConfigLayerStack::new(
-                Vec::new(),
-                requirements,
-                codex_config::ConfigRequirementsToml::default(),
+    for name_taken in [false, true] {
+        let (app, codex_home) = make_history_test_app().await?;
+        if name_taken {
+            std::fs::write(
+                codex_home.path().join("config.toml"),
+                "[mcp_servers.codex_tui]\ncommand = 'user-helper'\nenabled = false",
             )?;
         }
-        let (mut app_server, requests, proxy) = start_recording_app_server(
+        let requirements_path = codex_home.path().join("requirements.toml");
+        std::fs::write(&requirements_path, "[mcp_servers]")?;
+        let (mut app_server, requests, proxy) = start_recording_app_server_with_history(
             &app.config,
+            HistoryCapabilities::Current,
             /*blocked_thread_list*/ None,
             /*failed_thread_name*/ None,
+            crate::app_server_session::ThreadParamsMode::Embedded,
+            LoaderOverrides {
+                system_requirements_path: Some(requirements_path),
+                ..LoaderOverrides::without_managed_config_for_tests()
+            },
         )
         .await?;
         let result = app_server
@@ -2667,24 +2830,15 @@ async fn local_mcp_respects_configured_servers_and_managed_requirements() -> Res
                 app.dynamic_tool_status_updates.clone(),
             )
             .await;
-        if scenario == "allowed" {
-            result?;
-        } else {
-            let error = result.expect_err("unavailable internal MCP must fail closed");
-            assert_eq!(
-                error.kind(),
-                if scenario == "conflicting" {
-                    std::io::ErrorKind::AlreadyExists
-                } else {
-                    std::io::ErrorKind::PermissionDenied
-                }
-            );
-        }
-        app_server.start_thread(&app.config).await?;
+        assert_eq!(
+            result.err().map(|err| err.kind()),
+            name_taken.then_some(std::io::ErrorKind::AlreadyExists)
+        );
+        let started = app_server.start_thread(&app.config).await?;
         let start = recorded_params(&requests, "thread/start")
             .pop()
-            .expect("fallback task start");
-        if scenario == "allowed" {
+            .expect("task start");
+        if !name_taken {
             assert!(start["dynamicTools"].is_null());
             assert!(start["config"]["mcp_servers.codex_tui"].is_object());
         } else {
@@ -2694,6 +2848,17 @@ async fn local_mcp_respects_configured_servers_and_managed_requirements() -> Res
             );
             assert!(start["config"]["mcp_servers.codex_tui"].is_null());
         }
+        let inventory = crate::app::background_requests::fetch_all_mcp_server_statuses(
+            app_server.request_handle(),
+            codex_app_server_protocol::McpServerStatusDetail::ToolsAndAuthOnly,
+            Some(started.session.thread_id),
+        )
+        .await?;
+        assert!(
+            !inventory
+                .iter()
+                .any(|server| server.name == "codex_tui" && !server.tools.is_empty())
+        );
         app_server.shutdown().await?;
         proxy.await??;
     }
@@ -2730,7 +2895,8 @@ async fn older_external_server_starts_without_unsupported_dynamic_tools_or_histo
 
     let starts = recorded_params(&requests, "thread/start");
     assert_eq!(starts.len(), 6);
-    for attempts in starts.chunks_exact(3) {
+    const ATTEMPTS_PER_START: usize = 3;
+    for attempts in starts.as_chunks::<ATTEMPTS_PER_START>().0 {
         assert_eq!(attempts[0]["dynamicTools"][0]["type"], "namespace");
         assert_eq!(attempts[0]["historyMode"], "paginated");
         assert_eq!(attempts[1]["dynamicTools"], serde_json::Value::Null);
@@ -3180,6 +3346,7 @@ async fn check_dynamic_tool_requests(
         serde_json::json!({
             "name": "create_thread",
             "namespace": "codex_tui",
+            "retain": true,
             "output": format!(
                 "<codex_delegation>\n  <source_thread_id>{creation_source}</source_thread_id>\n  <input>Check &lt;main&gt; &amp; report</input>\n</codex_delegation>"
             )
@@ -3265,6 +3432,7 @@ async fn check_dynamic_tool_requests(
         serde_json::json!({
             "name": "send_message_to_thread",
             "namespace": "codex_tui",
+            "retain": true,
             "output": format!(
                 "<codex_delegation>\n  <source_thread_id>{thread_id}</source_thread_id>\n  <input>Follow &lt;up&gt; &amp; report</input>\n</codex_delegation>"
             )
@@ -4325,9 +4493,13 @@ async fn agents_overview_seeds_loaded_threads_when_recent_listing_is_unavailable
                     .collect::<Vec<_>>(),
                 vec![started.session.thread_id]
             );
-            assert!(app.agents_overview.initialized);
+            assert!(
+                app.agents_overview
+                    .initialized
+                    .contains(&app_server.backend_id())
+            );
             assert_eq!(
-                app.agents_overview.discovery.has_more(),
+                app.agents_overview.has_more(app_server.backend_id()),
                 capabilities == HistoryCapabilities::ThreadListFails
             );
             if attempt == 0 {
@@ -4343,7 +4515,7 @@ async fn agents_overview_seeds_loaded_threads_when_recent_listing_is_unavailable
                     )),
                 )
                 .await;
-                assert!(app.agents_overview.request_id.is_none());
+                assert!(app.agents_overview.active_refresh.is_none());
             }
         }
         let list_requests = recorded_params(&requests, "thread/list");
@@ -4664,7 +4836,7 @@ model_reasoning_effort = "low"
     app.start_fresh_session(
         &mut tui,
         &mut server,
-        /*session_start_source*/ None,
+        FreshSessionStart::PreserveCurrentView(None),
         /*initial_user_message*/ None,
         /*new_thread_name*/ None,
     )
@@ -4694,14 +4866,14 @@ model_reasoning_effort = "low"
     );
     let mut browser_entries = Vec::new();
     requests.lock().expect("request recorder lock").clear();
-    app.handle_event(
+    crate::boxed_future!(app.handle_event(
         &mut tui,
         &mut server,
         AppEvent::StartManagedWorktree {
             mode: ManagedWorktreeMode::Fork,
             name: None,
         },
-    )
+    ))
     .await?;
     complete_managed_worktree_creation(&mut app, &mut tui, &mut server, &mut events).await?;
     assert_eq!(app.chat_widget.thread_id(), Some(original));
@@ -4767,14 +4939,14 @@ terminal_visualization_instructions = true
     )?;
     app.config = app.rebuild_config_for_cwd(source.clone()).await?;
     requests.lock().expect("request recorder lock").clear();
-    app.handle_event(
+    crate::boxed_future!(app.handle_event(
         &mut tui,
         &mut server,
         AppEvent::StartManagedWorktree {
             mode: ManagedWorktreeMode::Fork,
             name: None,
         },
-    )
+    ))
     .await?;
     complete_managed_worktree_creation(&mut app, &mut tui, &mut server, &mut events).await?;
     assert_eq!(app.chat_widget.thread_id(), Some(original));
@@ -4791,14 +4963,14 @@ terminal_visualization_instructions = true
         owner: crate::worktree_browser::Owner::None,
     });
     while events.try_recv().is_ok() {}
-    app.handle_event(
+    crate::boxed_future!(app.handle_event(
         &mut tui,
         &mut server,
         AppEvent::StartManagedWorktree {
             mode: ManagedWorktreeMode::New,
             name: None,
         },
-    )
+    ))
     .await?;
     assert_eq!(app.chat_widget.thread_id(), Some(original));
     drain_managed_worktree_start(&mut app, &mut server).await;
@@ -4826,11 +4998,11 @@ terminal_visualization_instructions = true
         .cwd
         .clone();
     app.primary_thread_id = Some(ThreadId::new());
-    app.handle_event(
+    crate::boxed_future!(app.handle_event(
         &mut tui,
         &mut server,
         AppEvent::ManagedWorktreeCreated(created),
-    )
+    ))
     .await?;
     let created = app
         .pending_managed_worktree_created
@@ -4866,14 +5038,14 @@ terminal_visualization_instructions = true
         requests.lock().expect("request recorder lock").clear();
         let previous = app.chat_widget.thread_id();
         let previous_rollout = app.chat_widget.rollout_path().expect("previous rollout");
-        app.handle_event(
+        crate::boxed_future!(app.handle_event(
             &mut tui,
             &mut server,
             AppEvent::StartManagedWorktree {
                 mode,
                 name: Some(format!("{mode:?} worktree")),
             },
-        )
+        ))
         .await?;
         complete_managed_worktree_creation(&mut app, &mut tui, &mut server, &mut events).await?;
         let replacement = app.chat_widget.thread_id().expect("replacement thread");
@@ -5028,7 +5200,7 @@ terminal_visualization_instructions = true
     app.start_fresh_session(
         &mut tui,
         &mut server,
-        /*session_start_source*/ None,
+        FreshSessionStart::PreserveCurrentView(None),
         /*initial_user_message*/ None,
         /*new_thread_name*/ None,
     )
@@ -5044,11 +5216,11 @@ terminal_visualization_instructions = true
         .set_turns(vec![completed]);
     for mode in [ManagedWorktreeMode::Fork, ManagedWorktreeMode::New] {
         requests.lock().expect("request recorder lock").clear();
-        app.handle_event(
+        crate::boxed_future!(app.handle_event(
             &mut tui,
             &mut server,
             AppEvent::StartManagedWorktree { mode, name: None },
-        )
+        ))
         .await?;
         drain_managed_worktree_start(&mut app, &mut server).await;
         let is_new = mode == ManagedWorktreeMode::New;
@@ -5203,9 +5375,14 @@ async fn change_directory_scenario() -> Result<()> {
         start_recording_app_server(&app.config, no_list, background).await?;
     let (rec, plain, req) = (recorded_params, crate::key_hint::plain, &requests);
     let mut tui = crate::tui::test_support::make_test_tui()?;
-    let (source, message, name) = (None, None, Some("Previous project".to_string()));
-    app.start_fresh_session(&mut tui, &mut server, source, message, name)
-        .await;
+    app.start_fresh_session(
+        &mut tui,
+        &mut server,
+        FreshSessionStart::PreserveCurrentView(None),
+        /*initial_user_message*/ None,
+        Some("Previous project".to_string()),
+    )
+    .await;
     let original = app.chat_widget.thread_id().expect("original thread");
     let rollout = app.chat_widget.rollout_path().expect("original rollout");
     let json = r#"{"type":"message","role":"assistant","content":[{"type":"output_text","text":"saved history"}]}"#;
@@ -5612,7 +5789,7 @@ fn fresh_session_keeps_its_name_and_draft_when_cycling_backends() -> Result<()> 
                 app.start_fresh_session(
                     &mut tui,
                     &mut app_server,
-                    /*session_start_source*/ None,
+                    FreshSessionStart::PreserveCurrentView(None),
                     /*initial_user_message*/ None,
                     /*new_thread_name*/ Some("Add User".to_string()),
                 )
@@ -5750,6 +5927,7 @@ fn fresh_session_keeps_its_name_and_draft_when_cycling_backends() -> Result<()> 
                         .contains_key(&destination_thread)
                 );
                 assert!(!app.thread_event_channels.contains_key(&destination_thread));
+                tui.pause_events();
                 // An automatic fresh session may use another connection without changing
                 // the user's last explicit choice.
                 app.start_new_session_on_other_backend(
@@ -5918,7 +6096,7 @@ fn session_lifecycle_avoids_redundant_subagent_metadata_reads() -> Result<()> {
                 app.start_fresh_session(
                     &mut tui,
                     &mut app_server,
-                    /*session_start_source*/ None,
+                    FreshSessionStart::PreserveCurrentView(None),
                     /*initial_user_message*/ None,
                     /*new_thread_name*/ None,
                 )

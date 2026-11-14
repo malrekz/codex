@@ -48,7 +48,9 @@ pub(crate) async fn list_pinned_threads(
                 .request_typed::<ThreadListResponse>(ClientRequest::ThreadList {
                     request_id: RequestId::String(Uuid::new_v4().to_string()),
                     params: ThreadListParams {
+                        include_attached_threads: false,
                         current_account_only: true,
+                        included_thread_ids: None,
                         excluded_thread_ids: None,
                         originators: None,
                         cursor: cursor.clone(),
@@ -73,7 +75,7 @@ pub(crate) async fn list_pinned_threads(
                 Ok(page) => {
                     let next_cursor = page.next_cursor.clone();
                     threads.extend(listed_threads(page).filter(|(thread, _)| {
-                        is_overview_thread(thread) && supports_shared_pinning(&thread.source)
+                        is_overview_root(thread) && supports_shared_pinning(&thread.source)
                     }));
                     let Some(next_cursor) = next_cursor else {
                         break;
@@ -92,8 +94,12 @@ pub(crate) async fn list_pinned_threads(
     Ok(Some(threads))
 }
 
-fn is_overview_thread(thread: &Thread) -> bool {
-    !thread.ephemeral
+pub(super) fn is_visible_in_agents_overview(thread: &Thread) -> bool {
+    !thread.ephemeral && thread.attached_to_thread_id.is_none()
+}
+
+pub(super) fn is_overview_root(thread: &Thread) -> bool {
+    is_visible_in_agents_overview(thread)
         && thread.parent_thread_id.is_none()
         && !matches!(
             thread.source,
@@ -147,6 +153,10 @@ impl AgentsOverviewDiscovery {
         limit: usize,
     ) -> (Vec<(Thread, bool)>, bool) {
         let [interactive, other] = &mut self.sources;
+        // Cloud does not support filtering its task list to Exec and AppServer threads.
+        if matches!(handle, AppServerRequestHandle::Cloud(_)) {
+            other.exhausted = true;
+        }
         let (left, right) = tokio::join!(
             interactive.fill(handle, Vec::new()),
             other.fill(
@@ -193,7 +203,9 @@ impl SourcePage {
                 .request_typed::<ThreadListResponse>(ClientRequest::ThreadList {
                     request_id: RequestId::String(Uuid::new_v4().to_string()),
                     params: ThreadListParams {
+                        include_attached_threads: false,
                         current_account_only: true,
+                        included_thread_ids: None,
                         excluded_thread_ids: None,
                         attached_to_thread_id: None,
                         originators: None,
@@ -230,7 +242,7 @@ impl SourcePage {
                     self.exhausted = page.next_cursor.is_none();
                     self.cursor = page.next_cursor.clone();
                     self.rows.extend(
-                        listed_threads(page).filter(|(thread, _)| is_overview_thread(thread)),
+                        listed_threads(page).filter(|(thread, _)| is_overview_root(thread)),
                     );
                     return true;
                 }
@@ -324,8 +336,10 @@ impl App {
         let Some(search) = state.history.as_mut().filter(|s| s.id == id) else {
             return;
         };
+        let backend_id = self.app_server_backend_id;
         for (thread, unread) in rows {
             if let Ok(id) = codex_protocol::ThreadId::from_string(&thread.id)
+                && self.backend_registry.owner(id).or(backend_id) == backend_id
                 && !overview.threads.get(&id).is_some_and(Option::is_some)
                 && !overview.removed_threads.contains(&id)
                 && !overview.hidden_threads.contains(&id)
