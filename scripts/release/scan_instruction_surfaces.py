@@ -14,6 +14,10 @@ import re
 import sys
 from typing import Any
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_safety import require_output_path
+
 
 MODEL_ROOTS = (
     "codex-rs/prompts/",
@@ -173,12 +177,15 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = args.repo_root.resolve()
     inventory = (args.inventory or repo_root / "scripts/release/instruction_inventory.json").resolve()
     try:
+        if args.report is not None:
+            require_output_path(args.report, allow_detached=True)
         report = scan(repo_root, inventory)
+        if args.report is not None:
+            require_output_path(args.report, allow_detached=True)
+            args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print(f"error: instruction surface scan failed: {error}", file=sys.stderr)
         return 1
-    if args.report is not None:
-        args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if report["findings"]:
         print("error: unregistered model-facing instruction surfaces:", file=sys.stderr)
         for finding in report["findings"]:

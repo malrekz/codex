@@ -17,6 +17,10 @@ import subprocess
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_safety import require_output_path
+
 TARGET = "x86_64-unknown-linux-gnu"
 TARGET_KEY = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU"
 SEPARATOR = "\x1f"
@@ -242,6 +246,7 @@ def check_linker(env: dict[str, str], rustc: str | None = None) -> None:
     """Link tiny local inputs before an expensive build; do not execute them."""
     selection = json.loads(env["RELEASE_LINKER_CONFIG"])
     root = Path(env.get("RELEASE_CACHE_ROOT", "/pool/cache/mcramer/codex"))
+    require_output_path(root, external=True)
     if not root.is_absolute() or root == Path("/tmp") or Path("/tmp") in root.parents:
         raise LinkerError("RELEASE_CACHE_ROOT must be an absolute disk-backed path outside /tmp")
     root.mkdir(parents=True, exist_ok=True)

@@ -59,13 +59,21 @@ The release build scripts validate, delete, and recreate the fixed release
 checkout for each Makefile build, then apply this series, validate the inventory,
 export completed instruction content, run source contracts and memory SQL checks,
 and only then proceed to schema or compiler steps. Before export, the invoking source repository's
-`.mcr/completed/` directory is force-recreated so stale output cannot survive.
+`.mcr/COMPLETED/` directory is force-recreated so stale output cannot survive.
 The completed export is written to:
 
 ```
-${REPO_ROOT}/.mcr/completed/config-instructions/
-${REPO_ROOT}/.mcr/completed/config.schema.json
+${REPO_ROOT}/.mcr/COMPLETED/config-instructions/
+${REPO_ROOT}/.mcr/COMPLETED/config.schema.json
+${REPO_ROOT}/.mcr/COMPLETED/config.toml
 ```
+
+The destination worktree must be on the authored branch. Release writers verify
+the actual branch and protected output path before creating or replacing output;
+mirror worktrees are refused even when passed through an output override or a
+symlink. Completed output is never published in a detached build worktree.
+The commented `config.toml` is generated from the regenerated schema and patched
+instruction inventory, so it includes the settings supported by that build.
 
 The instruction bytes are read from the patched `${CHECKOUT_DIR}`; only the
 completed output is published into the unpatched repository that ran `make`.

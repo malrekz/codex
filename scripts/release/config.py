@@ -9,8 +9,10 @@ from typing import Any
 
 # PYTHONSAFEPATH intentionally omits the script directory. Trust only this
 # executable's resolved sibling directory, never the caller's working directory.
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_contract import load_inventory
+from release_safety import require_output_path
 
 
 def parse_args() -> argparse.Namespace:
@@ -47,11 +49,12 @@ def main() -> int:
         else repo_root / "codex-rs" / "core" / "config.schema.json"
     )
     output_file = (
-        args.output_file.resolve()
+        args.output_file.absolute()
         if args.output_file is not None
         else repo_root / ".mcr" / "config.toml"
     )
 
+    require_output_path(output_file, allow_detached=True)
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     placeholders, companion_templates = load_instruction_inventory(repo_root)
     lines = render_config(
@@ -61,6 +64,7 @@ def main() -> int:
         placeholders,
         companion_templates,
     )
+    require_output_path(output_file, allow_detached=True)
     output_file.parent.mkdir(parents=True, exist_ok=True)
     output_file.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
     print(f"Generated config placeholder at {output_file}")
@@ -354,4 +358,8 @@ def lookup_ref(root_schema: dict[str, Any], ref: str) -> Any:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError) as error:
+        print(f"error: config generation failed: {error}", file=sys.stderr)
+        raise SystemExit(1)

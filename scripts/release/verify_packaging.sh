@@ -27,7 +27,10 @@ for script_path in \
   scripts/release/build-codex.sh \
   scripts/release/run_in_reconciled_worktree.sh \
   scripts/release/validate-rust.sh \
-  scripts/release/refresh_release_patch_3way.sh
+  scripts/release/refresh_release_patch_3way.sh \
+  scripts/release/mcr_sync_protected.sh \
+  scripts/release/building.sh \
+  scripts/release/install-rustup-toolchain.sh
 do
   bash -n "${script_path}"
 done
@@ -38,6 +41,8 @@ python3 -m py_compile \
   patches/release/verify_rust_release_source_contract.py \
   scripts/release/codex_version.py \
   scripts/release/release_contract.py \
+  scripts/release/release_safety.py \
+  scripts/release/test_release_safety.py \
   scripts/release/test_release_tools.py \
   scripts/release/test_release_patches.py \
   scripts/release/rust_toolchain.py \
@@ -58,6 +63,7 @@ python3 -m py_compile \
   scripts/release/test_linux_build_deps.py \
   scripts/release/release_workspace.py \
   scripts/release/test_release_workspace.py
+python3 scripts/release/test_release_safety.py
 python3 scripts/release/test_release_patches.py
 python3 scripts/release/test_release_tools.py
 python3 scripts/release/test_rust_toolchain.py

@@ -22,7 +22,7 @@ class ExporterFixtureTests(unittest.TestCase):
         self.repo.mkdir()
         (self.repo / "debian/patches").mkdir(parents=True)
         (self.repo / "debian/patches/series").write_text("", encoding="utf-8")
-        self.output = self.root / "checkout/.mcr/completed/config-instructions"
+        self.output = self.root / "checkout/.mcr/COMPLETED/config-instructions"
 
     def tearDown(self) -> None:
         self.temp.cleanup()

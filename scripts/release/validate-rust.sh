@@ -11,9 +11,11 @@ if [ "$#" -eq 0 ]; then
     bash scripts/release/validate-rust.sh --reconciled
 fi
 [ "$#" -eq 1 ] && [ "$1" = --reconciled ] || die "usage: scripts/release/validate-rust.sh"
+require_release_detached_root "${REPO_ROOT}"
 [ -f "${REPO_ROOT}/codex-rs/state/src/memory_hardening.rs" ] || die "patch series has not been applied"
 export CARGO_BUILD_TARGET=x86_64-unknown-linux-gnu
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$(release_scratch_root)/rust-validation-target}"
+require_release_external_path "${CARGO_TARGET_DIR}"
 export RUST_MIN_STACK=8388608
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_RELEASE_INCREMENTAL=false

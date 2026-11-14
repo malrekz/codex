@@ -10,6 +10,7 @@ export LC_ALL TZ
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)"
 source "${SCRIPT_DIR}/common.sh"
+require_release_authoring_root
 RELEASE_RUST_REPO_ROOT="${REPO_ROOT}"
 
 DEFAULT_BUILD_ROOT="/pool/build/codex"
@@ -80,12 +81,12 @@ It does not compile from the active workspace tree. Instead it:
      checkout/ when none exists) while preserving sibling compiler caches
   3) copies the local release overlay into that checkout
   4) applies the patch series there
-  5) force-recreates the invoking repository's .mcr/completed/ directory
+  5) force-recreates the invoking repository's .mcr/COMPLETED/ directory
   6) validates the instruction inventory and exports post-patch instruction bytes
-     into the invoking repository's .mcr/completed/config-instructions/
+     into the invoking repository's .mcr/COMPLETED/config-instructions/
   7) applies an optional workspace package version override
   8) regenerates config.schema.json with the selected artifact backend and copies
-     it to the invoking repository's .mcr/completed/
+     it to the invoking repository's .mcr/COMPLETED/
   9) builds every release binary with the selected backend(s)
  10) stages the Cargo outputs for `both`/`cargo`, or Bazel outputs for `bazel`
  11) writes a tarball containing every release binary and config.schema.json
@@ -191,8 +192,11 @@ run_with_release_rust() {
   local toolchain="$1"
   shift
 
-  run python3 "${REPO_ROOT}/scripts/release/rust_toolchain.py" \
-    --repo-root "${RELEASE_RUST_REPO_ROOT:-${REPO_ROOT}}" --toolchain "${toolchain}" -- "$@"
+  (
+    cd -- "${RELEASE_RUST_REPO_ROOT:-${REPO_ROOT}}"
+    run python3 "${REPO_ROOT}/scripts/release/rust_toolchain.py" \
+      --repo-root "${RELEASE_RUST_REPO_ROOT:-${REPO_ROOT}}" --toolchain "${toolchain}" -- "$@"
+  )
 }
 
 detect_rust_target_features() {
@@ -259,6 +263,7 @@ ensure_sccache() {
 
   SCCACHE_DIR="${SCCACHE_DIR:-${CACHE_ROOT}/sccache}"
   require_absolute_path "${SCCACHE_DIR}"
+  require_release_external_path "${SCCACHE_DIR}"
   case "${SCCACHE_DIR}" in
     /tmp|/tmp/*)
       die "sccache directory must be disk-backed, not ${SCCACHE_DIR}"
@@ -372,10 +377,12 @@ ensure_bazel() {
   BAZEL_CACHE_ROOT="${CACHE_ROOT}/bazel"
   BAZEL_BIN="${BAZEL_CACHE_ROOT}/toolchain/${BAZEL_VERSION}/bazel"
   require_absolute_path "${BAZEL_CACHE_ROOT}"
+  require_release_external_path "${BAZEL_CACHE_ROOT}"
 
   if [ ! -x "${BAZEL_BIN}" ]; then
     require_cmd curl
     download_dir="$(dirname -- "${BAZEL_BIN}")"
+    require_release_external_path "${download_dir}"
     run mkdir -p -- "${download_dir}"
     partial_binary="$(mktemp "${download_dir}/.bazel-${BAZEL_VERSION}.XXXXXX")"
     partial_checksum="$(mktemp "${download_dir}/.bazel-${BAZEL_VERSION}.sha256.XXXXXX")"
@@ -1007,6 +1014,8 @@ require_repo_root
 require_linux_x86_64
 require_absolute_path "${BUILD_ROOT}"
 require_absolute_path "${CACHE_ROOT}"
+require_release_external_path "${BUILD_ROOT}"
+require_release_external_path "${CACHE_ROOT}"
 case "${BUILD_ROOT}" in
   /tmp|/tmp/*)
     die "release artifact root must be disk-backed, not ${BUILD_ROOT}"
@@ -1021,6 +1030,10 @@ esac
 if [ "${RUN_CARGO}" = "true" ]; then
   BUILD_CARGO_HOME="${CARGO_HOME:-${CACHE_ROOT}/cargo-home}"
   require_absolute_path "${BUILD_CARGO_HOME}"
+  require_release_external_path "${BUILD_CARGO_HOME}"
+fi
+if [ -n "${SCCACHE_DIR:-}" ]; then
+  require_release_external_path "${SCCACHE_DIR}"
 fi
 
 if [ -z "${BASE_REF}" ]; then
@@ -1096,11 +1109,7 @@ acquire_release_workspace_lock "${CACHE_ROOT}"
 CACHE_ROOT="$(dirname -- "${RELEASE_WORKSPACE_LOCK_FILE}")"
 CHECKOUT_DIR="${CACHE_ROOT}/checkout"
 export CACHE_ROOT RELEASE_CACHE_ROOT="${CACHE_ROOT}"
-COMPLETED_DIR="${REPO_ROOT}/.mcr/completed"
-run python3 "${REPO_ROOT}/scripts/release/prepare_completed_output.py" \
-  reset \
-  --repo-root "${REPO_ROOT}" \
-  --completed-dir "${COMPLETED_DIR}"
+COMPLETED_DIR="${REPO_ROOT}/.mcr/COMPLETED"
 python3 - "${CHECKOUT_DIR}" "${BUILD_ROOT}" "${BUILD_CARGO_HOME:-}" "${SCCACHE_DIR:-}" <<'PY_PATHS'
 from pathlib import Path
 import sys
@@ -1120,6 +1129,7 @@ export RUST_CHANNEL RUSTC_THREADS HOST_CPU_MODEL HOST_CPU_FLAGS RUST_TARGET_FEAT
 
 if [ "${RUN_CARGO}" = "true" ]; then
   ensure_linux_release_build_prerequisites
+  require_release_external_path "${CACHE_ROOT}/target"
   run mkdir -p -- "${BUILD_CARGO_HOME}" "${CACHE_ROOT}/target"
   export CARGO_HOME="${BUILD_CARGO_HOME}"
   export CARGO_TARGET_DIR="${CACHE_ROOT}/target"
@@ -1190,6 +1200,14 @@ fi
 RECONCILE_ARGS+=(--skip-generated-artifacts)
 # This coordinator is the one child that must inherit the checkout lock.
 "${REPO_ROOT}/scripts/release/reconcile.sh" "${RECONCILE_ARGS[@]}"
+
+# Only publish after successful patch application, and only into the authored
+# source worktree. Recheck here in case its branch changed during reconciliation.
+require_release_authoring_root
+run python3 "${REPO_ROOT}/scripts/release/prepare_completed_output.py" \
+  reset \
+  --repo-root "${REPO_ROOT}" \
+  --completed-dir "${COMPLETED_DIR}"
 
 RELEASE_RUST_REPO_ROOT="${CHECKOUT_DIR}"
 CONFIG_SCHEMA_PATH="${CHECKOUT_DIR}/codex-rs/core/config.schema.json"
@@ -1277,6 +1295,7 @@ OUTPUT_DIR="${BUILD_ROOT}/${BUILD_ID}"
 STAGING_DIR="${BUILD_ROOT}/.staging-${BUILD_ID}-$$"
 RELEASE_BIN_LIST_FILE="${CACHE_ROOT}/release-bins.${BUILD_ID}.txt"
 
+require_release_external_path "${RELEASE_BIN_LIST_FILE}"
 printf '%s\n' "${RELEASE_BINS[@]}" > "${RELEASE_BIN_LIST_FILE}"
 
 if [ "${RUN_CARGO}" = "true" ]; then
@@ -1308,6 +1327,13 @@ run python3 "${REPO_ROOT}/scripts/release/prepare_completed_output.py" \
   --repo-root "${REPO_ROOT}" \
   --completed-dir "${COMPLETED_DIR}" \
   --schema-source "${CONFIG_SCHEMA_PATH}"
+
+info "Generating completed config.toml from the patched, regenerated schema"
+require_release_authoring_root
+run python3 "${CHECKOUT_DIR}/scripts/release/config.py" \
+  --repo-root "${CHECKOUT_DIR}" \
+  --schema-path "${CONFIG_SCHEMA_PATH}" \
+  --output-file "${COMPLETED_DIR}/config.toml"
 
 if [ "${RUN_CARGO}" = "true" ]; then
   # Cargo produces the archive payload in both/cargo modes. Its compiler flags

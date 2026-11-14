@@ -14,6 +14,10 @@ import subprocess
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_safety import ReleaseSafetyError, require_output_path, require_source_checkout
+
 
 class WorkspaceError(RuntimeError):
     pass
@@ -31,9 +35,9 @@ def git(repo: Path, *args: str) -> bytes:
     # Never let ambient repository selectors redirect a destructive operation.
     env = {key: value for key, value in os.environ.items()
            if key not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"}}
-    result = subprocess.run(["git", "-C", str(repo), "-c", "color.ui=never", *args],
+    result = subprocess.run(["git", "-C", str(repo), "-c", "color.ui=never", "-c", "core.hooksPath=/dev/null", *args],
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            check=False)
+                            check=False, timeout=60)
     if result.returncode:
         raise WorkspaceError(result.stderr.decode("utf-8", "replace").strip())
     return result.stdout
@@ -63,6 +67,11 @@ def cache_path(repo: Path, cache: Path) -> Path:
     source = repo.resolve()
     if source == checkout or source in checkout.parents or checkout in source.parents:
         raise WorkspaceError(f"release checkout must not overlap the source repository: {checkout}")
+    try:
+        require_source_checkout(repo)
+        require_output_path(cache, external=True)
+    except ReleaseSafetyError as error:
+        raise WorkspaceError(str(error)) from error
     cache.mkdir(parents=True, exist_ok=True)
     owned(cache, directory=True)
     for name in ("target", "bazel"):

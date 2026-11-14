@@ -5,6 +5,10 @@ import sys
 import tomllib
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_safety import containing_worktree, require_output_path, require_source_checkout
+
 
 ROOT = Path(__file__).resolve().parents[2]
 CARGO_TOML = ROOT / "codex-rs" / "Cargo.toml"
@@ -152,6 +156,12 @@ def set_workspace_version(
     lock_path: Path,
     new_version: str,
 ) -> None:
+    # Source manifest/lock changes are only valid inside a detached build tree.
+    for destination in (path, lock_path):
+        root = containing_worktree(destination)
+        if root is not None:
+            require_source_checkout(root, detached_only=True)
+        require_output_path(destination, allow_detached=True)
     old_version, updated_manifest = render_workspace_version_update(path, new_version)
     package_names = inherited_workspace_package_names(path.parent)
     updated_lock = render_lockfile_version_update(
@@ -160,6 +170,8 @@ def set_workspace_version(
         old_version,
         new_version,
     )
+    for destination in (path, lock_path):
+        require_output_path(destination, allow_detached=True)
     lock_path.write_text(updated_lock, encoding="utf-8")
     path.write_text(updated_manifest, encoding="utf-8")
 

@@ -47,14 +47,18 @@ linking, schema generation by Rust, or live local/remote app-server behavior.
 
 ## Completed export contract
 
-The common exporter is `scripts/release/export_config_instructions.py`. The build
-first force-recreates `${REPO_ROOT}/.mcr/completed/`, then the exporter recreates
-`${REPO_ROOT}/.mcr/completed/config-instructions/` through a temporary sibling
+The common exporter is `scripts/release/export_config_instructions.py`. After
+successful patch application, an explicitly authorized build force-recreates
+`${REPO_ROOT}/.mcr/COMPLETED/` in the authored checkout, then the exporter recreates
+`${REPO_ROOT}/.mcr/COMPLETED/config-instructions/` through a temporary sibling
 directory. It copies canonical prompt files exactly, resolves static
 `source_reference_only` constants to their exact prompt bytes, and records
 dynamic constructors without fabricating prompt content. It writes `manifest.json`
 and `INDEX.md`, rejects unsafe sources/destinations, bounds each file and the
 aggregate, flushes and syncs where supported, and atomically replaces the
 instruction directory. After schema generation, the build atomically copies the
-generated `config.schema.json` to `${REPO_ROOT}/.mcr/completed/`. Runtime Codex
-never reads `.mcr`; optional audit materialization remains separate.
+generated `config.schema.json` to `${REPO_ROOT}/.mcr/COMPLETED/` and renders
+`config.toml` from that regenerated schema and the patched instruction inventory.
+Release writers refuse mirror checkout destinations, including cache and output
+overrides; completed exports require the authored checkout. Runtime Codex never
+reads `.mcr`; optional audit materialization remains separate.

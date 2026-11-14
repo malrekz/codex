@@ -55,9 +55,12 @@ copy_overlay_into_worktree() {
   local worktree_dir="$1"
   local path
 
+  require_release_detached_root "${worktree_dir}"
   for path in "${RELEASE_PROTECTED_PATHS[@]}"; do
     [ -n "${worktree_dir}" ] || die "worktree directory must not be empty"
     [ -n "${path}" ] || die "release overlay path must not be empty"
+    python3 -B "${REPO_ROOT}/scripts/release/release_safety.py" \
+      output "${worktree_dir}/${path}" --allow-detached
     rm -rf -- "${worktree_dir:?}/${path:?}"
     if [ ! -e "${REPO_ROOT}/${path}" ] && [ ! -L "${REPO_ROOT}/${path}" ]; then
       continue
@@ -135,6 +138,10 @@ sync_generated_artifacts_back() {
   local source_root="${worktree_dir}/.mcr"
   local dest_root="${REPO_ROOT}/.mcr"
 
+  require_release_authoring_root
+  require_release_output_path "${dest_root}/override-instructions"
+  require_release_output_path "${dest_root}/static-instructions"
+  require_release_output_path "${dest_root}/config.toml"
   [ -d "${source_root}/override-instructions" ] || die "missing ${source_root}/override-instructions"
   [ -d "${source_root}/static-instructions" ] || die "missing ${source_root}/static-instructions"
   [ -f "${source_root}/config.toml" ] || die "missing ${source_root}/config.toml"
@@ -211,6 +218,7 @@ if [ "${SKIP_GENERATED_ARTIFACTS}" != "true" ]; then
   require_cmd rustup
 fi
 require_repo_root
+require_release_authoring_root
 
 verify_release_patch_target_hygiene
 verify_release_patch_memory_integrity
@@ -243,7 +251,7 @@ esac
 cleanup() {
   local rc=$?
   if [ "${WORKTREE_CREATED}" = "true" ] && [ "${KEEP_WORKTREE}" != "true" ]; then
-    git -C "${REPO_ROOT}" -c color.ui=never worktree remove "${WORKTREE_DIR}" --force >/dev/null 2>&1 || true
+    remove_release_scratch_worktree "${WORKTREE_DIR}"
   elif [ "${WORKTREE_CREATED}" = "true" ]; then
     info "Reconciled worktree retained at ${WORKTREE_DIR}"
   fi
@@ -281,7 +289,7 @@ if [ "${REUSE_WORKTREE}" = "true" ]; then
   WORKSPACE_CACHE_ROOT="$(dirname -- "${WORKTREE_DIR}")"
 else
   info "Creating detached worktree at ${WORKTREE_DIR} from ${BASE_REF}"
-  run git -C "${REPO_ROOT}" -c color.ui=never worktree add --detach "${WORKTREE_DIR}" "${BASE_REF}"
+  run git -C "${REPO_ROOT}" -c color.ui=never -c core.hooksPath=/dev/null worktree add --detach "${WORKTREE_DIR}" "${BASE_REF}"
 fi
 # Never clean an arbitrary pre-existing directory when worktree creation fails.
 WORKTREE_CREATED="true"

@@ -5,6 +5,13 @@ this checkout. The supported release target is always `x86_64-unknown-linux-gnu`
 on a Linux x86-64 host. The release wrapper rejects another target or host
 architecture before it reaches Cargo or Bazel.
 
+Run release entrypoints from the authored checkout. They refuse a read-only
+mirror checkout before creating output or launching tools. Generated output is
+published only to that authored checkout's protected `.mcr/COMPLETED/` directory.
+An output/cache override cannot select a mirror worktree; symlink destinations
+are refused. Source compilation and schema generation use the detached build
+worktree, and caches and final binary archives stay outside Git worktrees.
+
 The normal command is:
 
 ```sh
@@ -381,15 +388,17 @@ The wrapper performs these steps in order:
 3. Apply the ordered Debian patch series with strict `git apply --check` and
    zero-fuzz application.
 4. Force-remove and recreate the invoking source repository's
-   `.mcr/completed/` directory so no prior export survives.
+   `.mcr/COMPLETED/` directory so no prior export survives.
 5. Validate instruction inventory, source contracts, memory SQL, and runtime
    `.mcr` boundaries against the patched checkout.
 6. Export the exact post-patch instruction bytes into the invoking repository at
-   `.mcr/completed/config-instructions/`. The source bytes still come from the
+   `.mcr/COMPLETED/config-instructions/`. The source bytes still come from the
    reconciled checkout under `/pool/cache/mcramer/codex/checkout`.
 7. Apply the requested workspace `VERSION`.
 8. Generate and validate the config schema, then copy the generated schema to
-   `.mcr/completed/config.schema.json` in the invoking repository.
+   `.mcr/COMPLETED/config.schema.json` in the invoking authored repository. Generate
+   `.mcr/COMPLETED/config.toml` from that schema and the patched instruction
+   inventory so all supported settings and instruction bindings are included.
 9. Refresh the disposable checkout's lockfile, fetch dependencies, and build every release binary with the selected
    backend.
 10. Verify ELF/linker identity, stage binaries, and publish the archive.

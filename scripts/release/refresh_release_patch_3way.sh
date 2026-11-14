@@ -36,6 +36,7 @@ REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 [ -n "${REPO_ROOT}" ] || die "run this script inside a git repository"
 cd "${REPO_ROOT}"
 source "${REPO_ROOT}/scripts/release/common.sh"
+require_release_authoring_root
 
 BASE_REF="HEAD"
 KEEP_WORKTREE="false"
@@ -83,6 +84,11 @@ case "${PATCH_PATH}" in
   *) PATCH_PATH="${REPO_ROOT}/${PATCH_PATH}" ;;
 esac
 [ -f "${PATCH_PATH}" ] || die "patch file not found: ${PATCH_PATH}"
+require_release_output_path "${PATCH_PATH}"
+case "${PATCH_PATH}" in
+  "${REPO_ROOT}/debian/patches/"*.patch) ;;
+  *) die "refreshed patches must be under the protected debian/patches directory" ;;
+esac
 
 case "${PATCH_PATH}" in
   "${REPO_ROOT}"/*) ;;
@@ -105,19 +111,15 @@ TMP_WORKTREE="$(create_release_scratch_dir "refresh-release-patch-3way")"
 cleanup() {
   local rc=$?
   if [ -n "${TMP_WORKTREE:-}" ] && [ -d "${TMP_WORKTREE}" ] && [ "${KEEP_WORKTREE}" != "true" ]; then
-    git -c color.ui=never worktree remove "${TMP_WORKTREE}" --force >/dev/null 2>&1 || true
-    rm -rf "${TMP_WORKTREE}" >/dev/null 2>&1 || true
+    remove_release_scratch_worktree "${TMP_WORKTREE}"
   fi
   return "${rc}"
 }
 trap cleanup EXIT INT TERM
 
-git -c color.ui=never worktree add --detach "${TMP_WORKTREE}" "${BASE_REF}" >/dev/null
+git -c color.ui=never -c core.hooksPath=/dev/null worktree add --detach "${TMP_WORKTREE}" "${BASE_REF}" >/dev/null
 
-git -C "${TMP_WORKTREE}" config rerere.enabled true
-git -C "${TMP_WORKTREE}" config rerere.autoupdate true
-
-if ! git -C "${TMP_WORKTREE}" -c color.ui=never apply --3way "${PATCH_PATH}"; then
+if ! git -C "${TMP_WORKTREE}" -c color.ui=never -c rerere.enabled=true -c rerere.autoupdate=true apply --3way "${PATCH_PATH}"; then
   KEEP_WORKTREE="true"
   cat <<EOM >&2
 error: 3-way apply failed.
@@ -137,6 +139,8 @@ if [ ! -s "${TMP_PATCH}" ]; then
   die "refreshed patch is empty: ${PATCH_PATH}"
 fi
 
+require_release_authoring_root
+require_release_output_path "${PATCH_PATH}"
 mv "${TMP_PATCH}" "${PATCH_PATH}"
 
 git -c color.ui=never apply --check "${PATCH_PATH}" || die "refreshed patch failed strict apply check"

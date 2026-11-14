@@ -9,6 +9,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+# Helpers may be imported directly from an immutable mirror source checkout.
+sys.dont_write_bytecode = True
+
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PATCHES_DIR = Path("debian/patches")

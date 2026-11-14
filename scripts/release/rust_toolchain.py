@@ -19,8 +19,10 @@ import tomllib
 from typing import NoReturn
 
 # Explicit trusted sibling imports remain valid under PYTHONSAFEPATH=1.
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import linux_linker
+from release_safety import containing_worktree, require_output_path, require_source_checkout
 
 TARGET = "x86_64-unknown-linux-gnu"
 STABLE_CHANNEL = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -159,6 +161,24 @@ def main() -> int:
     if args.check_linker and not args.check:
         parser.error("--check-linker requires --check")
     try:
+        if command or args.check_linker:
+            # The coordinator queries target features before creating its build
+            # worktree. Only these source-free rustc queries can use its root.
+            query = bool(command) and command[0] == "rustc" and command[-2:] == ["--print", "cfg"]
+            if query:
+                prefix = command[1:-2]
+                query = (len(prefix) in (2, 4) and prefix[-2:] == ["--target", TARGET]
+                         and (len(prefix) == 2 or
+                              (prefix[0] == "-C" and re.fullmatch(r"target-cpu=[A-Za-z0-9._+-]+", prefix[1]) is not None)))
+            for candidate in (args.repo_root, Path.cwd()):
+                root = containing_worktree(candidate)
+                if root is not None:
+                    require_source_checkout(root, allow_detached=True,
+                                            detached_only=bool(command) and not query)
+            for key in ("CARGO_HOME", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "SCCACHE_DIR",
+                        "RELEASE_CACHE_ROOT", "RUSTUP_HOME"):
+                if os.environ.get(key):
+                    require_output_path(Path(os.environ[key]), external=True)
         env, tools = release_environment(args.repo_root, args.toolchain, dict(os.environ))
         if args.print_build_env:
             for key in linux_linker.BUILD_ENV_KEYS:

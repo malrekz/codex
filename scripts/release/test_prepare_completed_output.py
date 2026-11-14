@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,7 +19,13 @@ class CompletedOutputTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        self.completed = self.repo / ".mcr" / "completed"
+        subprocess.run(["git", "init", "-q", "-b", "mcr/main", str(self.repo)], check=True,
+                       capture_output=True, timeout=30)
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=Fixture",
+                        "-c", "user.email=fixture@example.invalid", "-c", "core.hooksPath=/dev/null",
+                        "commit", "--allow-empty", "-qm", "fixture"], check=True,
+                       capture_output=True, timeout=30)
+        self.completed = self.repo / ".mcr" / "COMPLETED"
 
     def tearDown(self) -> None:
         self.temp.cleanup()

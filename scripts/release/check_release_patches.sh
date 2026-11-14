@@ -48,18 +48,19 @@ case "${target_cache_dir}" in
     die "patch-check Cargo target directory must be disk-backed, not ${target_cache_dir}"
     ;;
 esac
+require_release_external_path "${target_cache_dir}"
 independent_worktree=""
 cleanup() {
   if [ -n "${tmp_worktree:-}" ] && [ -d "${tmp_worktree}" ]; then
-    git -c color.ui=never worktree remove "${tmp_worktree}" --force >/dev/null 2>&1 || true
-    rm -rf "${tmp_worktree}" >/dev/null 2>&1 || true
+    remove_release_scratch_worktree "${tmp_worktree}"
   fi
   if [ -n "${independent_worktree:-}" ] && [ -d "${independent_worktree}" ]; then
-    git -c color.ui=never worktree remove "${independent_worktree}" --force >/dev/null 2>&1 || true
-    rm -rf "${independent_worktree}" >/dev/null 2>&1 || true
+    remove_release_scratch_worktree "${independent_worktree}"
   fi
   if [ "${owns_target_cache_dir}" = "1" ] && [ -n "${target_cache_dir:-}" ] && [ -d "${target_cache_dir}" ]; then
-    rm -rf "${target_cache_dir}" >/dev/null 2>&1 || true
+    if python3 -B "${REPO_ROOT}/scripts/release/release_safety.py" external "${target_cache_dir}"; then
+      rm -rf -- "${target_cache_dir}"
+    fi
   fi
 }
 trap cleanup EXIT INT TERM
@@ -67,7 +68,7 @@ trap cleanup EXIT INT TERM
 if [ "${enforce_independent_apply}" = "1" ]; then
   echo "Verifying independent patch applicability in a clean worktree (${base_ref})..."
   independent_worktree="$(create_release_scratch_dir "patch-independent")"
-  git -c color.ui=never worktree add --detach "${independent_worktree}" "${base_ref}" >/dev/null
+  git -c color.ui=never -c core.hooksPath=/dev/null worktree add --detach "${independent_worktree}" "${base_ref}" >/dev/null
   for patch in "${patches[@]}"; do
     echo "Checking independent release patch ${patch}"
     git -C "${independent_worktree}" -c color.ui=never apply --check "${APPLY_EXCLUDES[@]}" "${patch}"

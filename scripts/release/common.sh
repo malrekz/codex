@@ -62,6 +62,42 @@ require_cmd() {
   command -v "${cmd}" >/dev/null 2>&1 || die "missing required command: ${cmd}"
 }
 
+require_release_authoring_root() {
+  python3 -B "${REPO_ROOT}/scripts/release/release_safety.py" source "${REPO_ROOT}" \
+    || die "release publication requires the authored checkout"
+}
+
+require_release_detached_root() {
+  python3 -B "${REPO_ROOT}/scripts/release/release_safety.py" source "$1" --detached-only \
+    || die "source generation requires a detached linked build worktree"
+}
+
+require_release_output_path() {
+  python3 -B "${REPO_ROOT}/scripts/release/release_safety.py" output "$1" \
+    || die "refusing release output destination: $1"
+}
+
+require_release_external_path() {
+  python3 -B "${REPO_ROOT}/scripts/release/release_safety.py" external "$1" \
+    || die "release caches and build artifacts must be outside Git worktrees: $1"
+}
+
+remove_release_scratch_worktree() {
+  local worktree_dir="$1"
+  if [ -e "${worktree_dir}/.git" ] || [ -L "${worktree_dir}/.git" ]; then
+    if python3 -B "${REPO_ROOT}/scripts/release/release_safety.py" source "${worktree_dir}" --detached-only; then
+      git -C "${REPO_ROOT}" -c core.hooksPath=/dev/null worktree remove --force "${worktree_dir}" \
+        || warn "worktree removal failed; retained ${worktree_dir}"
+    else
+      warn "cleanup refused a non-disposable worktree; retained ${worktree_dir}"
+    fi
+  elif [ -d "${worktree_dir}" ]; then
+    # A failed creation may leave an empty mktemp directory. Never erase an
+    # unmanaged directory or fall back to recursive deletion after a Git error.
+    rmdir -- "${worktree_dir}" 2>/dev/null || warn "retained unmanaged scratch directory ${worktree_dir}"
+  fi
+}
+
 run() {
   if [ -n "${RELEASE_WORKSPACE_LOCK_FD:-}" ]; then
     (
@@ -85,6 +121,7 @@ reset_disposable_cargo_lock() {
   local lock_path
 
   lock_path="$(dirname -- "${manifest_path}")/Cargo.lock"
+  require_release_detached_root "$(dirname -- "$(dirname -- "${manifest_path}")")"
   if [ -L "${lock_path}" ]; then
     die "refusing to remove symlinked disposable Cargo.lock: ${lock_path}"
   fi
@@ -116,6 +153,7 @@ release_scratch_root() {
       ;;
   esac
 
+  require_release_external_path "${root}"
   mkdir -p -- "${root}"
   printf '%s\n' "${root}"
 }
@@ -231,3 +269,11 @@ run_release_verifier_if_present() {
     run python3 "${verifier}" --repo-root "${worktree_dir}" "$@"
   fi
 }
+
+# Fail before an entrypoint can create caches, temporary files, output, or run
+# an external tool. A base REF is read-only input; the checked-out branch is the
+# authority for writes. This check also applies when this library is sourced.
+require_cmd python3
+python3 -B "${REPO_ROOT}/scripts/release/release_safety.py" source "${REPO_ROOT}" --allow-detached \
+  || die "release commands cannot run from a read-only branch checkout"
+export PYTHONDONTWRITEBYTECODE=1

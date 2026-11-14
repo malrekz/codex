@@ -22,6 +22,10 @@ import tempfile
 import re
 from typing import Any, Iterable
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_safety import ReleaseSafetyError, require_output_path
+
 
 EXPORTER_VERSION = "1.1"
 SCHEMA_VERSION = 2
@@ -728,6 +732,10 @@ def export(
     repo_root = repo_root.resolve()
     inventory_path = inventory_path.resolve()
     output_dir = output_dir.absolute()
+    try:
+        require_output_path(output_dir, allow_detached=True)
+    except ReleaseSafetyError as error:
+        _fail(str(error))
     if not repo_root.is_dir() or repo_root.is_symlink():
         _fail(f"repository root must be a non-symlink directory: {repo_root}")
     if codex_home is not None:
@@ -851,6 +859,10 @@ def export(
 
     manifest_entries.sort(key=lambda value: value["selector"])
     output_parent = output_dir.parent
+    try:
+        require_output_path(output_dir, allow_detached=True)
+    except ReleaseSafetyError as error:
+        _fail(str(error))
     _ensure_parent(output_parent)
     _ensure_no_symlink_components(output_parent)
     temp_dir = Path(tempfile.mkdtemp(prefix=f".{output_dir.name}.tmp-", dir=output_parent))

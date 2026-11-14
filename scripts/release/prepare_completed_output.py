@@ -4,7 +4,7 @@
 The release build reads instruction sources from the reconciled checkout but
 publishes the completed export in the repository that invoked ``make``.  This
 helper owns the two operations that happen outside the exporter itself:
-removing stale ``.mcr/completed`` output and copying the final generated
+removing stale ``.mcr/COMPLETED`` output and copying the final generated
 ``config.schema.json`` into that directory.
 """
 from __future__ import annotations
@@ -16,6 +16,10 @@ import shutil
 import stat
 import sys
 import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_safety import ReleaseSafetyError, require_output_path, require_source_checkout
 
 
 MAX_SCHEMA_BYTES = 8 * 1024 * 1024
@@ -52,7 +56,7 @@ def _validate_paths(repo_root: Path, completed_dir: Path) -> tuple[Path, Path]:
     if not repo_root.is_dir() or repo_root.is_symlink():
         _fail(f"repository root must be a non-symlink directory: {repo_root}")
     _ensure_no_symlink_components(repo_root)
-    expected = repo_root / ".mcr" / "completed"
+    expected = repo_root / ".mcr" / "COMPLETED"
     if completed_dir != expected:
         _fail(f"completed directory must be exactly {expected}, got {completed_dir}")
     _ensure_no_symlink_components(repo_root / ".mcr", allow_missing_leaf=True)
@@ -60,6 +64,11 @@ def _validate_paths(repo_root: Path, completed_dir: Path) -> tuple[Path, Path]:
         _fail(f"completed directory must not be a symlink: {completed_dir}")
     if completed_dir.exists() and not completed_dir.is_dir():
         _fail(f"completed output is not a directory: {completed_dir}")
+    try:
+        require_source_checkout(repo_root)
+        require_output_path(completed_dir)
+    except ReleaseSafetyError as error:
+        _fail(str(error))
     return repo_root, completed_dir
 
 

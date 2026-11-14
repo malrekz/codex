@@ -37,8 +37,7 @@ WORKTREE_DIR="$(create_release_scratch_dir "reconcile-run")"
 cleanup() {
   local rc=$?
   if [ -n "${WORKTREE_DIR:-}" ] && [ -d "${WORKTREE_DIR}" ]; then
-    git -C "${REPO_ROOT}" -c color.ui=never worktree remove "${WORKTREE_DIR}" --force >/dev/null 2>&1 || true
-    rm -rf -- "${WORKTREE_DIR}" >/dev/null 2>&1 || true
+    remove_release_scratch_worktree "${WORKTREE_DIR}"
   fi
   return "${rc}"
 }

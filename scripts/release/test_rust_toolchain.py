@@ -76,7 +76,7 @@ class RustToolchainTest(unittest.TestCase):
         )
         self.scripts = self.repo / "scripts/release"
         self.scripts.mkdir(parents=True)
-        for name in ("rust_toolchain.py", "linux_linker.py", "run_in_reconciled_worktree.sh", "common.sh"):
+        for name in ("rust_toolchain.py", "linux_linker.py", "run_in_reconciled_worktree.sh", "common.sh", "release_safety.py"):
             shutil.copy2(ROOT / "scripts/release" / name, self.scripts / name)
         self.bin = self.root / "toolchain/bin"
         self.bin.mkdir(parents=True)
@@ -121,7 +121,7 @@ class RustToolchainTest(unittest.TestCase):
     def invoke(self, *args: str, **overrides: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, "-S", str(self.launcher), "--repo-root", str(self.repo), *args],
-            env=self.env | overrides, encoding="utf-8", capture_output=True, check=False, timeout=30,
+            cwd=self.repo, env=self.env | overrides, encoding="utf-8", capture_output=True, check=False, timeout=30,
         )
 
     def assert_pinned(self, record: dict) -> None:
@@ -274,16 +274,21 @@ class RustToolchainTest(unittest.TestCase):
         # Only reconciliation is stubbed; run_in_reconciled_worktree.sh and its
         # metadata/command execution and cleanup are the actual release scripts.
         self.executable(self.scripts / "reconcile.sh", r'''
-import os, pathlib, shutil, sys
+import os, pathlib, shutil, subprocess, sys
 repo = pathlib.Path(__file__).resolve().parents[2]
 worktree = pathlib.Path(sys.argv[sys.argv.index("--worktree-dir") + 1])
-(worktree / "scripts/release").mkdir(parents=True)
-shutil.copy2(repo / "scripts/release/rust_toolchain.py", worktree / "scripts/release/rust_toolchain.py")
-shutil.copy2(repo / "scripts/release/linux_linker.py", worktree / "scripts/release/linux_linker.py")
-shutil.copytree(repo / "codex-rs", worktree / "codex-rs")
+subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", str(worktree), "HEAD"], check=True, capture_output=True)
 (worktree / "codex-rs/Cargo.toml").write_text('[workspace]\nmembers = []\n', encoding='utf-8')
 (worktree / "codex-rs/Cargo.lock").write_text('version = 4\n', encoding='utf-8')
 ''')
+        for command in (
+            ["git", "init", "-q", "-b", "mcr/main", str(self.repo)],
+            ["git", "-C", str(self.repo), "add", "."],
+            ["git", "-C", str(self.repo), "-c", "core.hooksPath=/dev/null",
+             "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "commit", "-qm", "fixture"],
+        ):
+            subprocess.run(command, check=True, capture_output=True, timeout=30)
 
     def test_reconciled_metadata_refresh_runs_once_and_final_command_is_pinned(self) -> None:
         self.install_reconcile_fixture()

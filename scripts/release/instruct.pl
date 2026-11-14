@@ -86,6 +86,12 @@ $repo_root = defined $repo_root ? make_absolute($repo_root) : $default_repo_root
 die "repo root not found\n" if !defined $repo_root || !-d $repo_root;
 $output_root = defined $output_root ? make_absolute($output_root) : "$repo_root/.mcr";
 
+# Validate the actual destination before removing or creating any audit output.
+# Use this executable's sibling, never a helper selected through caller input.
+my $write_guard = dirname($script_path) . "/release_safety.py";
+system { "python3" } "python3", "-B", $write_guard, "output", $output_root, "--allow-detached";
+die "release write guard refused instruction output\n" if $? != 0;
+
 my $inventory = load_inventory_from_helper($repo_root);
 my @override_assets = @{ $inventory->{override_assets} || [] };
 my @static_generated_assets = @{ $inventory->{static_generated_assets} || [] };
@@ -101,6 +107,10 @@ my @static_file_assets = discover_static_file_assets($repo_root, \%override_sour
 my $override_root = "$output_root/override-instructions";
 my $static_root = "$output_root/static-instructions";
 
+for my $destination ($override_root, $static_root) {
+    system { "python3" } "python3", "-B", $write_guard, "output", $destination, "--allow-detached";
+    die "release write guard refused instruction output\n" if $? != 0;
+}
 remove_tree($override_root);
 remove_tree($static_root);
 make_path($override_root);
