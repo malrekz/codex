@@ -1,8 +1,8 @@
 diff --git a/codex-rs/config/src/config_toml.rs b/codex-rs/config/src/config_toml.rs
-index ed06a95fd7..619b82470c 100644
+index f33ea8007f4dc1dfebf92c4a11992b576c30e40d..51c24d875872822a44207ad9ce06cab441bb9104 100644
 --- a/codex-rs/config/src/config_toml.rs
 +++ b/codex-rs/config/src/config_toml.rs
-@@ -255,6 +255,9 @@ pub struct ConfigToml {
+@@ -254,6 +254,9 @@ pub struct ConfigToml {
      #[serde(default)]
      pub developer_instructions: Option<String>,
  
@@ -14,7 +14,7 @@ index ed06a95fd7..619b82470c 100644
  
 diff --git a/codex-rs/config/src/instruction_overrides.rs b/codex-rs/config/src/instruction_overrides.rs
 new file mode 100644
-index 0000000000..208f3a5539
+index 0000000000000000000000000000000000000000..208f3a5539bd2bfc4962fa88e5625aaa91dd0529
 --- /dev/null
 +++ b/codex-rs/config/src/instruction_overrides.rs
 @@ -0,0 +1,498 @@
@@ -517,7 +517,7 @@ index 0000000000..208f3a5539
 +    }
 +}
 diff --git a/codex-rs/config/src/lib.rs b/codex-rs/config/src/lib.rs
-index 6bff2b4f88..3717df5389 100644
+index 4a10ce687290c53c4b456eef7389cf603af5ac29..66aa57c0b3f10977ba4fb1caad6be91ced51805a 100644
 --- a/codex-rs/config/src/lib.rs
 +++ b/codex-rs/config/src/lib.rs
 @@ -20,6 +20,7 @@ mod guardian;
@@ -529,10 +529,10 @@ index 6bff2b4f88..3717df5389 100644
  pub mod loader;
  mod marketplace_edit;
 diff --git a/codex-rs/core/config.schema.json b/codex-rs/core/config.schema.json
-index dabd2be17d..2ed452e65f 100644
+index a476a776df06ef7e019e30be117a97b8d92c81cb..4a15907b7c27bafebd4a4f3245bed5d774f3568d 100644
 --- a/codex-rs/core/config.schema.json
 +++ b/codex-rs/core/config.schema.json
-@@ -2711,6 +2711,408 @@
+@@ -2760,6 +2760,408 @@
        },
        "type": "object"
      },
@@ -941,7 +941,7 @@ index dabd2be17d..2ed452e65f 100644
      "KeybindingsSpec": {
        "anyOf": [
          {
-@@ -8647,6 +9049,14 @@
+@@ -8795,6 +9197,14 @@
        "description": "Whether to inject the `<permissions instructions>` developer block.",
        "type": "boolean"
      },
@@ -956,7 +956,7 @@ index dabd2be17d..2ed452e65f 100644
      "instructions": {
        "description": "System instructions.",
        "type": "string"
-@@ -9034,4 +9444,4 @@
+@@ -9182,4 +9592,4 @@
    },
    "title": "ConfigToml",
    "type": "object"
@@ -964,7 +964,7 @@ index dabd2be17d..2ed452e65f 100644
 \ No newline at end of file
 +}
 diff --git a/codex-rs/models-manager/src/config.rs b/codex-rs/models-manager/src/config.rs
-index 79ac9bcff1..fee4564d17 100644
+index 79ac9bcff10605c934b6daec640583776fad5bb0..fee4564d17a37f3b57d40ce885b28b867e2fc674 100644
 --- a/codex-rs/models-manager/src/config.rs
 +++ b/codex-rs/models-manager/src/config.rs
 @@ -7,6 +7,7 @@ pub struct ModelsManagerConfig {
@@ -976,7 +976,7 @@ index 79ac9bcff1..fee4564d17 100644
      pub model_catalog: Option<ModelsResponse>,
  }
 diff --git a/codex-rs/models-manager/src/model_info.rs b/codex-rs/models-manager/src/model_info.rs
-index ca242dac85..da354c2dd1 100644
+index ca242dac85fd77cac298f93f6e12577db99d4561..da354c2dd1a77ced072f2d52cd3a2df4262973ff 100644
 --- a/codex-rs/models-manager/src/model_info.rs
 +++ b/codex-rs/models-manager/src/model_info.rs
 @@ -43,6 +43,8 @@ pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig)
@@ -1010,7 +1010,7 @@ index ca242dac85..da354c2dd1 100644
  }
  
 diff --git a/codex-rs/models-manager/src/model_info_tests.rs b/codex-rs/models-manager/src/model_info_tests.rs
-index a4a84ec23e..cffcc2092e 100644
+index a4a84ec23ee4b3ecfe439656db107dcd2e8795c4..cffcc2092ec4e6762e14c9846bda781747e79e4e 100644
 --- a/codex-rs/models-manager/src/model_info_tests.rs
 +++ b/codex-rs/models-manager/src/model_info_tests.rs
 @@ -279,3 +279,50 @@ fn model_context_window_uses_model_value_without_override() {
@@ -1065,7 +1065,7 @@ index a4a84ec23e..cffcc2092e 100644
 +    assert_eq!(model, expected);
 +}
 diff --git a/codex-rs/prompts/Cargo.toml b/codex-rs/prompts/Cargo.toml
-index faf6be294f..f834542471 100644
+index 5f0df856ab18526bee9605e495c35d731ce19170..496f58e5116d42ae3938a47cb44cba9513dcf6a0 100644
 --- a/codex-rs/prompts/Cargo.toml
 +++ b/codex-rs/prompts/Cargo.toml
 @@ -22,6 +22,7 @@ codex-guardian-context = { workspace = true }
@@ -1074,11 +1074,11 @@ index faf6be294f..f834542471 100644
  codex-utils-template = { workspace = true }
 +sha2 = { workspace = true }
  tracing = { workspace = true }
+ whoami = { workspace = true }
  
- [dev-dependencies]
 diff --git a/codex-rs/prompts/src/instruction_overrides.rs b/codex-rs/prompts/src/instruction_overrides.rs
 new file mode 100644
-index 0000000000..9f151f3db2
+index 0000000000000000000000000000000000000000..9f151f3db24a297c4b1e3e381170586de5aa3268
 --- /dev/null
 +++ b/codex-rs/prompts/src/instruction_overrides.rs
 @@ -0,0 +1,276 @@
@@ -1360,7 +1360,7 @@ index 0000000000..9f151f3db2
 +mod tests;
 diff --git a/codex-rs/prompts/src/instruction_overrides_tests.rs b/codex-rs/prompts/src/instruction_overrides_tests.rs
 new file mode 100644
-index 0000000000..299d81cb9e
+index 0000000000000000000000000000000000000000..299d81cb9e7c2167689743b17492033cedb4a01f
 --- /dev/null
 +++ b/codex-rs/prompts/src/instruction_overrides_tests.rs
 @@ -0,0 +1,43 @@

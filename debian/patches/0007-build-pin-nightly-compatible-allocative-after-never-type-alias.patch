@@ -1,7 +1,8 @@
 diff --git a/codex-rs/Cargo.toml b/codex-rs/Cargo.toml
+index 8d998fccde9da3d345d58f59e65948734844eaeb..0607e66de56703fd225dbd92d71d6525495361d6 100644
 --- a/codex-rs/Cargo.toml
 +++ b/codex-rs/Cargo.toml
-@@ -677,6 +677,18 @@
+@@ -679,6 +679,18 @@ inherits = "test"
  opt-level = 0
  
  [patch.crates-io]

@@ -1,7 +1,8 @@
 diff --git a/codex-rs/prompts/src/instruction_overrides.rs b/codex-rs/prompts/src/instruction_overrides.rs
+index 9f151f3db24a297c4b1e3e381170586de5aa3268..97383f016f9f81b5090bf33ef2c1cea0ee58e92b 100644
 --- a/codex-rs/prompts/src/instruction_overrides.rs
 +++ b/codex-rs/prompts/src/instruction_overrides.rs
-@@ -107,28 +107,28 @@
+@@ -107,28 +107,28 @@ impl InstructionOverrides {
              model.model_messages.get_or_insert_default().collaboration_modes.get_or_insert_with(|| CollaborationModeMessages { default: None, plan: None }).plan = Some(value.to_owned());
          }
          if let Some(value) = self.get("permissions.approval_policy_never_instructions_file") {

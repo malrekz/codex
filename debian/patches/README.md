@@ -14,7 +14,7 @@ The series is applied in this order and each patch depends on the previous one:
 | `0002` | Immutable instruction snapshot loading through core/session, world-state, tool descriptions, permissions, review, and agent execution paths. |
 | `0003` | App-owned versioned memory snapshots outside memory roots, durable atomic writers, migration hardening, v1/v2 isolation, and exact `input_watermark` completion binding. |
 | `0004` | Project-scoped Markdown goals under `$CODEX_HOME/.goals/<project>`, filesystem-RPC wrappers, secure metadata/path checks, and the seven-action `/goal` menu. |
-| `0005` | Bounded `.prompt` discovery, draft-only prompt insertion, `/prompt` compatibility, `/init` instruction resolution, and current TUI composer coverage. |
+| `0005` | Project-scoped `.prompt/<project>` storage with New/Select/Delete/Save recent actions, description-aware selector rows, draft-only prompt insertion, `/prompt` compatibility, `/init` instruction resolution, and current TUI composer coverage. |
 | `0006` | Current Bazel module and compiler-compatibility edits that remain absent from the supplied source tree. |
 | `0007` | Pins the Buck2 `allocative`/Starlark packages to one nightly-compatible upstream revision, including the matching `hashbrown` API. |
 | `0008` | Constrains `rama-error` to the `0.3.0-alpha.4` API generation used by the network proxy's other Rama crates when the disposable lock is regenerated. |

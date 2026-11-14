@@ -19,6 +19,7 @@ from release_contract import extract_patch_targets, resolve_patch_series
 
 ROOT = Path(__file__).resolve().parents[2]
 SLASH_COMMAND = "codex-rs/tui/src/slash_command.rs"
+SLASH_DISPATCH = "codex-rs/tui/src/chatwidget/slash_dispatch.rs"
 REGISTRY = "codex-rs/core/src/tools/registry.rs"
 
 
@@ -106,31 +107,37 @@ class ReleasePatchTests(unittest.TestCase):
         before = self.git("show", f":{SLASH_COMMAND}").stdout
         self.apply(patch)
         after = self.git("show", f":{SLASH_COMMAND}").stdout
-        additions = (
-            b"    Prompt,\n",
-            b'            SlashCommand::Prompt => "load a saved composer prompt from $CODEX_HOME/.prompt",\n',
-            b"                | SlashCommand::Prompt\n",
-            b"            | SlashCommand::Prompt\n",
+        prompt_lines = {b"    Prompt,\n"}
+        before_without_prompt = b"".join(
+            line
+            for line in before.splitlines(keepends=True)
+            if line not in prompt_lines and b"SlashCommand::Prompt" not in line
         )
-        for line in additions:
-            self.assertEqual(after.count(line), 1)
-            after = after.replace(line, b"", 1)
-        self.assertEqual(after, before)
+        after_without_prompt = b"".join(
+            line
+            for line in after.splitlines(keepends=True)
+            if line not in prompt_lines and b"SlashCommand::Prompt" not in line
+        )
+        self.assertEqual(after_without_prompt, before_without_prompt)
+        self.assertIn(
+            b'            SlashCommand::Prompt => "manage project prompts under $CODEX_HOME/.prompt/<project>",\n',
+            after,
+        )
 
     def test_stale_prompt_context_fails_atomically(self) -> None:
         patch = self.before_patch("0005-")
         data = patch.read_bytes()
         current = (
-            b"             SlashCommand::Diff\n"
-            b"+            | SlashCommand::Prompt\n"
-            b"             | SlashCommand::Archive\n"
-            b"             | SlashCommand::Resume\n"
+            b"         self.dispatch_command(cmd);\n"
+            b"-        if cmd == SlashCommand::Goal {\n"
+            b"+        if matches!(cmd, SlashCommand::Goal | SlashCommand::Prompt) {\n"
+            b"             self.bottom_pane.drain_pending_submission_state();\n"
         )
         stale = (
-            b"             SlashCommand::Diff\n"
-            b"+            | SlashCommand::Prompt\n"
-            b"             | SlashCommand::Permissions\n"
-            b"             | SlashCommand::Resume\n"
+            b"         self.dispatch_command(cmd);\n"
+            b"-        if cmd == SlashCommand::Goal {\n"
+            b"+        if matches!(cmd, SlashCommand::Goal | SlashCommand::Prompt) {\n"
+            b"             self.bottom_pane.record_pending_slash_command_history();\n"
         )
         self.assertEqual(data.count(current), 1)
         candidate = self.temp / "stale-prompt.patch"
@@ -138,7 +145,7 @@ class ReleasePatchTests(unittest.TestCase):
         before = self.git("write-tree").stdout
         result = self.git("apply", "--cached", "--", str(candidate), success=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(SLASH_COMMAND.encode(), result.stderr)
+        self.assertIn(SLASH_DISPATCH.encode(), result.stderr)
         self.assertEqual(self.git("write-tree").stdout, before)
         self.apply(patch)
 

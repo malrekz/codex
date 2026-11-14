@@ -1,21 +1,8 @@
-diff --git a/MODULE.bazel b/MODULE.bazel
-index e513a2ddceca140ba2b366236d4ac387f1bd0fd5..b8032e0ec8d5589ee0681019c83a7f976c950fe8 100644
---- a/MODULE.bazel
-+++ b/MODULE.bazel
-@@ -2,7 +2,7 @@ module(name = "codex")
- 
- bazel_dep(name = "bazel_lib", version = "3.2.2")
- bazel_dep(name = "bazel_skylib", version = "1.9.0")
--bazel_dep(name = "platforms", version = "1.0.0")
-+bazel_dep(name = "platforms", version = "1.1.0")
- 
- # Expose rules_rs's existing dependency for the openssl-sys replacement's SBOM.
- bazel_dep(name = "package_metadata", version = "0.0.7")
 diff --git a/codex-rs/app-server/src/lib.rs b/codex-rs/app-server/src/lib.rs
-index 7a2892b5984f815b1aaab59e584364b82f66e755..36fb2a571b27fbc764427fdb62f7cde477b05854 100644
+index d7cc906c88ccc9910a9de1c883c3a590d7392ec4..dc90ccd484648180b8c39dc62e9a50d0bd0600ca 100644
 --- a/codex-rs/app-server/src/lib.rs
 +++ b/codex-rs/app-server/src/lib.rs
-@@ -1565,9 +1565,12 @@ fn test_user_config_file_from_env() -> Option<std::path::PathBuf> {
+@@ -1569,9 +1569,12 @@ fn test_user_config_file_from_env() -> Option<std::path::PathBuf> {
  }
  
  fn loader_overrides_with_test_user_config_file(
@@ -30,18 +17,18 @@ index 7a2892b5984f815b1aaab59e584364b82f66e755..36fb2a571b27fbc764427fdb62f7cde4
      if let Some(path) = test_user_config_file {
          let path = AbsolutePathBuf::from_absolute_path(path).map_err(|err| {
 diff --git a/codex-rs/app-server/src/main.rs b/codex-rs/app-server/src/main.rs
-index 9e527dea7010411526fa139cb76bca84060f14a2..86131362b437e4b248b2fc22b91525fb6824f38b 100644
+index fe2be58cf40d24ecfd90555c26f07de3292aef33..e9ddc3ddb446502a70cb359255208c7a05ba4418 100644
 --- a/codex-rs/app-server/src/main.rs
 +++ b/codex-rs/app-server/src/main.rs
-@@ -4,7 +4,6 @@ use clap::Parser;
- use codex_app_server::AppServerCodeModeHostArgs;
+@@ -5,7 +5,6 @@ use codex_app_server::AppServerCodeModeHostArgs;
  use codex_app_server::AppServerRuntimeOptions;
  use codex_app_server::AppServerTransport;
+ use codex_app_server::PluginMcpLaunchArgs;
 -use codex_app_server::PluginStartupTasks;
  use codex_app_server::run_main_with_transport_options;
  use codex_arg0::Arg0DispatchPaths;
  use codex_arg0::arg0_dispatch_or_else;
-@@ -24,7 +23,9 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+@@ -25,7 +24,9 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
  
  // Debug-only test hook: lets integration tests point the server at a temporary
  // managed config file without writing to /etc.
@@ -51,7 +38,7 @@ index 9e527dea7010411526fa139cb76bca84060f14a2..86131362b437e4b248b2fc22b91525fb
  const DISABLE_MANAGED_CONFIG_ENV_VAR: &str = "CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG";
  
  #[derive(Debug, Parser)]
-@@ -112,7 +113,7 @@ fn main() -> anyhow::Result<()> {
+@@ -118,7 +119,7 @@ fn main() -> anyhow::Result<()> {
          };
          #[cfg(debug_assertions)]
          if disable_plugin_startup_tasks_for_tests {
@@ -60,42 +47,11 @@ index 9e527dea7010411526fa139cb76bca84060f14a2..86131362b437e4b248b2fc22b91525fb
          }
          runtime_options.remote_control_startup_mode =
              match (remote_control, remote_control_disabled) {
-diff --git a/codex-rs/app-server/src/message_processor.rs b/codex-rs/app-server/src/message_processor.rs
-index 309d5794039b2a24ac7a934f6476c70dd3a937ab..54e97241b13917082eb97117e4008dc1a53ef469 100644
---- a/codex-rs/app-server/src/message_processor.rs
-+++ b/codex-rs/app-server/src/message_processor.rs
-@@ -1289,7 +1289,7 @@ impl MessageProcessor {
-                 .clients_revoke(params)
-                 .await
-                 .map(|response| Some(response.into())),
--            ClientRequest::ConfigRequirementsRead { params: _, .. } => self
-+            ClientRequest::ConfigRequirementsRead { .. } => self
-                 .config_processor
-                 .config_requirements_read()
-                 .await
-@@ -1358,7 +1358,7 @@ impl MessageProcessor {
-                 .model_provider_config_write(params)
-                 .await
-                 .map(|r| Some(r.into())),
--            ClientRequest::ModelProviderCapabilitiesRead { params: _, .. } => self
-+            ClientRequest::ModelProviderCapabilitiesRead { .. } => self
-                 .config_processor
-                 .model_provider_capabilities_read()
-                 .await
-@@ -1815,7 +1815,7 @@ impl MessageProcessor {
-             ClientRequest::ThreadTimelineList { params, .. } => {
-                 self.thread_processor.thread_timeline_list(params).await
-             }
--            ClientRequest::ThreadRealtimeListVoices { params: _, .. } => {
-+            ClientRequest::ThreadRealtimeListVoices { .. } => {
-                 self.turn_processor.thread_realtime_list_voices().await
-             }
-             ClientRequest::ReviewStart { params, .. } => {
 diff --git a/codex-rs/cli/src/doctor.rs b/codex-rs/cli/src/doctor.rs
-index ab43884ac83d15f6313822c0624bff15dc1d088e..23bc34a050bd7d81bcab59da0990df648b54b3fa 100644
+index 619326595a8d650258cb5e8e5af54e5df809f558..9ded63eaf390656c07a2287a84773ea076efd89d 100644
 --- a/codex-rs/cli/src/doctor.rs
 +++ b/codex-rs/cli/src/doctor.rs
-@@ -4355,6 +4355,10 @@ mod tests {
+@@ -4356,6 +4356,10 @@ mod tests {
      fn read_probe_file_rejects_unreadable_file() {
          use std::os::unix::fs::PermissionsExt;
  
@@ -107,7 +63,7 @@ index ab43884ac83d15f6313822c0624bff15dc1d088e..23bc34a050bd7d81bcab59da0990df64
          std::fs::write(file.path(), "cert").expect("write temp file");
          let mut permissions = std::fs::metadata(file.path())
 diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
-index 285c1222ec8e52970d67390bc5351fa6a8d060fa..dbc860af527bb101eb07c9aff13e5c024fa5cf27 100644
+index 172eb1ac0d3a766979cdaf2b1a7208cfd24ac2a5..6be2386ab8b1bc5522abfc73c2f16280c8ab13e2 100644
 --- a/codex-rs/cli/src/main.rs
 +++ b/codex-rs/cli/src/main.rs
 @@ -1,3 +1,5 @@
@@ -131,19 +87,6 @@ index 864e9e067c2578d08c5f2b01c405b4b060e4f386..4c41c259747494782a7e93608da68731
  use codex_http_client::RouteAwareClientPool;
  use codex_login::CodexAuth;
  use codex_login::default_client::get_codex_user_agent;
-diff --git a/codex-rs/code-mode-runtime/src/session_runtime/mod.rs b/codex-rs/code-mode-runtime/src/session_runtime/mod.rs
-index 06224d5a72989ef5464f6d789645652d85ef89d0..f8da480dbf84f82bb8d37745ca48c5dfb7857c50 100644
---- a/codex-rs/code-mode-runtime/src/session_runtime/mod.rs
-+++ b/codex-rs/code-mode-runtime/src/session_runtime/mod.rs
-@@ -153,7 +153,7 @@ impl SessionRuntime {
-     fn allocate_cell_id(&self) -> Result<CellId, Error> {
-         self.inner
-             .next_cell_id
--            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next_cell_id| {
-+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next_cell_id| {
-                 next_cell_id.checked_add(1)
-             })
-             .map(|cell_id| CellId::new(cell_id.to_string()))
 diff --git a/codex-rs/exec/src/main.rs b/codex-rs/exec/src/main.rs
 index 69d432acc0908303dd44ff5371ecb5797c00d1d1..6a35bb3184e7a3a850f42928867b228e9400fda0 100644
 --- a/codex-rs/exec/src/main.rs
@@ -157,47 +100,6 @@ index 69d432acc0908303dd44ff5371ecb5797c00d1d1..6a35bb3184e7a3a850f42928867b228e
  
  //! Entry-point for the `codex-exec` binary.
  //!
-diff --git a/codex-rs/external-agent-migration/src/mcp.rs b/codex-rs/external-agent-migration/src/mcp.rs
-index eb820ce247cd8642c64b997883636dd5b0e533f5..46889af75a4f5f827abf068fa7f5dc6403eaa8df 100644
---- a/codex-rs/external-agent-migration/src/mcp.rs
-+++ b/codex-rs/external-agent-migration/src/mcp.rs
-@@ -222,7 +222,8 @@ fn mcp_server_toml_table(
-         if let Some(env) = server_config.get("env").and_then(JsonValue::as_object) {
-             append_env_config(&mut table, env)?;
-         }
--    } else if let Some(url) = server_config.get("url").and_then(json_string) {
-+    } else {
-+        let url = server_config.get("url").and_then(json_string)?;
-         if !matches!(
-             transport_type,
-             None | Some("http") | Some("streamable_http")
-@@ -236,8 +237,6 @@ fn mcp_server_toml_table(
-         if let Some(headers) = server_config.get("headers").and_then(JsonValue::as_object) {
-             append_header_config(&mut table, headers)?;
-         }
--    } else {
--        return None;
-     }
- 
-     Some(table)
-diff --git a/codex-rs/shell-command/src/bash.rs b/codex-rs/shell-command/src/bash.rs
-index ddd5807bfce5d1a54796e7a557b77d589be14d35..d092127c556a170970f0b7971d8fa25c3a46f495 100644
---- a/codex-rs/shell-command/src/bash.rs
-+++ b/codex-rs/shell-command/src/bash.rs
-@@ -88,11 +88,8 @@ pub fn try_parse_word_only_commands_sequence(tree: &Tree, src: &str) -> Option<V
- 
-     let mut commands = Vec::new();
-     for node in command_nodes {
--        if let Some(words) = parse_plain_command_from_node(node, src) {
--            commands.push(words);
--        } else {
--            return None;
--        }
-+        let words = parse_plain_command_from_node(node, src)?;
-+        commands.push(words);
-     }
-     Some(commands)
- }
 diff --git a/codex-rs/tui/src/main.rs b/codex-rs/tui/src/main.rs
 index 1e5c8d2513d8422075c8dde16c82d8ef0f2c0047..a73563dd24c12fd1be6045c27a7ce6acf87829bb 100644
 --- a/codex-rs/tui/src/main.rs
@@ -211,16 +113,3 @@ index 1e5c8d2513d8422075c8dde16c82d8ef0f2c0047..a73563dd24c12fd1be6045c27a7ce6ac
  
  use clap::Parser;
  use codex_arg0::Arg0DispatchPaths;
-diff --git a/codex-rs/utils/stream-parser/src/inline_hidden_tag.rs b/codex-rs/utils/stream-parser/src/inline_hidden_tag.rs
-index 0e0d44b427b1efe75a0e87c252bf4ff9eabe2e21..ccb08d86377cb89e2adf7b5dcb3c961421996b1a 100644
---- a/codex-rs/utils/stream-parser/src/inline_hidden_tag.rs
-+++ b/codex-rs/utils/stream-parser/src/inline_hidden_tag.rs
-@@ -92,7 +92,7 @@ where
-             .iter()
-             .map(|spec| longest_suffix_prefix_len(pending, spec.open))
-             .max()
--            .map_or(0, std::convert::identity)
-+            .unwrap_or(0)
-     }
- 
-     fn push_visible_prefix(out: &mut StreamTextChunk<ExtractedInlineTag<T>>, pending: &str) {

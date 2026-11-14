@@ -1,6 +1,6 @@
 diff --git a/codex-rs/core/src/config/instruction_overrides.rs b/codex-rs/core/src/config/instruction_overrides.rs
 new file mode 100644
-index 0000000000..e10e2ef169
+index 0000000000000000000000000000000000000000..38ebcb972185e956bd9fca02d2b7ba505be89056
 --- /dev/null
 +++ b/codex-rs/core/src/config/instruction_overrides.rs
 @@ -0,0 +1,280 @@
@@ -285,10 +285,10 @@ index 0000000000..e10e2ef169
 +
 +}
 diff --git a/codex-rs/core/src/config/mod.rs b/codex-rs/core/src/config/mod.rs
-index 04bb9ee1f2..b055290b20 100644
+index c1811f362debdc6187e29389c5466c450ef0f80b..02ced3b18d875e29e8425b7c025ed86312f9e043 100644
 --- a/codex-rs/core/src/config/mod.rs
 +++ b/codex-rs/core/src/config/mod.rs
-@@ -102,6 +102,7 @@ use codex_model_provider_info::OPENAI_PROVIDER_ID;
+@@ -107,6 +107,7 @@ use codex_model_provider_info::OPENAI_PROVIDER_ID;
  use codex_model_provider_info::built_in_model_providers;
  use codex_model_provider_info::merge_configured_model_providers;
  use codex_models_manager::ModelsManagerConfig;
@@ -296,7 +296,7 @@ index 04bb9ee1f2..b055290b20 100644
  use codex_prompts::ResolvedModelMessages;
  use codex_protocol::MemoryVersion;
  use codex_protocol::config_types::AltScreenMode;
-@@ -172,6 +173,7 @@ use toml_edit::DocumentMut;
+@@ -178,6 +179,7 @@ use toml_edit::DocumentMut;
  mod auth_keyring;
  pub mod edit;
  mod guardian_policy;
@@ -304,7 +304,7 @@ index 04bb9ee1f2..b055290b20 100644
  mod managed_features;
  mod metrics;
  mod network_config;
-@@ -729,6 +731,8 @@ pub struct Config {
+@@ -731,6 +733,8 @@ pub struct Config {
      /// Developer instructions override injected as a separate message.
      pub developer_instructions: Option<String>,
  
@@ -313,7 +313,7 @@ index 04bb9ee1f2..b055290b20 100644
      /// Guardian-specific policy config override from requirements.toml or config.toml.
      /// This is inserted into the fixed guardian prompt template under the
      /// `# Policy Configuration` section rather than replacing the whole
-@@ -1822,6 +1826,7 @@ impl Config {
+@@ -1834,6 +1838,7 @@ impl Config {
              }),
              personality: self.personality,
              model_catalog: self.model_catalog.clone(),
@@ -321,7 +321,7 @@ index 04bb9ee1f2..b055290b20 100644
          }
      }
  
-@@ -4082,9 +4087,29 @@ impl Config {
+@@ -4067,9 +4072,29 @@ impl Config {
                  .and_then(|config| config.turn_metadata_includes_tool_info)
                  .unwrap_or_default(),
          };
@@ -353,7 +353,7 @@ index 04bb9ee1f2..b055290b20 100644
          let rollout_budget = resolve_rollout_budget_config(&cfg, &features)?;
          let current_time_reminder = resolve_current_time_reminder_config(&cfg, &features)?;
          let sleep_tool_mode = cfg
-@@ -4300,13 +4325,26 @@ impl Config {
+@@ -4285,13 +4310,26 @@ impl Config {
              "model instructions file",
          )
          .await?;
@@ -382,7 +382,7 @@ index 04bb9ee1f2..b055290b20 100644
          let include_permissions_instructions = cfg.include_permissions_instructions.unwrap_or(true);
          let include_apps_instructions = cfg.include_apps_instructions.unwrap_or(true);
          let include_collaboration_mode_instructions =
-@@ -4391,7 +4429,11 @@ impl Config {
+@@ -4388,7 +4426,11 @@ impl Config {
              "experimental compact prompt file",
          )
          .await?;
@@ -395,7 +395,7 @@ index 04bb9ee1f2..b055290b20 100644
          let review_model = override_review_model.or(cfg.review_model);
  
          let check_for_update_on_startup = cfg.check_for_update_on_startup.unwrap_or(true);
-@@ -4651,6 +4693,7 @@ impl Config {
+@@ -4648,6 +4690,7 @@ impl Config {
              notify: cfg.notify,
              base_instructions,
              base_instructions_provenance,
@@ -403,7 +403,7 @@ index 04bb9ee1f2..b055290b20 100644
              personality,
              developer_instructions,
              compact_prompt,
-@@ -4800,9 +4843,9 @@ impl Config {
+@@ -4799,9 +4842,9 @@ impl Config {
                          voice: realtime.voice,
                      }
                  }),
@@ -417,10 +417,10 @@ index 04bb9ee1f2..b055290b20 100644
              forced_chatgpt_workspace_id,
              forced_login_method,
 diff --git a/codex-rs/core/src/session/handlers.rs b/codex-rs/core/src/session/handlers.rs
-index d230fc4caf..11db8d9c6c 100644
+index 7a914609677b75948368fb0a03a874545b441dc6..eb67dffc6d763e39e598839828f174374b092974 100644
 --- a/codex-rs/core/src/session/handlers.rs
 +++ b/codex-rs/core/src/session/handlers.rs
-@@ -19,7 +19,7 @@ use crate::session::turn_input;
+@@ -20,7 +20,7 @@ use crate::session::turn_input;
  use crate::config::Config;
  use crate::context::ContextualUserFragment;
  use crate::context::GuardianApprovedAction;
@@ -429,7 +429,7 @@ index d230fc4caf..11db8d9c6c 100644
  use crate::session::spawn_review_thread;
  use crate::tasks::CompactTask;
  use crate::tasks::UserShellCommandMode;
-@@ -443,7 +443,7 @@ pub async fn review(
+@@ -491,7 +491,7 @@ pub async fn review(
      sess.maybe_emit_model_warnings_for_turn(turn_context.as_ref())
          .await;
      #[allow(deprecated)]
@@ -439,7 +439,7 @@ index d230fc4caf..11db8d9c6c 100644
              spawn_review_thread(
                  Arc::clone(sess),
 diff --git a/codex-rs/core/src/session/step_settings.rs b/codex-rs/core/src/session/step_settings.rs
-index 3a75062ab5..90cadce46f 100644
+index 3a75062ab55e2d8a7e8ebb447294066a0dcb77cf..90cadce46f042984b852ceb57a7bf4d4794615a5 100644
 --- a/codex-rs/core/src/session/step_settings.rs
 +++ b/codex-rs/core/src/session/step_settings.rs
 @@ -179,6 +179,7 @@ pub(crate) struct ModelInfoOverrides {
@@ -467,7 +467,7 @@ index 3a75062ab5..90cadce46f 100644
              // The models manager already owns its catalog.
              model_catalog: None,
 diff --git a/codex-rs/core/src/session/world_state.rs b/codex-rs/core/src/session/world_state.rs
-index 72944bcb7b..3ae5677ad8 100644
+index b0a8c7d44c399e0b7f8f9d253e2709a76389f17d..30cc730070f938600979b86d2a60fb0e38a4bb6a 100644
 --- a/codex-rs/core/src/session/world_state.rs
 +++ b/codex-rs/core/src/session/world_state.rs
 @@ -285,7 +285,8 @@ impl Session {
@@ -481,7 +481,7 @@ index 72944bcb7b..3ae5677ad8 100644
                  &cwd,
                  paths.as_ref(),
 diff --git a/codex-rs/core/src/tasks/review.rs b/codex-rs/core/src/tasks/review.rs
-index b65b67fbb3..1ce2974947 100644
+index b65b67fbb3809d21e4220bc2ca4d40606ad40414..1ce297494727d1bc5619089102c1852c1b6ff4ac 100644
 --- a/codex-rs/core/src/tasks/review.rs
 +++ b/codex-rs/core/src/tasks/review.rs
 @@ -115,7 +115,7 @@ async fn start_review_conversation(
@@ -495,7 +495,7 @@ index b65b67fbb3..1ce2974947 100644
  
 diff --git a/codex-rs/core/src/tools/instruction_overrides.rs b/codex-rs/core/src/tools/instruction_overrides.rs
 new file mode 100644
-index 0000000000..11254289c3
+index 0000000000000000000000000000000000000000..11254289c3b340d5496bd270194f4a2222c701d7
 --- /dev/null
 +++ b/codex-rs/core/src/tools/instruction_overrides.rs
 @@ -0,0 +1,190 @@
@@ -690,7 +690,7 @@ index 0000000000..11254289c3
 +    }
 +}
 diff --git a/codex-rs/core/src/tools/mod.rs b/codex-rs/core/src/tools/mod.rs
-index eebc88af8b..8ad52fba6e 100644
+index 3bded5593d2c7e206227d42a5a872c3cd58b64df..dfd8b2108507942e3eede916cb5636c447b26928 100644
 --- a/codex-rs/core/src/tools/mod.rs
 +++ b/codex-rs/core/src/tools/mod.rs
 @@ -3,6 +3,7 @@ pub(crate) mod call_trace;
@@ -702,7 +702,7 @@ index eebc88af8b..8ad52fba6e 100644
  mod executed_tool_calls;
  pub(crate) mod handlers;
 diff --git a/codex-rs/core/src/tools/spec_plan.rs b/codex-rs/core/src/tools/spec_plan.rs
-index 68ddcca8f7..8ef1889728 100644
+index a5851263d2efc1e58a5b0422485dc59d04b999db..bce267ebda3e37703fbb40f22ad5ef0538a78a89 100644
 --- a/codex-rs/core/src/tools/spec_plan.rs
 +++ b/codex-rs/core/src/tools/spec_plan.rs
 @@ -421,6 +421,7 @@ pub(crate) fn finalize_tool_router(
@@ -735,7 +735,7 @@ index 68ddcca8f7..8ef1889728 100644
          .config
          .tool_registry
 diff --git a/codex-rs/prompts/src/lib.rs b/codex-rs/prompts/src/lib.rs
-index 7690ceac6b..20fa585683 100644
+index 4202c4aff252ced926f26ef6ad42497a74fa8813..0c0964c3e15b456343bb50e4229f90c72190c7ab 100644
 --- a/codex-rs/prompts/src/lib.rs
 +++ b/codex-rs/prompts/src/lib.rs
 @@ -1,5 +1,6 @@
@@ -754,7 +754,7 @@ index 7690ceac6b..20fa585683 100644
  pub use compact::SUMMARIZATION_PROMPT;
  pub use compact::SUMMARY_PREFIX;
  pub use guardian_instructions::GuardianClassifierInstructions;
-@@ -35,6 +38,8 @@ pub use review_exit::render_review_exit_success;
+@@ -37,6 +40,8 @@ pub use review_exit::render_review_exit_success;
  pub use review_request::REVIEW_PROMPT;
  pub use review_request::ResolvedReviewRequest;
  pub use review_request::resolve_review_request;
@@ -764,7 +764,7 @@ index 7690ceac6b..20fa585683 100644
  pub use review_request::user_facing_hint;
  pub use update_plan_instructions::without_update_plan_instructions;
 diff --git a/codex-rs/prompts/src/permissions_instructions.rs b/codex-rs/prompts/src/permissions_instructions.rs
-index fcdf27d0ef..9a7c22dec7 100644
+index fcdf27d0ef36f37742a21de3addd48ea195ea7e9..9a7c22dec71b00e825bc2a917b0dd8ab239854ee 100644
 --- a/codex-rs/prompts/src/permissions_instructions.rs
 +++ b/codex-rs/prompts/src/permissions_instructions.rs
 @@ -3,6 +3,7 @@
@@ -853,7 +853,7 @@ index fcdf27d0ef..9a7c22dec7 100644
      approval_policy: AskForApproval,
      approval_context: ApprovalPromptContext<'_>,
 diff --git a/codex-rs/prompts/src/review_request.rs b/codex-rs/prompts/src/review_request.rs
-index 9e01fe9678..86c2cd016d 100644
+index 9e01fe96785491791bdca72094d861df70293110..bf283d1518aff9cfdc3bb13df5887c63e1fde5ae 100644
 --- a/codex-rs/prompts/src/review_request.rs
 +++ b/codex-rs/prompts/src/review_request.rs
 @@ -1,3 +1,5 @@

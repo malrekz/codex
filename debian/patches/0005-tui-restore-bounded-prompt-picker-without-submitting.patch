@@ -1,8 +1,81 @@
+diff --git a/codex-rs/tui/src/app.rs b/codex-rs/tui/src/app.rs
+index 8be692650224aed0b71d6472d9d1062120352af7..62cbd213bd72f3467cdb5afd619f450a029d773a 100644
+--- a/codex-rs/tui/src/app.rs
++++ b/codex-rs/tui/src/app.rs
+@@ -293,6 +293,7 @@ pub(crate) mod thread_attachment;
+ mod thread_event_buffer;
+ mod thread_events;
+ mod thread_goal_actions;
++mod prompt_actions;
+ mod thread_routing;
+ mod thread_session_state;
+ mod thread_settings;
 diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event_dispatch.rs
-index 82105c142d..fa922435de 100644
+index 641915864eaa8dc36383aed2476567dae9099a1f..43560e4edd609a8e926ee92063f6f7cc1727e116 100644
 --- a/codex-rs/tui/src/app/event_dispatch.rs
 +++ b/codex-rs/tui/src/app/event_dispatch.rs
-@@ -3632,6 +3632,9 @@ impl App {
+@@ -2084,6 +2084,60 @@ impl App {
+             AppEvent::OpenThreadGoalMenu { thread_id } => {
+                 self.open_thread_goal_menu(app_server, thread_id).await;
+             }
++            AppEvent::OpenProjectPromptMenu { thread_id } => {
++                self.open_project_prompt_menu(app_server, thread_id).await;
++            }
++            AppEvent::ProjectPromptAction { thread_id, action } => {
++                self.handle_project_prompt_action(app_server, thread_id, action)
++                    .await;
++            }
++            AppEvent::ProjectPromptPromptDescription {
++                thread_id,
++                name,
++                recent_text,
++            } => {
++                self.prompt_project_prompt_description(thread_id, name, recent_text);
++            }
++            AppEvent::ProjectPromptPromptContent {
++                thread_id,
++                name,
++                description,
++                recent_text,
++            } => {
++                self.prompt_project_prompt_content(
++                    thread_id,
++                    name,
++                    description,
++                    recent_text,
++                );
++            }
++            AppEvent::CreateProjectPrompt {
++                thread_id,
++                name,
++                description,
++                content,
++            } => {
++                self.create_project_prompt(
++                    app_server,
++                    thread_id,
++                    name,
++                    description,
++                    content,
++                )
++                .await;
++            }
++            AppEvent::LoadProjectPrompt { thread_id, file_name } => {
++                self.load_project_prompt(app_server, thread_id, file_name)
++                    .await;
++            }
++            AppEvent::ConfirmDeleteProjectPrompt { thread_id, file_name } => {
++                self.confirm_delete_project_prompt(app_server, thread_id, file_name)
++                    .await;
++            }
++            AppEvent::DeleteProjectPrompt { thread_id, file_name } => {
++                self.delete_project_prompt(app_server, thread_id, file_name)
++                    .await;
++            }
+             AppEvent::ProjectGoalAction { thread_id, action } => {
+                 self.handle_project_goal_action(app_server, thread_id, action)
+                     .await;
+@@ -3741,6 +3795,9 @@ impl App {
              AppEvent::OpenReviewCustomPrompt => {
                  self.chat_widget.show_review_custom_prompt();
              }
@@ -12,8 +85,265 @@ index 82105c142d..fa922435de 100644
              AppEvent::SubmitUserMessageWithMode {
                  text,
                  collaboration_mode,
+diff --git a/codex-rs/tui/src/app/prompt_actions.rs b/codex-rs/tui/src/app/prompt_actions.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..de78c9698442f35b393b09ff39d56f3d5336282c
+--- /dev/null
++++ b/codex-rs/tui/src/app/prompt_actions.rs
+@@ -0,0 +1,251 @@
++use super::App;
++use crate::app_server_session::AppServerSession;
++use crate::prompt_files;
++use crate::prompt_files::ProjectPromptAction;
++use codex_app_server_client::AppServerPath;
++use codex_protocol::ThreadId;
++
++impl App {
++    pub(super) async fn open_project_prompt_menu(
++        &mut self,
++        app_server: &mut AppServerSession,
++        thread_id: ThreadId,
++    ) {
++        if self.current_displayed_thread_id() != Some(thread_id) {
++            return;
++        }
++        let (codex_home, project_root) = self.project_prompt_context(app_server);
++        let file_system = app_server.file_system();
++        match prompt_files::list_server_prompts(&file_system, &codex_home, &project_root).await {
++            Ok(prompts) => self
++                .chat_widget
++                .show_project_prompt_menu(thread_id, &prompts),
++            Err(error) => self
++                .chat_widget
++                .add_error_message(format!("Failed to read project prompts: {error}")),
++        }
++    }
++
++    pub(super) async fn handle_project_prompt_action(
++        &mut self,
++        app_server: &mut AppServerSession,
++        thread_id: ThreadId,
++        action: ProjectPromptAction,
++    ) {
++        if self.current_displayed_thread_id() != Some(thread_id) {
++            return;
++        }
++        match action {
++            ProjectPromptAction::New => self
++                .chat_widget
++                .show_project_prompt_name_prompt(thread_id, false, None),
++            ProjectPromptAction::SaveRecent => {
++                let Some(recent_text) = self.chat_widget.recent_user_prompt() else {
++                    self.chat_widget.add_info_message(
++                        "No recent submitted prompt is available to save".to_string(),
++                        Some("Submit a prompt first, then run /prompt again.".to_string()),
++                    );
++                    return;
++                };
++                self.chat_widget.show_project_prompt_name_prompt(
++                    thread_id,
++                    true,
++                    Some(recent_text),
++                );
++            }
++            ProjectPromptAction::Select | ProjectPromptAction::Delete => {
++                let (codex_home, project_root) = self.project_prompt_context(app_server);
++                let file_system = app_server.file_system();
++                match prompt_files::list_server_prompts(&file_system, &codex_home, &project_root)
++                    .await
++                {
++                    Ok(prompts) if prompts.is_empty() => self.chat_widget.add_info_message(
++                        "No saved prompts exist for this project".to_string(),
++                        None,
++                    ),
++                    Ok(prompts) => self.chat_widget.show_project_prompt_selection(
++                        thread_id,
++                        prompts,
++                        action == ProjectPromptAction::Delete,
++                    ),
++                    Err(error) => self
++                        .chat_widget
++                        .add_error_message(format!("Failed to list project prompts: {error}")),
++                }
++            }
++        }
++    }
++
++    pub(super) fn prompt_project_prompt_description(
++        &mut self,
++        thread_id: ThreadId,
++        name: String,
++        recent_text: Option<String>,
++    ) {
++        if self.current_displayed_thread_id() == Some(thread_id) {
++            self.chat_widget
++                .show_project_prompt_description_prompt(thread_id, name, recent_text);
++        }
++    }
++
++    pub(super) fn prompt_project_prompt_content(
++        &mut self,
++        thread_id: ThreadId,
++        name: String,
++        description: String,
++        recent_text: Option<String>,
++    ) {
++        if self.current_displayed_thread_id() == Some(thread_id) {
++            self.chat_widget.show_project_prompt_content_prompt(
++                thread_id,
++                name,
++                description,
++                recent_text,
++            );
++        }
++    }
++
++    pub(super) async fn create_project_prompt(
++        &mut self,
++        app_server: &mut AppServerSession,
++        thread_id: ThreadId,
++        name: String,
++        description: String,
++        content: String,
++    ) {
++        if self.current_displayed_thread_id() != Some(thread_id) {
++            return;
++        }
++        if content.trim().is_empty() {
++            self.chat_widget
++                .add_error_message("Project prompt content must not be empty".to_string());
++            return;
++        }
++        let (codex_home, project_root) = self.project_prompt_context(app_server);
++        let file_system = app_server.file_system();
++        match prompt_files::create_server_prompt(
++            &file_system,
++            &codex_home,
++            &project_root,
++            &name,
++            &description,
++            &content,
++        )
++        .await
++        {
++            Ok(prompt) => {
++                let content = prompt.content.unwrap_or_default();
++                self.chat_widget
++                    .set_composer_text(content, Vec::new(), Vec::new());
++                self.chat_widget.add_info_message(
++                    format!("Saved project prompt `{}`", prompt.name),
++                    Some(prompt.description),
++                );
++            }
++            Err(error) => self
++                .chat_widget
++                .add_error_message(format!("Failed to save project prompt: {error}")),
++        }
++    }
++
++    pub(super) async fn load_project_prompt(
++        &mut self,
++        app_server: &mut AppServerSession,
++        thread_id: ThreadId,
++        file_name: String,
++    ) {
++        if self.current_displayed_thread_id() != Some(thread_id) {
++            return;
++        }
++        let (codex_home, project_root) = self.project_prompt_context(app_server);
++        let file_system = app_server.file_system();
++        match prompt_files::read_server_prompt(&file_system, &codex_home, &project_root, &file_name)
++            .await
++        {
++            Ok(prompt) => {
++                self.chat_widget.set_composer_text(
++                    prompt.content.unwrap_or_default(),
++                    Vec::new(),
++                    Vec::new(),
++                );
++                self.chat_widget.add_info_message(
++                    format!("Loaded project prompt `{}` into the composer", prompt.name),
++                    Some(prompt.description),
++                );
++            }
++            Err(error) => self
++                .chat_widget
++                .add_error_message(format!("Failed to load project prompt: {error}")),
++        }
++    }
++
++    pub(super) async fn confirm_delete_project_prompt(
++        &mut self,
++        app_server: &mut AppServerSession,
++        thread_id: ThreadId,
++        file_name: String,
++    ) {
++        if self.current_displayed_thread_id() != Some(thread_id) {
++            return;
++        }
++        let (codex_home, project_root) = self.project_prompt_context(app_server);
++        let file_system = app_server.file_system();
++        match prompt_files::read_server_prompt(&file_system, &codex_home, &project_root, &file_name)
++            .await
++        {
++            Ok(prompt) => self.chat_widget.show_project_prompt_delete_confirmation(
++                thread_id,
++                file_name,
++                prompt.description,
++            ),
++            Err(error) => self
++                .chat_widget
++                .add_error_message(format!("Failed to validate project prompt: {error}")),
++        }
++    }
++
++    pub(super) async fn delete_project_prompt(
++        &mut self,
++        app_server: &mut AppServerSession,
++        thread_id: ThreadId,
++        file_name: String,
++    ) {
++        if self.current_displayed_thread_id() != Some(thread_id) {
++            return;
++        }
++        let (codex_home, project_root) = self.project_prompt_context(app_server);
++        let file_system = app_server.file_system();
++        match prompt_files::delete_server_prompt(
++            &file_system,
++            &codex_home,
++            &project_root,
++            &file_name,
++        )
++        .await
++        {
++            Ok(()) => self.chat_widget.add_info_message(
++                "Project prompt deleted".to_string(),
++                Some("The current composer draft was left unchanged.".to_string()),
++            ),
++            Err(error) => self
++                .chat_widget
++                .add_error_message(format!("Failed to delete project prompt: {error}")),
++        }
++    }
++
++    fn project_prompt_context(
++        &self,
++        app_server: &AppServerSession,
++    ) -> (AppServerPath, AppServerPath) {
++        let codex_home = app_server
++            .codex_home_path(&self.config.codex_home)
++            .unwrap_or_else(|| {
++                AppServerPath::from_app_server(
++                    self.config.codex_home.as_path().display().to_string(),
++                )
++            });
++        let project_root =
++            AppServerPath::from_app_server(self.config.cwd.as_path().display().to_string());
++        (codex_home, project_root)
++    }
++}
 diff --git a/codex-rs/tui/src/app/tests/transcript_composer.rs b/codex-rs/tui/src/app/tests/transcript_composer.rs
-index 846034a10f..7c6dabdfd5 100644
+index 846034a10f8a3570129f021bfd31e92172daddca..7c6dabdfd59f6c5bcf89b867c2b32ff41f13d2b5 100644
 --- a/codex-rs/tui/src/app/tests/transcript_composer.rs
 +++ b/codex-rs/tui/src/app/tests/transcript_composer.rs
 @@ -11,6 +11,58 @@ use crossterm::event::KeyEvent;
@@ -75,35 +405,34 @@ index 846034a10f..7c6dabdfd5 100644
  pub(super) fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
      buffer
          .content()
-diff --git a/codex-rs/tui/src/app/thread_routing.rs b/codex-rs/tui/src/app/thread_routing.rs
-index ccd5d3f1b8..59c7008eaf 100644
---- a/codex-rs/tui/src/app/thread_routing.rs
-+++ b/codex-rs/tui/src/app/thread_routing.rs
-@@ -2180,7 +2180,10 @@ impl App {
-                 app_server,
-                 thread_id,
-                 ThreadTitleDestination::Automatic,
--                super::thread_title::thread_title_prompt(&user_message),
-+                super::thread_title::thread_title_prompt_with_overrides(
-+                    &user_message,
-+                    &self.chat_widget.config_ref().instruction_overrides,
-+                ),
-             );
-         }
-         if !had_active_modal
 diff --git a/codex-rs/tui/src/app/thread_title.rs b/codex-rs/tui/src/app/thread_title.rs
-index c613b5bd57..db00b925a7 100644
+index dd703f4b0265db45fa0d693159429c6ca42da166..68d26803f0914aaeeba68558d9dc03a0e113a551 100644
 --- a/codex-rs/tui/src/app/thread_title.rs
 +++ b/codex-rs/tui/src/app/thread_title.rs
-@@ -19,6 +19,7 @@ use codex_app_server_protocol::ThreadItemPayload;
- use codex_app_server_protocol::ThreadSource;
+@@ -19,6 +19,7 @@ use codex_app_server_protocol::ServerNotification;
+ use codex_app_server_protocol::ThreadItemPayload;
  use codex_app_server_protocol::Turn;
  use codex_app_server_protocol::UserInput;
 +use codex_core::config::InstructionOverrides;
  use codex_protocol::ThreadId;
  use codex_protocol::models::MessagePhase;
  use codex_protocol::openai_models::ReasoningEffort;
-@@ -280,16 +281,17 @@ pub(super) fn thread_title_output_schema() -> Value {
+@@ -94,7 +95,13 @@ impl App {
+                     self.chat_widget
+                         .display_thread_name(thread_id, title.clone());
+                 }
+-                (thread_title_prompt(source_text), fallback)
++                (
++                    thread_title_prompt_with_optional_overrides(
++                        source_text,
++                        Some(&self.chat_widget.config_ref().instruction_overrides),
++                    ),
++                    fallback,
++                )
+             }
+             ThreadTitleDestination::RenameSuggestion { .. } => {
+                 (recent_conversation_thread_title_prompt(source_text), None)
+@@ -304,16 +311,15 @@ pub(super) fn thread_title_output_schema() -> Value {
      })
  }
  
@@ -119,20 +448,41 @@ index c613b5bd57..db00b925a7 100644
 -    )
 +const THREAD_TITLE_DEFAULT_INSTRUCTIONS: &str = "Generate a concise, single-line task title of at most 36 characters and under five words where possible. Start with an imperative verb. Capitalize only the first word unless the user's language, proper nouns, acronyms, or code terms require otherwise. Preserve ticket references exactly. Write in the user's language. Do not use quotes, markdown, or trailing punctuation. Do not answer the request.";
 +
-+fn thread_title_instructions_with_overrides(
-+    overrides: Option<&InstructionOverrides>,
-+) -> String {
-+    if let Some(text) = overrides.and_then(|overrides| {
-+        overrides.get("tui.thread_title_instructions_file")
-+    }) {
++fn thread_title_instructions_with_overrides(overrides: Option<&InstructionOverrides>) -> String {
++    if let Some(text) =
++        overrides.and_then(|overrides| overrides.get("tui.thread_title_instructions_file"))
++    {
 +        return text.to_owned();
 +    }
 +    THREAD_TITLE_DEFAULT_INSTRUCTIONS.to_owned()
  }
  
+ /// Desktop shows a single line from the first message until a generated title is available.
+@@ -347,7 +353,21 @@ fn fallback_thread_title(message: &str) -> Option<String> {
+ 
  /// Build a bounded title request without truncating a Unicode character.
+ pub(super) fn thread_title_prompt(user_message: &str) -> String {
+-    let instructions = thread_title_instructions();
++    thread_title_prompt_with_optional_overrides(user_message, None)
++}
++
++pub(super) fn thread_title_prompt_with_overrides(
++    user_message: &str,
++    overrides: &InstructionOverrides,
++) -> String {
++    thread_title_prompt_with_optional_overrides(user_message, Some(overrides))
++}
++
++fn thread_title_prompt_with_optional_overrides(
++    user_message: &str,
++    overrides: Option<&InstructionOverrides>,
++) -> String {
++    let instructions = thread_title_instructions_with_overrides(overrides);
+     let prefix = format!("{instructions}\n\nUser prompt:\n");
+     let remaining_bytes = THREAD_TITLE_PROMPT_MAX_BYTES.saturating_sub(prefix.len());
+     let user_message = user_message
 diff --git a/codex-rs/tui/src/app/thread_title_tests.rs b/codex-rs/tui/src/app/thread_title_tests.rs
-index 3d51f75f7b..e37a08f322 100644
+index 6755717850615972a9f66115c87c71049e8ca58b..84b7eeae2e6399ad5e32c2a49fad0e8576ed7b4b 100644
 --- a/codex-rs/tui/src/app/thread_title_tests.rs
 +++ b/codex-rs/tui/src/app/thread_title_tests.rs
 @@ -5,6 +5,7 @@ use super::parse_thread_title;
@@ -170,129 +520,428 @@ index 3d51f75f7b..e37a08f322 100644
  #[test]
  fn truncates_title_prompt_without_splitting_unicode() {
      let user_message = "🚀".repeat(THREAD_TITLE_PROMPT_MAX_BYTES);
-diff --git a/codex-rs/tui/src/app_backtrack.rs b/codex-rs/tui/src/app_backtrack.rs
-index 03ede03823..67a2917bb5 100644
---- a/codex-rs/tui/src/app_backtrack.rs
-+++ b/codex-rs/tui/src/app_backtrack.rs
-@@ -676,7 +676,7 @@ pub(crate) fn backtrack_revert_before_turn_id(
-         }
-     }
- 
--    bail!("the selected prompt was not found in the persisted thread")
-+    bail!("the selected prompt was not found in the persisted thread");
- }
- 
- /// Returns whether a turn is the reconstructed inline-review child with duplicated prompt inputs.
 diff --git a/codex-rs/tui/src/app_event.rs b/codex-rs/tui/src/app_event.rs
-index 780fcab298..1d7726213c 100644
+index 37ea0619dd6c4f7dd122ee89b700349d55b1c979..46861bc80711ee9e87a60cc92a49b54c236bbf37 100644
 --- a/codex-rs/tui/src/app_event.rs
 +++ b/codex-rs/tui/src/app_event.rs
-@@ -1778,6 +1778,9 @@ pub(crate) enum AppEvent {
+@@ -62,6 +62,7 @@ use crate::chatwidget::UserMessage;
+ use crate::experimental_features::FeatureWriteResult;
+ use crate::goal_files::GoalDraft;
+ use crate::project_goals::ProjectGoalAction;
++use crate::prompt_files::ProjectPromptAction;
+ use codex_app_server_protocol::AskForApproval;
+ use codex_config::types::ApprovalsReviewer;
+ use codex_features::Feature;
+@@ -892,6 +893,58 @@ pub(crate) enum AppEvent {
+         thread_id: Option<ThreadId>,
+     },
+ 
++    /// Open the current project's saved prompt menu.
++    OpenProjectPromptMenu {
++        thread_id: ThreadId,
++    },
++
++    /// Dispatch one of the project-scoped persistent prompt menu actions.
++    ProjectPromptAction {
++        thread_id: ThreadId,
++        action: ProjectPromptAction,
++    },
++
++    /// Continue a persistent-prompt description prompt.
++    ProjectPromptPromptDescription {
++        thread_id: ThreadId,
++        name: String,
++        recent_text: Option<String>,
++    },
++
++    /// Continue a persistent-prompt content prompt.
++    ProjectPromptPromptContent {
++        thread_id: ThreadId,
++        name: String,
++        description: String,
++        recent_text: Option<String>,
++    },
++
++    /// Create a new project prompt from composer input.
++    CreateProjectPrompt {
++        thread_id: ThreadId,
++        name: String,
++        description: String,
++        content: String,
++    },
++
++    /// Load a validated current-project prompt into the composer.
++    LoadProjectPrompt {
++        thread_id: ThreadId,
++        file_name: String,
++    },
++
++    /// Show a confirmation before deleting a validated current-project prompt.
++    ConfirmDeleteProjectPrompt {
++        thread_id: ThreadId,
++        file_name: String,
++    },
++
++    /// Delete a validated current-project prompt after confirmation.
++    DeleteProjectPrompt {
++        thread_id: ThreadId,
++        file_name: String,
++    },
++
+     /// Dispatch one of the project-scoped persistent goal menu actions.
+     ProjectGoalAction {
+         thread_id: ThreadId,
+@@ -1822,6 +1875,11 @@ pub(crate) enum AppEvent {
      /// Open the custom prompt option from the review popup.
      OpenReviewCustomPrompt,
  
 +    /// Insert a saved prompt without submitting it or executing anything.
-+    SetComposerText { text: String },
++    SetComposerText {
++        text: String,
++    },
 +
      /// Submit a user message with an explicit collaboration mask.
      SubmitUserMessageWithMode {
          text: String,
+diff --git a/codex-rs/tui/src/bottom_pane/chat_composer.rs b/codex-rs/tui/src/bottom_pane/chat_composer.rs
+index 23e499ebb127c0958cb40e1136122dc260682329..47619752c6dffa75cd0aaba93b87f6afda812a4f 100644
+--- a/codex-rs/tui/src/bottom_pane/chat_composer.rs
++++ b/codex-rs/tui/src/bottom_pane/chat_composer.rs
+@@ -9,7 +9,9 @@
+ //! and input classification share a clock, including in paused-time tests. Copy shortcuts and right
+ //! clicks preserve selected draft text.
+ //! Local recall retains full draft metadata for composer submissions and accepted command-line
+-//! initial prompts; transcript replay seeds earlier prompts separately.
++//! initial prompts; transcript replay seeds earlier prompts separately. Bare `/goal` and `/prompt`
++//! open project menus without submitting their composer text, while inline goal controls retain
++//! their normal queued-input behavior.
+ //! When enabled, fullscreen right-click paste requires an editable composer without a selection,
+ //! search, or blocking view. The app reads clipboard text asynchronously and delivers a normal
+ //! paste only while the same thread, draft, and cursor remain eligible. Intervening input or focus
+@@ -3298,8 +3300,9 @@ impl ChatComposer {
+             let defer_slash_validation = self.slash_input().should_parse_on_dequeue(raw_text);
+             let preserve_pending_pastes = defer_slash_validation
+                 && !self.draft.pending_pastes.is_empty()
+-                && parse_slash_name(raw_text)
+-                    .is_some_and(|(name, _, _)| name == SlashCommand::Goal.command());
++                && parse_slash_name(raw_text).is_some_and(|(name, _, _)| {
++                    name == SlashCommand::Goal.command() || name == SlashCommand::Prompt.command()
++                });
+             let pending_pastes = if preserve_pending_pastes {
+                 self.draft.pending_pastes.clone()
+             } else {
 diff --git a/codex-rs/tui/src/chatwidget.rs b/codex-rs/tui/src/chatwidget.rs
-index 31d1dc1d45..efe0d49cca 100644
+index e298aaaada32a26e50ecf91215115c3a1cefff2c..f70cd45e8ba50c37f7ec78146ec0c4fca9ebb127 100644
 --- a/codex-rs/tui/src/chatwidget.rs
 +++ b/codex-rs/tui/src/chatwidget.rs
-@@ -1819,6 +1819,13 @@ impl ChatWidget {
+@@ -279,6 +279,7 @@ use self::goal_status::GoalStatusState;
+ use self::goal_status::goal_status_indicator_from_app_goal;
+ mod goal_menu;
+ mod ide_context;
++mod prompt_menu;
+ use self::ide_context::IdeContextState;
+ mod input_queue;
+ mod provider_error;
+@@ -1834,6 +1835,25 @@ impl ChatWidget {
          self.bottom_pane.insert_str(text);
      }
  
 +    /// Replace the draft explicitly selected by the operator; do not send it.
 +    pub(crate) fn set_composer_text(
-+        &mut self, text: String, text_elements: Vec<TextElement>, local_image_paths: Vec<PathBuf>,
++        &mut self,
++        text: String,
++        text_elements: Vec<TextElement>,
++        local_image_paths: Vec<PathBuf>,
 +    ) {
-+        self.bottom_pane.set_composer_text(text, text_elements, local_image_paths);
++        self.bottom_pane
++            .set_composer_text(text, text_elements, local_image_paths);
++    }
++
++    /// Return the most recently rendered submitted user prompt for the save-recent action.
++    pub(crate) fn recent_user_prompt(&self) -> Option<String> {
++        self.last_rendered_user_message_display
++            .as_ref()
++            .map(|display| display.message.trim().to_owned())
++            .filter(|message| !message.is_empty())
 +    }
 +
      pub(crate) fn set_remote_image_urls(&mut self, remote_image_urls: Vec<String>) {
          self.bottom_pane.set_remote_image_urls(remote_image_urls);
      }
-diff --git a/codex-rs/tui/src/chatwidget/slash_dispatch.rs b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
-index ee1c21bd40..0ee30e927b 100644
---- a/codex-rs/tui/src/chatwidget/slash_dispatch.rs
-+++ b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
-@@ -16,6 +16,7 @@ use crate::bottom_pane::slash_commands::SlashCommandItem;
- use crate::bottom_pane::slash_commands::find_slash_command;
- use crate::goal_display::GOAL_USAGE;
- use crate::goal_files::GoalDraft;
-+use crate::prompt_files;
- 
- #[derive(Clone, Copy, Debug, PartialEq, Eq)]
- enum SlashCommandDispatchSource {
-@@ -138,6 +139,60 @@ impl ChatWidget {
-         self.request_side_conversation(parent_thread_id, /*user_message*/ None);
-     }
- 
-+    fn open_prompt_picker(&mut self) {
-+        let prompts = prompt_files::discover_prompt_files(self.config.codex_home.as_path());
-+        if prompts.is_empty() {
-+            self.add_info_message(
-+                "No saved prompts found.".to_string(),
-+                Some(
-+                    "Create Markdown files in `$CODEX_HOME/.prompt` with an optional top HTML comment for the picker description.".to_string(),
-+                ),
-+            );
-+            return;
-+        }
+diff --git a/codex-rs/tui/src/chatwidget/prompt_menu.rs b/codex-rs/tui/src/chatwidget/prompt_menu.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..65881498436968811bd1115eee5db7326ba68c37
+--- /dev/null
++++ b/codex-rs/tui/src/chatwidget/prompt_menu.rs
+@@ -0,0 +1,238 @@
++//! Selection and text-entry views for project-scoped saved prompts.
 +
-+        let items = prompts
++use super::*;
++use crate::prompt_files::ProjectPrompt;
++use crate::prompt_files::ProjectPromptAction;
++
++impl ChatWidget {
++    pub(crate) fn show_project_prompt_menu(
++        &mut self,
++        thread_id: ThreadId,
++        prompts: &[ProjectPrompt],
++    ) {
++        let prompt_count = prompts
++            .iter()
++            .filter(|prompt| prompt.content.is_some())
++            .count();
++        let actions = [
++            ProjectPromptAction::New,
++            ProjectPromptAction::Select,
++            ProjectPromptAction::Delete,
++            ProjectPromptAction::SaveRecent,
++        ];
++        let items = actions
 +            .into_iter()
-+            .map(|prompt| {
-+                let description = prompt
-+                    .description
-+                    .clone()
-+                    .or_else(|| prompt.disabled_reason.clone())
-+                    .unwrap_or_else(|| "Insert prompt into composer".to_string());
-+                let actions = prompt
-+                    .content
-+                    .into_iter()
-+                    .map(|text| {
-+                        let action: SelectionAction = Box::new(move |tx| {
-+                            tx.send(AppEvent::SetComposerText { text: text.clone() });
-+                        });
-+                        action
-+                    })
-+                    .collect::<Vec<_>>();
++            .map(|action| {
++                let description = match action {
++                    ProjectPromptAction::New => "Create a project-local Markdown prompt",
++                    ProjectPromptAction::Select => "Insert one of this project's saved prompts",
++                    ProjectPromptAction::Delete => "Confirm removal of a project prompt",
++                    ProjectPromptAction::SaveRecent => "Save the most recently submitted prompt",
++                };
++                let description = if matches!(
++                    action,
++                    ProjectPromptAction::Select | ProjectPromptAction::Delete
++                ) {
++                    format!("{description} ({prompt_count} available)")
++                } else {
++                    description.to_owned()
++                };
 +                SelectionItem {
-+                    name: prompt.name.clone(),
++                    name: action.menu_label().to_owned(),
 +                    description: Some(description),
-+                    actions,
++                    actions: vec![Box::new(move |tx| {
++                        tx.send(AppEvent::ProjectPromptAction { thread_id, action });
++                    })],
 +                    dismiss_on_select: true,
-+                    is_disabled: prompt.disabled_reason.is_some(),
-+                    disabled_reason: prompt.disabled_reason,
-+                    search_value: Some(prompt.name),
 +                    ..Default::default()
 +                }
 +            })
 +            .collect();
-+
-+        self.bottom_pane.show_selection_view(SelectionViewParams {
-+            title: Some("Select a prompt".to_string()),
-+            subtitle: Some("Load prompt text from `$CODEX_HOME/.prompt`".to_string()),
++        self.show_selection_view(SelectionViewParams {
++            title: Some("Project prompts".to_string()),
++            subtitle: Some("Saved prompts are scoped to the current project".to_string()),
 +            footer_hint: Some(standard_popup_hint_line()),
 +            items,
-+            is_searchable: true,
-+            search_placeholder: Some("Type to search prompts".to_string()),
 +            ..Default::default()
 +        });
 +    }
 +
-     fn emit_raw_output_mode_changed(&self, enabled: bool) {
-         self.app_event_tx
-             .send(AppEvent::RawOutputModeChanged { enabled });
-@@ -338,9 +393,10 @@ impl ChatWidget {
++    pub(crate) fn show_project_prompt_name_prompt(
++        &mut self,
++        thread_id: ThreadId,
++        save_recent: bool,
++        recent_text: Option<String>,
++    ) {
++        let tx = self.app_event_tx.clone();
++        let action = if save_recent {
++            ProjectPromptAction::SaveRecent
++        } else {
++            ProjectPromptAction::New
++        };
++        let view = CustomPromptView::new(
++            if save_recent {
++                "Save recent prompt".to_string()
++            } else {
++                "New project prompt".to_string()
++            },
++            "Enter a short name (letters, numbers, '.', '_' or '-')".to_string(),
++            String::new(),
++            None,
++            Box::new(move |name: String| {
++                let name = name.trim().to_owned();
++                if name.is_empty() {
++                    tx.send(AppEvent::ProjectPromptAction { thread_id, action });
++                    return;
++                }
++                tx.send(AppEvent::ProjectPromptPromptDescription {
++                    thread_id,
++                    name,
++                    recent_text: recent_text.clone(),
++                });
++            }),
++        );
++        self.bottom_pane.show_text_prompt(view);
++    }
++
++    pub(crate) fn show_project_prompt_description_prompt(
++        &mut self,
++        thread_id: ThreadId,
++        name: String,
++        recent_text: Option<String>,
++    ) {
++        let tx = self.app_event_tx.clone();
++        let view = CustomPromptView::new(
++            "Prompt description".to_string(),
++            "Enter a short description shown in the prompt selector".to_string(),
++            String::new(),
++            Some(name.clone()),
++            Box::new(move |description: String| {
++                let description = description.trim().to_owned();
++                if description.is_empty() {
++                    tx.send(AppEvent::ProjectPromptPromptDescription {
++                        thread_id,
++                        name: name.clone(),
++                        recent_text: recent_text.clone(),
++                    });
++                    return;
++                }
++                tx.send(AppEvent::ProjectPromptPromptContent {
++                    thread_id,
++                    name: name.clone(),
++                    description,
++                    recent_text: recent_text.clone(),
++                });
++            }),
++        );
++        self.bottom_pane.show_text_prompt(view);
++    }
++
++    pub(crate) fn show_project_prompt_content_prompt(
++        &mut self,
++        thread_id: ThreadId,
++        name: String,
++        description: String,
++        recent_text: Option<String>,
++    ) {
++        let tx = self.app_event_tx.clone();
++        let initial = recent_text.unwrap_or_default();
++        let view = CustomPromptView::new(
++            "Prompt text".to_string(),
++            "Enter the prompt text and press Enter".to_string(),
++            initial,
++            Some(description.clone()),
++            Box::new(move |content: String| {
++                tx.send(AppEvent::CreateProjectPrompt {
++                    thread_id,
++                    name: name.clone(),
++                    description: description.clone(),
++                    content,
++                });
++            }),
++        );
++        self.bottom_pane.show_text_prompt(view);
++    }
++
++    pub(crate) fn show_project_prompt_selection(
++        &mut self,
++        thread_id: ThreadId,
++        prompts: Vec<ProjectPrompt>,
++        delete: bool,
++    ) {
++        let items = prompts
++            .into_iter()
++            .map(|prompt| {
++                let file_name = prompt.file_name.clone();
++                let disabled_reason = prompt.disabled_reason.clone();
++                let action = if delete {
++                    AppEvent::ConfirmDeleteProjectPrompt {
++                        thread_id,
++                        file_name,
++                    }
++                } else {
++                    AppEvent::LoadProjectPrompt {
++                        thread_id,
++                        file_name,
++                    }
++                };
++                SelectionItem {
++                    name: prompt.name,
++                    description: Some(prompt.description),
++                    actions: if disabled_reason.is_some() {
++                        Vec::new()
++                    } else {
++                        vec![Box::new(move |tx| tx.send(action))]
++                    },
++                    is_disabled: disabled_reason.is_some(),
++                    disabled_reason,
++                    dismiss_on_select: true,
++                    ..Default::default()
++                }
++            })
++            .collect();
++        self.show_selection_view(SelectionViewParams {
++            title: Some(if delete {
++                "Delete project prompt".to_string()
++            } else {
++                "Select project prompt".to_string()
++            }),
++            subtitle: Some("Only prompts in the current project are listed".to_string()),
++            footer_hint: Some(standard_popup_hint_line()),
++            items,
++            is_searchable: true,
++            ..Default::default()
++        });
++    }
++
++    pub(crate) fn show_project_prompt_delete_confirmation(
++        &mut self,
++        thread_id: ThreadId,
++        file_name: String,
++        description: String,
++    ) {
++        self.show_selection_view(SelectionViewParams {
++            title: Some("Delete project prompt?".to_string()),
++            subtitle: Some(description),
++            footer_hint: Some(standard_popup_hint_line()),
++            initial_selected_idx: Some(0),
++            items: vec![
++                SelectionItem {
++                    name: "Cancel".to_string(),
++                    dismiss_on_select: true,
++                    ..Default::default()
++                },
++                SelectionItem {
++                    name: "Delete prompt".to_string(),
++                    actions: vec![Box::new(move |tx| {
++                        tx.send(AppEvent::DeleteProjectPrompt {
++                            thread_id,
++                            file_name,
++                        });
++                    })],
++                    dismiss_on_select: true,
++                    ..Default::default()
++                },
++            ],
++            ..SelectionViewParams::confirmation()
++        });
++    }
++}
+diff --git a/codex-rs/tui/src/chatwidget/slash_dispatch.rs b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
+index 4523395a3bc2d03f1c5da82201efa4d814f13a73..4c7d21f6ca740694fb6e521f63123aa1f318fccc 100644
+--- a/codex-rs/tui/src/chatwidget/slash_dispatch.rs
++++ b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
+@@ -48,7 +48,7 @@ impl ChatWidget {
+     /// rule as normal text.
+     pub(super) fn handle_slash_command_dispatch(&mut self, cmd: SlashCommand) {
+         self.dispatch_command(cmd);
+-        if cmd == SlashCommand::Goal {
++        if matches!(cmd, SlashCommand::Goal | SlashCommand::Prompt) {
+             self.bottom_pane.drain_pending_submission_state();
+         }
+         self.bottom_pane.record_pending_slash_command_history();
+@@ -328,9 +328,21 @@ impl ChatWidget {
                  self.app_event_tx
                      .send(AppEvent::OpenDesktopThread { thread_id });
              }
-+            SlashCommand::Prompt => self.open_prompt_picker(),
++            SlashCommand::Prompt => {
++                let Some(thread_id) = self.thread_id else {
++                    self.add_info_message(
++                        "Session is still starting; try /prompt again in a moment.".to_string(),
++                        None,
++                    );
++                    return;
++                };
++                self.app_event_tx
++                    .send(AppEvent::OpenProjectPromptMenu { thread_id });
++                self.append_message_history_entry("/prompt".to_string());
++            }
              SlashCommand::Init => {
                  const INIT_PROMPT: &str = include_str!("../../assets/prompt_for_init_command.md");
 -                self.submit_user_message(INIT_PROMPT.to_string().into());
@@ -300,7 +949,27 @@ index ee1c21bd40..0ee30e927b 100644
              }
              SlashCommand::Compact => {
                  if self.blocks_direct_input {
-@@ -1335,6 +1391,7 @@ impl ChatWidget {
+@@ -697,7 +709,7 @@ impl ChatWidget {
+             return;
+         }
+ 
+-        if cmd == SlashCommand::Goal {
++        if matches!(cmd, SlashCommand::Goal | SlashCommand::Prompt) {
+             self.dispatch_prepared_command_with_args(
+                 cmd,
+                 PreparedSlashCommandArgs {
+@@ -1166,7 +1178,9 @@ impl ChatWidget {
+             }
+             _ => self.dispatch_command_from_source(cmd, source),
+         }
+-        if source == SlashCommandDispatchSource::Live && cmd != SlashCommand::Goal {
++        if source == SlashCommandDispatchSource::Live
++            && !matches!(cmd, SlashCommand::Goal | SlashCommand::Prompt)
++        {
+             self.bottom_pane.drain_pending_submission_state();
+         }
+     }
+@@ -1357,6 +1371,7 @@ impl ChatWidget {
                  }
              }
              SlashCommand::Feedback
@@ -308,50 +977,19 @@ index ee1c21bd40..0ee30e927b 100644
              | SlashCommand::Warnings
              | SlashCommand::Export
              | SlashCommand::New
-diff --git a/codex-rs/tui/src/chatwidget/tests/slash_commands.rs b/codex-rs/tui/src/chatwidget/tests/slash_commands.rs
-index 5432000898..407f8f9e2e 100644
---- a/codex-rs/tui/src/chatwidget/tests/slash_commands.rs
-+++ b/codex-rs/tui/src/chatwidget/tests/slash_commands.rs
-@@ -106,6 +106,34 @@ fn next_copy_selection(
-     selection
- }
- 
-+#[tokio::test]
-+async fn prompt_picker_selects_a_draft_without_submitting() {
-+    let (mut chat, mut rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
-+    let prompt_dir = crate::prompt_files::prompt_files_dir(&chat.config.codex_home);
-+    std::fs::create_dir(&prompt_dir).expect("create prompt directory");
-+    std::fs::write(
-+        prompt_dir.join("saved.md"),
-+        "<!-- Saved prompt -->\n!echo saved prompt",
-+    )
-+    .expect("write saved prompt");
-+    chat.bottom_pane
-+        .set_composer_text("existing draft".to_string(), Vec::new(), Vec::new());
-+    while rx.try_recv().is_ok() {}
-+    while op_rx.try_recv().is_ok() {}
-+
-+    chat.dispatch_command(SlashCommand::Prompt);
-+    assert!(chat.has_active_view());
-+    chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-+
-+    match rx.try_recv() {
-+        Ok(AppEvent::SetComposerText { text }) => assert_eq!(text, "!echo saved prompt"),
-+        other => panic!("expected saved prompt draft event, got {other:?}"),
-+    }
-+    assert!(!chat.has_active_view());
-+    assert_eq!(chat.bottom_pane.composer_text(), "existing draft");
-+    assert_matches!(op_rx.try_recv(), Err(TryRecvError::Empty));
-+}
-+
- #[tokio::test]
- async fn service_tier_commands_and_saved_selection_respect_independent_speed_policy() {
-     for (fast_enabled, ultrafast_enabled) in [(false, true), (true, false)] {
+@@ -1372,6 +1387,7 @@ impl ChatWidget {
+             | SlashCommand::Presets
+             | SlashCommand::Plan
+             | SlashCommand::Goal
++            | SlashCommand::Prompt
+             | SlashCommand::Side
+             | SlashCommand::Btw
+             | SlashCommand::Keymap
 diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
-index af17242575..5283afa9f8 100644
+index 95d59ac4b185b0109ab3d88d9b49c32bbf766aac..935a84a070c7efaf90442b7afc3c32f3b32931aa 100644
 --- a/codex-rs/tui/src/lib.rs
 +++ b/codex-rs/tui/src/lib.rs
-@@ -194,6 +194,7 @@ mod named_session_lookup;
+@@ -199,6 +199,7 @@ mod named_session_lookup;
  mod notifications;
  #[cfg(any(not(debug_assertions), test))]
  mod npm_registry;
@@ -361,322 +999,420 @@ index af17242575..5283afa9f8 100644
  mod pager_overlay;
 diff --git a/codex-rs/tui/src/prompt_files.rs b/codex-rs/tui/src/prompt_files.rs
 new file mode 100644
-index 0000000000..2fc0f1444a
+index 0000000000000000000000000000000000000000..dbbbc8e67131d75b75e7c1cc7b7c1ae8b04e1496
 --- /dev/null
 +++ b/codex-rs/tui/src/prompt_files.rs
-@@ -0,0 +1,310 @@
+@@ -0,0 +1,407 @@
++//! Project-scoped prompt storage for the TUI.
++//!
++//! Prompts live below `$CODEX_HOME/.prompt/<project>/`. The app-server filesystem
++//! is the single I/O boundary so local, remote, and in-process sessions use the
++//! same validation and symlink checks.
++
++use crate::app_server_session::fs::AppServerFileSystem;
++use anyhow::Context;
++use anyhow::Result;
++use anyhow::bail;
++use codex_app_server_client::AppServerPath;
 +use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
-+use std::fs;
-+use std::io;
-+use std::io::Read;
-+#[cfg(unix)]
-+use std::os::unix::fs::OpenOptionsExt;
++use serde::Deserialize;
++use serde::Serialize;
 +use std::path::Path;
-+use std::path::PathBuf;
++use std::time::SystemTime;
++use std::time::UNIX_EPOCH;
 +
 +pub(crate) const PROMPT_FILES_DIR_NAME: &str = ".prompt";
++pub(crate) const PROMPT_SCHEMA_VERSION: u32 = 1;
++pub(crate) const MAX_PROMPT_BYTES: usize = 1 * 1024 * 1024;
++pub(crate) const MAX_PROMPT_ENTRIES: usize = 512;
++pub(crate) const PROMPT_MENU_LABELS: [&str; 4] = [
++    "New prompt",
++    "Select prompt",
++    "Delete prompt",
++    "Save recent prompt",
++];
 +
-+#[derive(Debug, Clone, PartialEq, Eq)]
-+pub(crate) struct PromptFile {
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(crate) enum ProjectPromptAction {
++    New,
++    Select,
++    Delete,
++    SaveRecent,
++}
++
++impl ProjectPromptAction {
++    pub(crate) fn menu_label(self) -> &'static str {
++        match self {
++            Self::New => PROMPT_MENU_LABELS[0],
++            Self::Select => PROMPT_MENU_LABELS[1],
++            Self::Delete => PROMPT_MENU_LABELS[2],
++            Self::SaveRecent => PROMPT_MENU_LABELS[3],
++        }
++    }
++}
++
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub(crate) struct ProjectPrompt {
++    pub(crate) file_name: String,
 +    pub(crate) name: String,
-+    pub(crate) description: Option<String>,
++    pub(crate) description: String,
++    pub(crate) project: String,
++    pub(crate) id: String,
++    pub(crate) created: String,
++    pub(crate) updated: String,
 +    pub(crate) content: Option<String>,
 +    pub(crate) disabled_reason: Option<String>,
 +}
 +
-+pub(crate) fn prompt_files_dir(codex_home: &Path) -> PathBuf {
-+    codex_home.join(PROMPT_FILES_DIR_NAME)
++#[derive(Clone, Debug, Deserialize, Serialize)]
++struct PromptMetadata {
++    id: String,
++    description: String,
++    project: String,
++    schema_version: u32,
++    created: String,
++    updated: String,
 +}
 +
-+const MAX_FILES: usize = 128;
-+const MAX_DIRECTORY_ENTRIES: usize = 4096;
-+const MAX_FILE_BYTES: usize = MAX_USER_INPUT_TEXT_CHARS * 4 + 16 * 1024;
-+const MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
-+
-+fn diagnostic(reason: &str) -> Vec<PromptFile> {
-+    vec![PromptFile {
-+        name: "Prompt inventory".to_owned(), description: None, content: None,
-+        disabled_reason: Some(reason.to_owned()),
-+    }]
-+}
-+
-+pub(crate) fn discover_prompt_files(codex_home: &Path) -> Vec<PromptFile> {
-+    let dir = prompt_files_dir(codex_home);
-+    match fs::symlink_metadata(&dir) {
-+        Ok(metadata) if metadata.is_dir() => {},
-+        Ok(_) => return diagnostic("The .prompt directory must not be a symlink or special file."),
-+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
-+        Err(_) => return diagnostic("The .prompt directory could not be inspected."),
++fn validate_project_name(name: &str) -> Result<String> {
++    if name.is_empty()
++        || name == "."
++        || name == ".."
++        || name.len() > 128
++        || !name
++            .chars()
++            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
++    {
++        bail!("invalid project name for persistent prompts: {name:?}");
 +    }
-+    let Ok(entries) = fs::read_dir(&dir) else {
-+        return diagnostic("The .prompt directory could not be read.");
++    Ok(name.to_owned())
++}
++
++fn project_name_from_server_root(root: &str) -> Result<String> {
++    let name = root
++        .trim_end_matches(['/', '\\'])
++        .rsplit(['/', '\\'])
++        .next()
++        .context("server project root has no usable name")?;
++    validate_project_name(name)
++}
++
++fn validate_prompt_stem(stem: &str) -> Result<String> {
++    if stem.is_empty()
++        || stem.len() > 128
++        || !stem
++            .chars()
++            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
++        || stem == "."
++        || stem == ".."
++    {
++        bail!("invalid persistent prompt name: {stem:?}");
++    }
++    Ok(stem.to_owned())
++}
++
++fn normalize_prompt_file_name(name: &str) -> Result<String> {
++    let trimmed = name.trim();
++    let stem = trimmed.strip_suffix(".md").unwrap_or(trimmed);
++    Ok(format!("{}.md", validate_prompt_stem(stem)?))
++}
++
++fn validate_prompt_file_name(file_name: &str) -> Result<String> {
++    if file_name.is_empty()
++        || file_name.len() > 133
++        || Path::new(file_name).is_absolute()
++        || file_name.contains('/')
++        || file_name.contains('\\')
++        || !file_name.ends_with(".md")
++    {
++        bail!("invalid persistent prompt file name: {file_name:?}");
++    }
++    let stem = file_name.strip_suffix(".md").unwrap_or_default();
++    validate_prompt_stem(stem)
++}
++
++fn bounded_text(value: &str, field: &str) -> Result<String> {
++    let trimmed = value.trim();
++    if trimmed.is_empty() || trimmed.chars().count() > 512 || trimmed.contains('\0') {
++        bail!("persistent prompt {field} is empty, oversized, or contains NUL");
++    }
++    Ok(trimmed.to_owned())
++}
++
++fn now_utc() -> String {
++    let seconds = SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map(|duration| duration.as_secs())
++        .unwrap_or_default();
++    format!("unix:{seconds}")
++}
++
++pub(crate) fn encode_prompt(
++    file_name: &str,
++    description: &str,
++    project: &str,
++    content: &str,
++) -> Result<Vec<u8>> {
++    let stem = validate_prompt_file_name(file_name)?;
++    let project = validate_project_name(project)?;
++    let description = bounded_text(description, "description")?;
++    if content.trim().is_empty() || content.chars().count() > MAX_USER_INPUT_TEXT_CHARS {
++        bail!("persistent prompt content is empty or exceeds the composer limit");
++    }
++    if content.contains('\0') {
++        bail!("persistent prompt content contains NUL");
++    }
++    let now = now_utc();
++    let metadata = PromptMetadata {
++        id: stem.clone(),
++        description,
++        project,
++        schema_version: PROMPT_SCHEMA_VERSION,
++        created: now.clone(),
++        updated: now,
 +    };
-+    let mut paths = Vec::new();
-+    for (index, entry) in entries.enumerate() {
-+        if index >= MAX_DIRECTORY_ENTRIES {
-+            return diagnostic("The .prompt directory exceeds the 4096-entry discovery limit.");
-+        }
-+        let Ok(entry) = entry else {
-+            return diagnostic("A .prompt directory entry could not be read.");
-+        };
-+        let path = entry.path();
-+        if is_markdown_file(&path) {
-+            paths.push(path);
-+            if paths.len() > MAX_FILES {
-+                return diagnostic("The .prompt directory exceeds the 128-prompt limit.");
-+            }
-+        }
++    let header = serde_json::to_string(&metadata).context("serialize prompt metadata")?;
++    let output = format!("<!-- codex-prompt {header} -->\n\n{content}").into_bytes();
++    if output.len() > MAX_PROMPT_BYTES {
++        bail!("persistent prompt exceeds the {MAX_PROMPT_BYTES}-byte limit");
 +    }
-+    paths.sort();
++    Ok(output)
++}
++
++fn parse_prompt(file_name: &str, bytes: &[u8], expected_project: &str) -> Result<ProjectPrompt> {
++    let stem = validate_prompt_file_name(file_name)?;
++    let project = validate_project_name(expected_project)?;
++    if bytes.len() > MAX_PROMPT_BYTES {
++        bail!("persistent prompt {file_name} exceeds the {MAX_PROMPT_BYTES}-byte limit");
++    }
++    let text = std::str::from_utf8(bytes)
++        .with_context(|| format!("persistent prompt {file_name} is not valid UTF-8"))?;
++    if text.contains('\0') {
++        bail!("persistent prompt {file_name} contains NUL");
++    }
++    let (first_line, remaining) = text
++        .split_once('\n')
++        .context("persistent prompt metadata is missing")?;
++    let first_line = first_line.trim_end_matches('\r');
++    let json = first_line
++        .strip_prefix("<!-- codex-prompt ")
++        .and_then(|line| line.strip_suffix(" -->"))
++        .context("persistent prompt metadata comment is malformed")?;
++    let metadata: PromptMetadata =
++        serde_json::from_str(json).context("persistent prompt metadata JSON is malformed")?;
++    if metadata.schema_version != PROMPT_SCHEMA_VERSION {
++        bail!(
++            "unsupported persistent prompt schema version {}",
++            metadata.schema_version
++        );
++    }
++    if metadata.id != stem {
++        bail!("persistent prompt id does not match its file name");
++    }
++    if metadata.project != project {
++        bail!("persistent prompt belongs to another project");
++    }
++    let description = bounded_text(&metadata.description, "description")?;
++    let content = remaining.strip_prefix('\n').unwrap_or(remaining).to_owned();
++    if content.trim().is_empty() {
++        bail!("persistent prompt content is empty");
++    }
++    if content.chars().count() > MAX_USER_INPUT_TEXT_CHARS {
++        bail!("persistent prompt content exceeds the composer limit");
++    }
++    Ok(ProjectPrompt {
++        file_name: file_name.to_owned(),
++        name: stem.clone(),
++        description,
++        project,
++        id: stem,
++        created: metadata.created,
++        updated: metadata.updated,
++        content: Some(content),
++        disabled_reason: None,
++    })
++}
++
++fn disabled_prompt(file_name: &str, project: &str, reason: impl Into<String>) -> ProjectPrompt {
++    let name = file_name
++        .strip_suffix(".md")
++        .unwrap_or(file_name)
++        .to_owned();
++    ProjectPrompt {
++        file_name: file_name.to_owned(),
++        name,
++        description: "Unavailable prompt".to_owned(),
++        project: project.to_owned(),
++        id: String::new(),
++        created: String::new(),
++        updated: String::new(),
++        content: None,
++        disabled_reason: Some(reason.into()),
++    }
++}
++
++pub(crate) fn server_prompts_root(
++    codex_home: &AppServerPath,
++    project_root: &AppServerPath,
++) -> Result<(AppServerPath, String)> {
++    let project = project_name_from_server_root(project_root.as_str())?;
++    Ok((
++        codex_home.join(PROMPT_FILES_DIR_NAME).join(&project),
++        project,
++    ))
++}
++
++pub(crate) async fn list_server_prompts(
++    file_system: &AppServerFileSystem,
++    codex_home: &AppServerPath,
++    project_root: &AppServerPath,
++) -> Result<Vec<ProjectPrompt>> {
++    let (root, project) = server_prompts_root(codex_home, project_root)?;
++    file_system.fs_create_directory_all_path(&root).await?;
++    let metadata = file_system.fs_get_metadata_path(&root).await?;
++    if metadata.is_symlink || !metadata.is_directory {
++        bail!("persistent prompt directory is not a non-symlink directory: {root}");
++    }
++    let entries = file_system.fs_read_directory_path(&root).await?;
++    if entries.len() > MAX_PROMPT_ENTRIES {
++        bail!("persistent prompt directory exceeds the {MAX_PROMPT_ENTRIES}-entry limit");
++    }
 +    let mut prompts = Vec::new();
-+    let mut remaining = MAX_TOTAL_BYTES;
-+    for path in paths {
-+        let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else { continue; };
-+        let (description, content, disabled_reason) = match read_prompt_file(&path, &mut remaining) {
-+            Ok(file_text) => {
-+                let (description, prompt_text) = split_prompt_description(&file_text);
-+                if prompt_text.trim().is_empty() {
-+                    (description, None, Some("Prompt is empty after removing the description comment.".to_owned()))
-+                } else if prompt_text.chars().count() > MAX_USER_INPUT_TEXT_CHARS {
-+                    (description, None, Some(format!("Prompt exceeds the maximum composer length of {MAX_USER_INPUT_TEXT_CHARS} characters.")))
-+                } else {
-+                    (description, Some(prompt_text), None)
-+                }
-+            }
-+            Err(error) => (None, None, Some(format!("Prompt could not be read: {error}"))),
-+        };
-+        prompts.push(PromptFile { name: name.to_owned(), description, content, disabled_reason });
++    for entry in entries {
++        if !entry.file_name.ends_with(".md") {
++            continue;
++        }
++        if validate_prompt_file_name(&entry.file_name).is_err() {
++            prompts.push(disabled_prompt(
++                &entry.file_name,
++                &project,
++                "Prompt file name is invalid; rename the file.",
++            ));
++            continue;
++        }
++        let path = root.join(&entry.file_name);
++        let metadata = file_system.fs_get_metadata_path(&path).await?;
++        if metadata.is_symlink || !metadata.is_file {
++            prompts.push(disabled_prompt(
++                &entry.file_name,
++                &project,
++                "Prompt is not a regular file.",
++            ));
++            continue;
++        }
++        let bytes = file_system.fs_read_file_path(&path).await?;
++        match parse_prompt(&entry.file_name, &bytes, &project) {
++            Ok(prompt) => prompts.push(prompt),
++            Err(error) => prompts.push(disabled_prompt(
++                &entry.file_name,
++                &project,
++                format!("Prompt is unavailable: {error}"),
++            )),
++        }
 +    }
 +    prompts.sort_by(|left, right| left.name.cmp(&right.name));
-+    let mut duplicate_names = std::collections::BTreeSet::new();
-+    for pair in prompts.windows(2) {
-+        if pair[0].name == pair[1].name { duplicate_names.insert(pair[0].name.clone()); }
-+    }
-+    for prompt in &mut prompts {
-+        if duplicate_names.contains(&prompt.name) {
-+            prompt.content = None;
-+            prompt.disabled_reason = Some("Duplicate prompt name; rename one of the Markdown files.".to_owned());
-+        }
-+    }
-+    prompts
++    Ok(prompts)
 +}
 +
-+fn read_prompt_file(path: &Path, remaining: &mut usize) -> io::Result<String> {
-+    let metadata = fs::symlink_metadata(path)?;
-+    if !metadata.is_file() {
-+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a regular non-symlink file"));
++pub(crate) async fn read_server_prompt(
++    file_system: &AppServerFileSystem,
++    codex_home: &AppServerPath,
++    project_root: &AppServerPath,
++    file_name: &str,
++) -> Result<ProjectPrompt> {
++    let (root, project) = server_prompts_root(codex_home, project_root)?;
++    validate_prompt_file_name(file_name)?;
++    let path = root.join(file_name);
++    let metadata = file_system.fs_get_metadata_path(&path).await?;
++    if metadata.is_symlink || !metadata.is_file {
++        bail!("persistent prompt is not a regular file: {path}");
 +    }
-+    let limit = MAX_FILE_BYTES.min(*remaining);
-+    if metadata.len() > limit as u64 {
-+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "prompt exceeds the per-file or total byte limit"));
-+    }
-+    let mut options = fs::OpenOptions::new();
-+    options.read(true);
-+    // Avoid both symlink replacement and a blocking FIFO substituted after metadata lookup.
-+    #[cfg(unix)]
-+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-+    let file = options.open(path)?;
-+    if !file.metadata()?.is_file() {
-+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a regular file"));
-+    }
-+    let mut bytes = Vec::new();
-+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-+    if bytes.len() > limit {
-+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "prompt grew beyond the byte limit"));
-+    }
-+    *remaining -= bytes.len();
-+    let text = String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "prompt must be UTF-8"))?;
-+    if text.contains('\0') {
-+        return Err(io::Error::new(io::ErrorKind::InvalidData, "prompt must not contain NUL bytes"));
-+    }
-+    Ok(text)
++    parse_prompt(
++        file_name,
++        &file_system.fs_read_file_path(&path).await?,
++        &project,
++    )
 +}
 +
-+fn is_markdown_file(path: &Path) -> bool {
-+    path.extension()
-+        .and_then(|ext| ext.to_str())
-+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
++pub(crate) async fn create_server_prompt(
++    file_system: &AppServerFileSystem,
++    codex_home: &AppServerPath,
++    project_root: &AppServerPath,
++    name: &str,
++    description: &str,
++    content: &str,
++) -> Result<ProjectPrompt> {
++    let (root, project) = server_prompts_root(codex_home, project_root)?;
++    file_system.fs_create_directory_all_path(&root).await?;
++    let root_metadata = file_system.fs_get_metadata_path(&root).await?;
++    if root_metadata.is_symlink || !root_metadata.is_directory {
++        bail!("persistent prompt directory is not safe: {root}");
++    }
++    let file_name = normalize_prompt_file_name(name)?;
++    let path = root.join(&file_name);
++    if list_server_prompts(file_system, codex_home, project_root)
++        .await?
++        .iter()
++        .any(|prompt| prompt.file_name == file_name)
++    {
++        bail!("persistent prompt already exists: {path}");
++    }
++    let bytes = encode_prompt(&file_name, description, &project, content)?;
++    file_system.fs_write_file_path(&path, bytes.clone()).await?;
++    parse_prompt(&file_name, &bytes, &project)
 +}
 +
-+fn split_prompt_description(file_text: &str) -> (Option<String>, String) {
-+    let Some(comment_body) = file_text.strip_prefix("<!--") else {
-+        return (None, file_text.to_string());
-+    };
-+    let Some(comment_end) = comment_body.find("-->") else {
-+        return (None, file_text.to_string());
-+    };
-+
-+    let raw_description = &comment_body[..comment_end];
-+    let description = normalize_description(raw_description);
-+    let remaining = &comment_body[comment_end + 3..];
-+    let prompt_text = remaining
-+        .strip_prefix("\r\n")
-+        .or_else(|| remaining.strip_prefix('\n'))
-+        .or_else(|| remaining.strip_prefix('\r'))
-+        .unwrap_or(remaining)
-+        .to_string();
-+    (description, prompt_text)
-+}
-+
-+fn normalize_description(raw_description: &str) -> Option<String> {
-+    let normalized = raw_description
-+        .lines()
-+        .map(str::trim)
-+        .filter(|line| !line.is_empty())
-+        .collect::<Vec<_>>()
-+        .join(" ");
-+    (!normalized.is_empty()).then(|| normalized.chars().take(512).collect())
++pub(crate) async fn delete_server_prompt(
++    file_system: &AppServerFileSystem,
++    codex_home: &AppServerPath,
++    project_root: &AppServerPath,
++    file_name: &str,
++) -> Result<()> {
++    let (root, _) = server_prompts_root(codex_home, project_root)?;
++    validate_prompt_file_name(file_name)?;
++    let path = root.join(file_name);
++    let metadata = file_system.fs_get_metadata_path(&path).await?;
++    if metadata.is_symlink || !metadata.is_file {
++        bail!("persistent prompt is not a regular file: {path}");
++    }
++    file_system.fs_remove_path(&path).await
 +}
 +
 +#[cfg(test)]
 +mod tests {
-+    use super::PROMPT_FILES_DIR_NAME;
-+    use super::discover_prompt_files;
-+    use codex_protocol::user_input::MAX_USER_INPUT_TEXT_CHARS;
-+    use pretty_assertions::assert_eq;
-+    use std::fs;
-+    use tempfile::tempdir;
++    use super::*;
 +
 +    #[test]
-+    fn discover_prompt_files_lists_markdown_without_extensions() {
-+        let codex_home = tempdir().expect("temp codex home");
-+        let prompt_dir = codex_home.path().join(PROMPT_FILES_DIR_NAME);
-+        fs::create_dir_all(&prompt_dir).expect("create prompt dir");
-+        fs::write(prompt_dir.join("zeta.md"), "zeta").expect("write zeta");
-+        fs::write(prompt_dir.join("alpha.md"), "alpha").expect("write alpha");
-+        fs::write(prompt_dir.join("skip.txt"), "skip").expect("write txt");
-+
-+        let prompts = discover_prompt_files(codex_home.path());
-+
-+        assert_eq!(
-+            prompts
-+                .into_iter()
-+                .map(|prompt| {
-+                    (
-+                        prompt.name,
-+                        prompt.description,
-+                        prompt.content,
-+                        prompt.disabled_reason,
-+                    )
-+                })
-+                .collect::<Vec<_>>(),
-+            vec![
-+                ("alpha".to_string(), None, Some("alpha".to_string()), None),
-+                ("zeta".to_string(), None, Some("zeta".to_string()), None),
-+            ]
-+        );
-+    }
-+
-+    #[test]
-+    fn discover_prompt_files_uses_top_html_comment_as_description() {
-+        let codex_home = tempdir().expect("temp codex home");
-+        let prompt_dir = codex_home.path().join(PROMPT_FILES_DIR_NAME);
-+        fs::create_dir_all(&prompt_dir).expect("create prompt dir");
-+        fs::write(
-+            prompt_dir.join("review.md"),
-+            "<!-- Review current diff for regressions. -->\nReview this diff.\n",
++    fn metadata_round_trip_preserves_project_description_and_body() {
++        let bytes = encode_prompt(
++            "review.md",
++            "Review changes",
++            "codex",
++            "Review this diff.\n",
 +        )
-+        .expect("write prompt");
-+
-+        let prompts = discover_prompt_files(codex_home.path());
-+
-+        assert_eq!(prompts.len(), 1);
-+        assert_eq!(prompts[0].name, "review");
-+        assert_eq!(
-+            prompts[0].description.as_deref(),
-+            Some("Review current diff for regressions.")
-+        );
-+        assert_eq!(prompts[0].content.as_deref(), Some("Review this diff.\n"));
-+        assert_eq!(prompts[0].disabled_reason, None);
++        .unwrap();
++        let parsed = parse_prompt("review.md", &bytes, "codex").unwrap();
++        assert_eq!(parsed.name, "review");
++        assert_eq!(parsed.description, "Review changes");
++        assert_eq!(parsed.project, "codex");
++        assert_eq!(parsed.content.as_deref(), Some("Review this diff.\n"));
 +    }
 +
 +    #[test]
-+    fn discover_prompt_files_disables_empty_prompt_after_comment() {
-+        let codex_home = tempdir().expect("temp codex home");
-+        let prompt_dir = codex_home.path().join(PROMPT_FILES_DIR_NAME);
-+        fs::create_dir_all(&prompt_dir).expect("create prompt dir");
-+        fs::write(prompt_dir.join("empty.md"), "<!-- Description only -->\n")
-+            .expect("write prompt");
-+
-+        let prompts = discover_prompt_files(codex_home.path());
-+
-+        assert_eq!(prompts.len(), 1);
-+        assert_eq!(prompts[0].name, "empty");
-+        assert_eq!(prompts[0].content, None);
-+        assert_eq!(
-+            prompts[0].disabled_reason.as_deref(),
-+            Some("Prompt is empty after removing the description comment.")
-+        );
++    fn prompt_paths_reject_traversal_and_cross_project_metadata() {
++        assert!(normalize_prompt_file_name("../escape").is_err());
++        let bytes = encode_prompt("review.md", "Review", "other", "body").unwrap();
++        assert!(parse_prompt("review.md", &bytes, "codex").is_err());
 +    }
 +
 +    #[test]
-+    fn discover_prompt_files_marks_oversized_prompts_disabled() {
-+        let codex_home = tempdir().expect("temp codex home");
-+        let prompt_dir = codex_home.path().join(PROMPT_FILES_DIR_NAME);
-+        fs::create_dir_all(&prompt_dir).expect("create prompt dir");
-+        let oversized = format!(
-+            "<!-- desc -->\n{}",
-+            "x".repeat(MAX_USER_INPUT_TEXT_CHARS + 1)
-+        );
-+        fs::write(prompt_dir.join("oversized.md"), oversized).expect("write oversized");
-+
-+        let prompts = discover_prompt_files(codex_home.path());
-+
-+        assert_eq!(prompts.len(), 1);
-+        assert_eq!(prompts[0].name, "oversized");
-+        assert_eq!(prompts[0].content, None);
-+        assert_eq!(
-+            prompts[0].disabled_reason,
-+            Some(format!(
-+                "Prompt exceeds the maximum composer length of {MAX_USER_INPUT_TEXT_CHARS} characters."
-+            ))
-+        );
++    fn prompt_content_is_bounded() {
++        let oversized = "x".repeat(MAX_USER_INPUT_TEXT_CHARS + 1);
++        assert!(encode_prompt("large.md", "Large", "codex", &oversized).is_err());
 +    }
-+    #[test]
-+    fn duplicate_names_and_nul_content_are_disabled() {
-+        let home = tempdir().expect("home");
-+        let directory = home.path().join(PROMPT_FILES_DIR_NAME);
-+        fs::create_dir(&directory).expect("directory");
-+        fs::write(directory.join("same.md"), "one").expect("file");
-+        fs::write(directory.join("same.MD"), "two").expect("file");
-+        fs::write(directory.join("nul.md"), b"bad\0text").expect("file");
-+        let prompts = discover_prompt_files(home.path());
-+        assert_eq!(prompts.len(), 3);
-+        assert!(prompts.iter().all(|prompt| prompt.content.is_none() && prompt.disabled_reason.is_some()));
-+    }
-+
-+    #[cfg(unix)]
-+    #[test]
-+    fn symlink_files_and_symlink_directory_are_never_read() {
-+        use std::os::unix::fs::symlink;
-+        let home = tempdir().expect("home");
-+        let directory = home.path().join(PROMPT_FILES_DIR_NAME);
-+        fs::create_dir(&directory).expect("directory");
-+        let secret = home.path().join("private");
-+        fs::write(&secret, "private content").expect("secret");
-+        symlink(&secret, directory.join("link.md")).expect("symlink");
-+        assert!(discover_prompt_files(home.path())[0].content.is_none());
-+        fs::remove_dir_all(&directory).expect("remove directory");
-+        symlink(home.path(), &directory).expect("directory symlink");
-+        assert!(discover_prompt_files(home.path())[0].content.is_none());
-+    }
-+
-+    #[test]
-+    fn directory_prompt_count_is_bounded() {
-+        let home = tempdir().expect("home");
-+        let directory = home.path().join(PROMPT_FILES_DIR_NAME);
-+        fs::create_dir(&directory).expect("directory");
-+        for index in 0..=super::MAX_FILES {
-+            fs::write(directory.join(format!("{index}.md")), "text").expect("file");
-+        }
-+        let prompts = discover_prompt_files(home.path());
-+        assert_eq!(prompts.len(), 1);
-+        assert!(prompts[0].disabled_reason.as_ref().expect("diagnostic").contains("128-prompt"));
-+    }
-+
 +}
 diff --git a/codex-rs/tui/src/slash_command.rs b/codex-rs/tui/src/slash_command.rs
-index dd614df096..796ed5ae0a 100644
+index 368d61a92f1d4996819386e68c5022ddfa2bc1d0..6df1c9fcb5770f802c305562b161fa15907511e4 100644
 --- a/codex-rs/tui/src/slash_command.rs
 +++ b/codex-rs/tui/src/slash_command.rs
 @@ -38,6 +38,7 @@ pub enum SlashCommand {
@@ -688,26 +1424,10 @@ index dd614df096..796ed5ae0a 100644
      Config,
      Recap,
 @@ -96,6 +97,7 @@ impl SlashCommand {
-             SlashCommand::Feedback => "send logs to maintainers",
+             SlashCommand::Feedback => "send logs to maintainers or save a ZIP",
              SlashCommand::New => "start a new chat during a conversation",
              SlashCommand::Init => "create an AGENTS.md file with instructions for Codex",
-+            SlashCommand::Prompt => "load a saved composer prompt from $CODEX_HOME/.prompt",
++            SlashCommand::Prompt => "manage project prompts under $CODEX_HOME/.prompt/<project>",
              SlashCommand::Compact => "summarize conversation to prevent hitting the context limit",
              SlashCommand::Recap => "summarize the current conversation now",
              SlashCommand::Review => "review my current changes and find issues",
-@@ -241,6 +243,7 @@ impl SlashCommand {
-                 | SlashCommand::Rollout
-                 | SlashCommand::Copy
-                 | SlashCommand::Raw
-+                | SlashCommand::Prompt
-         )
-     }
- 
-@@ -270,6 +273,7 @@ impl SlashCommand {
-             | SlashCommand::MemoryDrop
-             | SlashCommand::MemoryUpdate => false,
-             SlashCommand::Diff
-+            | SlashCommand::Prompt
-             | SlashCommand::Archive
-             | SlashCommand::Resume
-             | SlashCommand::Model

@@ -1,8 +1,8 @@
 diff --git a/codex-rs/app-server/tests/suite/v2/external_agent_config.rs b/codex-rs/app-server/tests/suite/v2/external_agent_config.rs
-index 7546304013..094412d83f 100644
+index 2648edda2d7165cb518f31ed486a2bcffb344140..2c7220f2b7cb667022a401c276422d860a205ea1 100644
 --- a/codex-rs/app-server/tests/suite/v2/external_agent_config.rs
 +++ b/codex-rs/app-server/tests/suite/v2/external_agent_config.rs
-@@ -1157,7 +1157,7 @@ async fn external_agent_config_detects_and_imports_project_memory_files(
+@@ -1159,7 +1159,7 @@ async fn external_agent_config_detects_and_imports_project_memory_files(
      )?)?;
      assert_eq!(imported_scope, serde_json::json!({ "cwd": project_cwd }));
      let memory_root = codex_home.path().join(MemoryVersion::V2.directory_name());
@@ -11,7 +11,7 @@ index 7546304013..094412d83f 100644
      for relative_path in [
          "extensions/external_agent_import/resources/project-a/MEMORY.md",
          "extensions/external_agent_import/resources/project-a/release-process.md",
-@@ -1280,7 +1280,7 @@ async fn external_agent_config_detects_and_imports_project_memory_files(
+@@ -1282,7 +1282,7 @@ async fn external_agent_config_detects_and_imports_project_memory_files(
      assert!(!imported_resources_root.join("project-a").exists());
      assert!(!legacy_resources.join("project-a").exists());
  
@@ -20,7 +20,7 @@ index 7546304013..094412d83f 100644
      assert_eq!(
          memory_diff
              .changes
-@@ -1289,15 +1289,15 @@ async fn external_agent_config_detects_and_imports_project_memory_files(
+@@ -1291,15 +1291,15 @@ async fn external_agent_config_detects_and_imports_project_memory_files(
              .collect::<Vec<_>>(),
          vec![
              (
@@ -40,7 +40,7 @@ index 7546304013..094412d83f 100644
              ),
          ]
 diff --git a/codex-rs/app-server/tests/suite/v2/external_agent_memory_concurrency.rs b/codex-rs/app-server/tests/suite/v2/external_agent_memory_concurrency.rs
-index 2a1e578479..dc721c357e 100644
+index 2a1e57847975b7d7e77de8f91f4f00ac764b3f86..dc721c357e7fdbe41a34e63c8a854e9e77604b68 100644
 --- a/codex-rs/app-server/tests/suite/v2/external_agent_memory_concurrency.rs
 +++ b/codex-rs/app-server/tests/suite/v2/external_agent_memory_concurrency.rs
 @@ -152,7 +152,7 @@ async fn memory_import_retries_after_consolidation_without_partial_dual_write()
@@ -62,7 +62,7 @@ index 2a1e578479..dc721c357e 100644
                  .changes
                  .iter()
 diff --git a/codex-rs/ext/memories/src/extension.rs b/codex-rs/ext/memories/src/extension.rs
-index 3d68e6f708..f9ba2540c7 100644
+index 3d68e6f70824645e4601dd94fc74f84cdf8cde9d..f9ba2540c7745ebc762e46ebd119a2ef8a259b46 100644
 --- a/codex-rs/ext/memories/src/extension.rs
 +++ b/codex-rs/ext/memories/src/extension.rs
 @@ -19,7 +19,7 @@ use codex_protocol::MemoryVersion;
@@ -100,7 +100,7 @@ index 3d68e6f708..f9ba2540c7 100644
                  return Vec::new();
              };
 diff --git a/codex-rs/ext/memories/src/local/ad_hoc_note.rs b/codex-rs/ext/memories/src/local/ad_hoc_note.rs
-index 3410f6e176..b99968e08f 100644
+index 3410f6e176b1d5315a7bfda64a885e31cbd9be7a..b99968e08f55df9d9606559cc567bc436e35e26d 100644
 --- a/codex-rs/ext/memories/src/local/ad_hoc_note.rs
 +++ b/codex-rs/ext/memories/src/local/ad_hoc_note.rs
 @@ -1,6 +1,8 @@
@@ -152,7 +152,7 @@ index 3410f6e176..b99968e08f 100644
      Ok(AddAdHocMemoryNoteResponse {})
  }
 diff --git a/codex-rs/ext/memories/src/prompts.rs b/codex-rs/ext/memories/src/prompts.rs
-index 333a3c6918..da6f559f1b 100644
+index 333a3c6918424b43769e367e1fee4610982d9ba5..da6f559f1b84ec0f90531238c442d18ac31ce8a6 100644
 --- a/codex-rs/ext/memories/src/prompts.rs
 +++ b/codex-rs/ext/memories/src/prompts.rs
 @@ -1,5 +1,6 @@
@@ -199,7 +199,7 @@ index 333a3c6918..da6f559f1b 100644
          .render([
              ("base_path", base_path.as_str()),
 diff --git a/codex-rs/ext/memories/src/tests.rs b/codex-rs/ext/memories/src/tests.rs
-index 8f226adea9..ee999c0e0c 100644
+index 8f226adea9486f58b73c0a41d402d0594fe940f8..ee999c0e0c1db78f1926fbbe6e64ffda8ca714c0 100644
 --- a/codex-rs/ext/memories/src/tests.rs
 +++ b/codex-rs/ext/memories/src/tests.rs
 @@ -61,6 +61,7 @@ fn tools_are_not_contributed_when_disabled() {
@@ -243,7 +243,7 @@ index 8f226adea9..ee999c0e0c 100644
          enabled: true,
          dedicated_tools: false,
 diff --git a/codex-rs/memories/README.md b/codex-rs/memories/README.md
-index 9195e89ada..06cbe4320f 100644
+index 9195e89ada8c450e9252f2fc63a95801b9254f3c..06cbe4320f31e76647060d169865400cb2e0d256 100644
 --- a/codex-rs/memories/README.md
 +++ b/codex-rs/memories/README.md
 @@ -96,12 +96,12 @@ What it does:
@@ -295,7 +295,7 @@ index 9195e89ada..06cbe4320f 100644
    for the latest DB input timestamp known when the job was claimed.
  - Phase 2 recomputes a `new_watermark` using the max of:
 diff --git a/codex-rs/memories/write/Cargo.toml b/codex-rs/memories/write/Cargo.toml
-index 1e5d9cdcb5..986fde0513 100644
+index 1e5d9cdcb5a1326e2334dc81c2789f3db6a94bc6..986fde0513d45e76b2c0852f4cf96c9f85171d2e 100644
 --- a/codex-rs/memories/write/Cargo.toml
 +++ b/codex-rs/memories/write/Cargo.toml
 @@ -19,7 +19,6 @@ codex-backend-client = { workspace = true }
@@ -315,7 +315,7 @@ index 1e5d9cdcb5..986fde0513 100644
  tracing = { workspace = true, features = ["log"] }
  uuid = { workspace = true, features = ["v4", "v5"] }
 diff --git a/codex-rs/memories/write/src/control.rs b/codex-rs/memories/write/src/control.rs
-index b4ed62d092..7a35cc8c17 100644
+index b4ed62d09207de8ebc4ca913f0d5e3723718bfba..7a35cc8c17df9f6c7d02ef09ae8f37b71071543c 100644
 --- a/codex-rs/memories/write/src/control.rs
 +++ b/codex-rs/memories/write/src/control.rs
 @@ -33,6 +33,11 @@ pub(crate) async fn clear_memory_root_contents(memory_root: &Path) -> std::io::R
@@ -351,7 +351,7 @@ index b4ed62d092..7a35cc8c17 100644
      async fn clear_memory_root_contents_rejects_symlinked_root() {
 diff --git a/codex-rs/memories/write/src/durable.rs b/codex-rs/memories/write/src/durable.rs
 new file mode 100644
-index 0000000000..166e6f3f74
+index 0000000000000000000000000000000000000000..166e6f3f7454fa331734bdf1a16d55f76bf7ee10
 --- /dev/null
 +++ b/codex-rs/memories/write/src/durable.rs
 @@ -0,0 +1,121 @@
@@ -477,7 +477,7 @@ index 0000000000..166e6f3f74
 +    file.sync_all().await
 +}
 diff --git a/codex-rs/memories/write/src/extensions/ad_hoc.rs b/codex-rs/memories/write/src/extensions/ad_hoc.rs
-index eebbe957ab..bcd5b8ff94 100644
+index eebbe957abbf06451c9022ad003b5a7e72ae809e..bcd5b8ff94c3d72df30669d9ac8797da057e13b1 100644
 --- a/codex-rs/memories/write/src/extensions/ad_hoc.rs
 +++ b/codex-rs/memories/write/src/extensions/ad_hoc.rs
 @@ -1,6 +1,6 @@
@@ -511,7 +511,7 @@ index eebbe957ab..bcd5b8ff94 100644
  
  #[cfg(test)]
 diff --git a/codex-rs/memories/write/src/lib.rs b/codex-rs/memories/write/src/lib.rs
-index f6a380684c..4754f931b5 100644
+index f6a380684cf531f502a985e1e13e32f3e59cc0d1..4754f931b55c099fe4ed6d5948c758dc42edabee 100644
 --- a/codex-rs/memories/write/src/lib.rs
 +++ b/codex-rs/memories/write/src/lib.rs
 @@ -5,6 +5,7 @@
@@ -531,7 +531,7 @@ index f6a380684c..4754f931b5 100644
  mod workspace_lock;
  
 diff --git a/codex-rs/memories/write/src/phase1.rs b/codex-rs/memories/write/src/phase1.rs
-index 27dc570e6a..900b982f9d 100644
+index 19593db95d92bc0480a9485916ad805e94d72cc1..a3d68a07ad1e104f0b08f30ec73999528e0a9473 100644
 --- a/codex-rs/memories/write/src/phase1.rs
 +++ b/codex-rs/memories/write/src/phase1.rs
 @@ -301,8 +301,8 @@ mod job {
@@ -546,7 +546,7 @@ index 27dc570e6a..900b982f9d 100644
              .to_string(),
              provenance: None,
 diff --git a/codex-rs/memories/write/src/phase2.rs b/codex-rs/memories/write/src/phase2.rs
-index 8aae9e595e..c617c452fb 100644
+index 8aae9e595e994c8b35245c92c75bca158b4dc0ae..c617c452fb18c404eb8769f3d7ae13469afb2326 100644
 --- a/codex-rs/memories/write/src/phase2.rs
 +++ b/codex-rs/memories/write/src/phase2.rs
 @@ -3,7 +3,6 @@ use crate::metrics::MEMORY_PHASE_TWO_E2E_MS;
@@ -605,7 +605,7 @@ index 8aae9e595e..c617c452fb 100644
              text: prompt,
              text_elements: vec![],
 diff --git a/codex-rs/memories/write/src/prompts.rs b/codex-rs/memories/write/src/prompts.rs
-index fd77704e08..1501ca0af0 100644
+index fd77704e086cdbc640ee8810672bbdedbf5f4908..1501ca0af0a91dd0b4e938e33eb15325959f8adb 100644
 --- a/codex-rs/memories/write/src/prompts.rs
 +++ b/codex-rs/memories/write/src/prompts.rs
 @@ -1,4 +1,5 @@
@@ -651,7 +651,7 @@ index fd77704e08..1501ca0af0 100644
              (
 diff --git a/codex-rs/memories/write/src/snapshot_store.rs b/codex-rs/memories/write/src/snapshot_store.rs
 new file mode 100644
-index 0000000000..2569070881
+index 0000000000000000000000000000000000000000..2569070881646a37b7c45f341e4be32b7cef44a8
 --- /dev/null
 +++ b/codex-rs/memories/write/src/snapshot_store.rs
 @@ -0,0 +1,379 @@
@@ -1035,7 +1035,7 @@ index 0000000000..2569070881
 +    let file = File::open(path)?; file.sync_all()?; Ok(())
 +}
 diff --git a/codex-rs/memories/write/src/startup_tests.rs b/codex-rs/memories/write/src/startup_tests.rs
-index 0c8497d20e..8be21b821a 100644
+index cc659fe197d721f9fc3befab35969f447628e021..49347870cd65caa657a6fb5b7cd435d833a6c607 100644
 --- a/codex-rs/memories/write/src/startup_tests.rs
 +++ b/codex-rs/memories/write/src/startup_tests.rs
 @@ -9,8 +9,7 @@ use crate::storage::sync_rollout_summaries_from_memories;
@@ -1098,7 +1098,7 @@ index 0c8497d20e..8be21b821a 100644
  }
  
 diff --git a/codex-rs/memories/write/src/storage.rs b/codex-rs/memories/write/src/storage.rs
-index e3e3395f94..8fdaf89fa1 100644
+index e3e3395f940e08647d657621aa671a32738a35ee..8fdaf89fa14a0e7e062eddac897cafa0ba4adf0a 100644
 --- a/codex-rs/memories/write/src/storage.rs
 +++ b/codex-rs/memories/write/src/storage.rs
 @@ -5,6 +5,7 @@ use std::path::Path;
@@ -1137,7 +1137,7 @@ index e3e3395f94..8fdaf89fa1 100644
  
  fn retained_memories(
 diff --git a/codex-rs/memories/write/src/workspace.rs b/codex-rs/memories/write/src/workspace.rs
-index 917e0c6d5f..ab5e7ad9bf 100644
+index 917e0c6d5f4455886f50fb89f77968e6498831ee..ab5e7ad9bfa9a66ccfbe6658573572a11defa217 100644
 --- a/codex-rs/memories/write/src/workspace.rs
 +++ b/codex-rs/memories/write/src/workspace.rs
 @@ -1,54 +1,41 @@
@@ -1376,7 +1376,7 @@ index 917e0c6d5f..ab5e7ad9bf 100644
  }
  
 diff --git a/codex-rs/memories/write/src/workspace_tests.rs b/codex-rs/memories/write/src/workspace_tests.rs
-index f9793ae0c7..57ce6ae739 100644
+index f9793ae0c7ce1117057adedae59b82771d2abe9c..57ce6ae739ab06cede35106f634c760cc9a40e65 100644
 --- a/codex-rs/memories/write/src/workspace_tests.rs
 +++ b/codex-rs/memories/write/src/workspace_tests.rs
 @@ -1,119 +1,117 @@
@@ -1634,7 +1634,7 @@ index f9793ae0c7..57ce6ae739 100644
      Ok(())
  }
 diff --git a/codex-rs/memories/write/templates/memories/consolidation.md b/codex-rs/memories/write/templates/memories/consolidation.md
-index 0eef7580b5..f58f62bbcb 100644
+index 0eef7580b5c2694594e2e52c9dade3dbbdcdae5b..f58f62bbcbba5421a0d17e980b145c602a8b0ac7 100644
 --- a/codex-rs/memories/write/templates/memories/consolidation.md
 +++ b/codex-rs/memories/write/templates/memories/consolidation.md
 @@ -149,14 +149,15 @@ Mode selection:
@@ -1666,7 +1666,7 @@ index 0eef7580b5..f58f62bbcb 100644
       - deleted `rollout_summaries/*.md` and `extensions/*/resources/*.md` = forgetting /
         stale-cleanup queue
 diff --git a/codex-rs/state/BUILD.bazel b/codex-rs/state/BUILD.bazel
-index 35a3f65d4b..7ffd970d47 100644
+index 35a3f65d4b37e21d769076b553fcbae84f2d700c..7ffd970d4721e0462d6dd571686d885692ea1e32 100644
 --- a/codex-rs/state/BUILD.bazel
 +++ b/codex-rs/state/BUILD.bazel
 @@ -6,6 +6,8 @@ codex_rust_crate(
@@ -1680,7 +1680,7 @@ index 35a3f65d4b..7ffd970d47 100644
          "thread_history_migrations/**",
 diff --git a/codex-rs/state/memory_hardening_migrations/0001_usage_and_leases.sql b/codex-rs/state/memory_hardening_migrations/0001_usage_and_leases.sql
 new file mode 100644
-index 0000000000..7d24599572
+index 0000000000000000000000000000000000000000..7d2459957209b8b12ba2248385f2f785c905fed4
 --- /dev/null
 +++ b/codex-rs/state/memory_hardening_migrations/0001_usage_and_leases.sql
 @@ -0,0 +1,11 @@
@@ -1696,10 +1696,10 @@ index 0000000000..7d24599572
 +ON jobs(kind, lease_until, job_key)
 +WHERE status = 'running' AND lease_until IS NOT NULL;
 diff --git a/codex-rs/state/src/lib.rs b/codex-rs/state/src/lib.rs
-index 4c9960624f..92eee1950c 100644
+index 4ae3394ed6762ddaa83b9dd8b92dc89f89a2cff0..60f8fc145b53cbe70b621adf9aa930d5746c67ab 100644
 --- a/codex-rs/state/src/lib.rs
 +++ b/codex-rs/state/src/lib.rs
-@@ -14,6 +14,7 @@ mod delegated_preview;
+@@ -15,6 +15,7 @@ mod delegated_preview;
  mod extract;
  pub mod log_db;
  mod migrations;
@@ -1709,7 +1709,7 @@ index 4c9960624f..92eee1950c 100644
  mod paths;
 diff --git a/codex-rs/state/src/memory_hardening.rs b/codex-rs/state/src/memory_hardening.rs
 new file mode 100644
-index 0000000000..e7a20a59a1
+index 0000000000000000000000000000000000000000..e7a20a59a1d8ec97888f3f7470941b3f9b94ae5e
 --- /dev/null
 +++ b/codex-rs/state/src/memory_hardening.rs
 @@ -0,0 +1,81 @@
@@ -1795,7 +1795,7 @@ index 0000000000..e7a20a59a1
 +    }
 +}
 diff --git a/codex-rs/state/src/runtime/memories.rs b/codex-rs/state/src/runtime/memories.rs
-index 18c32ea49b..3425ec31e3 100644
+index bfef462af3a059e42f58634ec2344b921b86e6bc..bcd947742214f9c9afa985d3639408c721209e2b 100644
 --- a/codex-rs/state/src/runtime/memories.rs
 +++ b/codex-rs/state/src/runtime/memories.rs
 @@ -56,7 +56,9 @@ impl MemoryStore {
@@ -1827,7 +1827,7 @@ index 18c32ea49b..3425ec31e3 100644
              .bind(thread_id.to_string())
              .execute(&mut *tx)
              .await?
-@@ -466,7 +463,7 @@ WHERE thread_id IN (
+@@ -467,7 +464,7 @@ WHERE thread_id IN (
          let page_size = n.clamp(1, PHASE2_INPUT_SELECTION_PAGE_SIZE);
          let page_size_i64 = i64::try_from(page_size).unwrap_or(i64::MAX);
          let mut offset = 0_i64;
@@ -1836,7 +1836,7 @@ index 18c32ea49b..3425ec31e3 100644
  
          while selected_keys.len() < n {
              let candidate_rows = sqlx::query(
-@@ -693,7 +690,7 @@ WHERE id = ? AND memory_mode != 'polluted'
+@@ -694,7 +691,7 @@ WHERE id = ? AND memory_mode != 'polluted'
      ) -> anyhow::Result<Stage1JobClaimOutcome> {
          let now = Utc::now().timestamp();
          let lease_until = now.saturating_add(lease_seconds.max(0));
@@ -1845,7 +1845,7 @@ index 18c32ea49b..3425ec31e3 100644
          let ownership_token = Uuid::new_v4().to_string();
          let thread_id = thread_id.to_string();
          let worker_id = worker_id.to_string();
-@@ -860,7 +857,7 @@ WHERE kind = ? AND job_key = ?
+@@ -861,7 +858,7 @@ WHERE kind = ? AND job_key = ?
      /// Marks a claimed stage-1 job successful and upserts generated output.
      ///
      /// Transaction behavior:
@@ -1854,7 +1854,7 @@ index 18c32ea49b..3425ec31e3 100644
      /// - sets `status='done'` and `last_success_watermark = input_watermark`
      /// - upserts `stage1_outputs` for the thread, replacing existing output only
      ///   when `source_updated_at` is newer or equal
-@@ -883,26 +880,33 @@ WHERE kind = ? AND job_key = ?
+@@ -884,26 +881,33 @@ WHERE kind = ? AND job_key = ?
          let thread_id = thread_id.to_string();
  
          let mut tx = self.pool.begin_immediate().await?;
@@ -1901,7 +1901,7 @@ index 18c32ea49b..3425ec31e3 100644
  
          if rows_affected == 0 {
              tx.commit().await?;
-@@ -937,7 +941,7 @@ WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at
+@@ -938,7 +942,7 @@ WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at
          .execute(&mut *tx)
          .await?;
  
@@ -1910,7 +1910,7 @@ index 18c32ea49b..3425ec31e3 100644
  
          tx.commit().await?;
          Ok(true)
-@@ -946,7 +950,7 @@ WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at
+@@ -947,7 +951,7 @@ WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at
      /// Marks a claimed stage-1 job successful when extraction produced no output.
      ///
      /// Transaction behavior:
@@ -1919,7 +1919,7 @@ index 18c32ea49b..3425ec31e3 100644
      /// - sets `status='done'` and `last_success_watermark = input_watermark`
      /// - deletes any existing `stage1_outputs` row for the thread
      /// - enqueues/advances the global phase-2 job watermark using the claimed
-@@ -960,59 +964,50 @@ WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at
+@@ -961,59 +965,50 @@ WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at
          let thread_id = thread_id.to_string();
  
          let mut tx = self.pool.begin_immediate().await?;
@@ -2002,7 +2002,7 @@ index 18c32ea49b..3425ec31e3 100644
          }
  
          tx.commit().await?;
-@@ -1045,7 +1040,7 @@ SET
+@@ -1046,7 +1041,7 @@ SET
      finished_at = ?,
      lease_until = NULL,
      retry_at = ?,
@@ -2011,7 +2011,7 @@ index 18c32ea49b..3425ec31e3 100644
      last_error = ?
  WHERE kind = ? AND job_key = ?
    AND status = 'running' AND ownership_token = ?
-@@ -1236,14 +1231,10 @@ WHERE kind = ? AND job_key = ?
+@@ -1237,14 +1232,10 @@ WHERE kind = ? AND job_key = ?
          let now = Utc::now().timestamp();
          let lease_until = now.saturating_add(lease_seconds.max(0));
          let rows_affected = sqlx::query(
@@ -2030,7 +2030,7 @@ index 18c32ea49b..3425ec31e3 100644
          .bind(ownership_token)
 diff --git a/codex-rs/state/src/runtime/memory_hardening/complete_stage1.sql b/codex-rs/state/src/runtime/memory_hardening/complete_stage1.sql
 new file mode 100644
-index 0000000000..2d84c4059b
+index 0000000000000000000000000000000000000000..2d84c4059b65ee04eb6bab89cd10eff6b6ef6114
 --- /dev/null
 +++ b/codex-rs/state/src/runtime/memory_hardening/complete_stage1.sql
 @@ -0,0 +1,6 @@
@@ -2042,7 +2042,7 @@ index 0000000000..2d84c4059b
 +  AND input_watermark = ?
 diff --git a/codex-rs/state/src/runtime/memory_hardening/delete_stale_output.sql b/codex-rs/state/src/runtime/memory_hardening/delete_stale_output.sql
 new file mode 100644
-index 0000000000..f30057d83f
+index 0000000000000000000000000000000000000000..f30057d83fea40efc63a37bc8c50aba6cf265783
 --- /dev/null
 +++ b/codex-rs/state/src/runtime/memory_hardening/delete_stale_output.sql
 @@ -0,0 +1,2 @@
@@ -2050,7 +2050,7 @@ index 0000000000..f30057d83f
 +WHERE thread_id = ? AND source_updated_at <= ?
 diff --git a/codex-rs/state/src/runtime/memory_hardening/heartbeat.sql b/codex-rs/state/src/runtime/memory_hardening/heartbeat.sql
 new file mode 100644
-index 0000000000..e31814185d
+index 0000000000000000000000000000000000000000..e31814185d707bb6c9d72884eb71d7f4a21c6095
 --- /dev/null
 +++ b/codex-rs/state/src/runtime/memory_hardening/heartbeat.sql
 @@ -0,0 +1,4 @@
@@ -2060,7 +2060,7 @@ index 0000000000..e31814185d
 +  AND status = 'running' AND ownership_token = ?
 diff --git a/codex-rs/state/src/runtime/memory_hardening/record_usage.sql b/codex-rs/state/src/runtime/memory_hardening/record_usage.sql
 new file mode 100644
-index 0000000000..d8460d4cbf
+index 0000000000000000000000000000000000000000..d8460d4cbf227cb8647c266c441b7b513a9a1983
 --- /dev/null
 +++ b/codex-rs/state/src/runtime/memory_hardening/record_usage.sql
 @@ -0,0 +1,7 @@
@@ -2072,7 +2072,7 @@ index 0000000000..d8460d4cbf
 +    last_usage = MAX(COALESCE(last_usage, ?), ?)
 +WHERE thread_id = ?
 diff --git a/codex-rs/state/src/sqlite.rs b/codex-rs/state/src/sqlite.rs
-index b449f87c54..e36a3f5b5d 100644
+index b449f87c545328b0d601e0b85c40b26cd868e82f..e36a3f5b5d5830e7bab6a73428f43e3c1302ca09 100644
 --- a/codex-rs/state/src/sqlite.rs
 +++ b/codex-rs/state/src/sqlite.rs
 @@ -289,12 +289,13 @@ impl SqliteConfig {
