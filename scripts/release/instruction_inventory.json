@@ -3189,54 +3189,6 @@
       "notes": "Registered by the static model-facing surface scanner."
     },
     {
-      "target": "registered/const/housekeeper__HOUSEKEEPER_INSTRUCTIONS.md",
-      "kind": "const",
-      "config_bindings": [],
-      "source": "codex-rs/ext/guardian-v3/src/housekeeper.rs",
-      "symbol": "HOUSEKEEPER_INSTRUCTIONS",
-      "canonical_selector": "instructions.registered.codex_rs_ext_guardian_v3_src_housekeeper_rs_housekeeper_instructions",
-      "aliases": [],
-      "actual_config_key": null,
-      "binding_kind": null,
-      "source_kind": "embedded_const",
-      "role": "static",
-      "override_permission": "registry_only",
-      "export_policy": "source_reference_only",
-      "destination": "registered/const/housekeeper__HOUSEKEEPER_INSTRUCTIONS.md",
-      "operator_authored": false,
-      "placeholder": false,
-      "exclusion_reason": null,
-      "source_identity": {
-        "path": "codex-rs/ext/guardian-v3/src/housekeeper.rs",
-        "byte_length": 11699
-      },
-      "notes": "Registered by the static model-facing surface scanner."
-    },
-    {
-      "target": "registered/const/selection__CHANNEL_SELECTION_INSTRUCTIONS.md",
-      "kind": "const",
-      "config_bindings": [],
-      "source": "codex-rs/ext/guardian-v3/src/selection.rs",
-      "symbol": "CHANNEL_SELECTION_INSTRUCTIONS",
-      "canonical_selector": "instructions.registered.codex_rs_ext_guardian_v3_src_selection_rs_channel_selection_instructions",
-      "aliases": [],
-      "actual_config_key": null,
-      "binding_kind": null,
-      "source_kind": "embedded_const",
-      "role": "static",
-      "override_permission": "registry_only",
-      "export_policy": "source_reference_only",
-      "destination": "registered/const/selection__CHANNEL_SELECTION_INSTRUCTIONS.md",
-      "operator_authored": false,
-      "placeholder": false,
-      "exclusion_reason": null,
-      "source_identity": {
-        "path": "codex-rs/ext/guardian-v3/src/selection.rs",
-        "byte_length": 8424
-      },
-      "notes": "Registered by the static model-facing surface scanner."
-    },
-    {
       "target": "registered/ext__image-generation__imagegen_description.md",
       "kind": "file",
       "config_bindings": [],
@@ -4051,6 +4003,54 @@
         "byte_length": 20903
       },
       "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/completion__STALE_AUTHORIZATION_INSTRUCTIONS.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/guardian-reviewer/src/completion.rs",
+      "symbol": "STALE_AUTHORIZATION_INSTRUCTIONS",
+      "canonical_selector": "instructions.registered.codex_rs_ext_guardian_reviewer_src_completion_rs_stale_authorization_instructions",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/completion__STALE_AUTHORIZATION_INSTRUCTIONS.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/guardian-reviewer/src/completion.rs",
+        "byte_length": 10913
+      },
+      "notes": "Registered by the static model-facing surface scanner."
+    },
+    {
+      "target": "registered/const/retrieval_tools__LIVE_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/ext/guardian-v3/src/retrieval_tools.rs",
+      "symbol": "LIVE_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_ext_guardian_v3_src_retrieval_tools_rs_live_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/retrieval_tools__LIVE_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/ext/guardian-v3/src/retrieval_tools.rs",
+        "byte_length": 3582
+      },
+      "notes": "Registered by the static model-facing surface scanner."
     }
   ],
   "dynamic_bindings": [
@@ -4258,6 +4258,11 @@
       "pattern": "codex-rs/ext/goal/src/steering.rs",
       "symbol": "GOAL_OBJECTIVE_CONTEXT",
       "reason": "Protocol context-key constant for untrusted goal metadata; it is not model-facing instruction content."
+    },
+    {
+      "pattern": "codex-rs/core/src/realtime_conversation.rs",
+      "symbol": "HISTORY_RECOVERY_MESSAGE",
+      "reason": "Realtime lifecycle error/status text delivered as a protocol event; it is not model-facing instruction content."
     }
   ]
 }

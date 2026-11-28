@@ -12,7 +12,17 @@ import export_config_instructions
 import scan_instruction_surfaces
 
 
+ROOT = Path(__file__).resolve().parents[2]
+
+
 class InstructionSurfaceScanTests(unittest.TestCase):
+    def test_current_inventory_classifies_upstream_model_surface_additions(self) -> None:
+        report = scan_instruction_surfaces.scan(
+            ROOT,
+            ROOT / "scripts/release/instruction_inventory.json",
+        )
+        self.assertEqual(report["findings"], [])
+
     def test_protocol_constant_exclusion_does_not_hide_other_prompt_constants(self) -> None:
         with tempfile.TemporaryDirectory(prefix="instruction-scan-") as directory:
             root = Path(directory)
