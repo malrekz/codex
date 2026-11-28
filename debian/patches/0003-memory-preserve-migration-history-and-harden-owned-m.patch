@@ -534,6 +534,27 @@ diff --git a/codex-rs/memories/write/src/phase1.rs b/codex-rs/memories/write/src
 index 19593db95d92bc0480a9485916ad805e94d72cc1..a3d68a07ad1e104f0b08f30ec73999528e0a9473 100644
 --- a/codex-rs/memories/write/src/phase1.rs
 +++ b/codex-rs/memories/write/src/phase1.rs
+@@ -264,12 +264,18 @@ mod job {
+         stage_one_context: &StageOneRequestContext,
+     ) -> anyhow::Result<(StageOneOutput, Option<TokenUsage>)> {
+         // Overlap the positive Git observation with reading and preparing the rollout.
+         // JoinSet aborts the probe if preparation fails or this job is cancelled.
+-        let mut git_probe = tokio::task::JoinSet::new();
++        let mut git_probe: tokio::task::JoinSet<
++            Option<(std::path::PathBuf, codex_git_utils::GitWorktreeStatus)>,
++        > = tokio::task::JoinSet::new();
+         let cwd = config.cwd.clone();
+         let thread_manager = Arc::clone(&context.thread_manager);
+         git_probe.spawn(async move {
+-            let root = thread_manager.discover_git_root(cwd.clone()).await?;
++            let Some(root) = thread_manager.discover_git_root(cwd.clone()).await else {
++                // Git metadata is enrichment only; a non-repository workspace must not
++                // prevent memory extraction from proceeding.
++                return None;
++            };
+             codex_git_utils::probe_worktree_changes(&cwd, &root).await
+         });
+         let rollout_items = crate::rollout_input::read_recent_rollout_items(rollout_path).await?;
 @@ -301,8 +301,8 @@ mod job {
          };
          prompt.base_instructions = BaseInstructions {
