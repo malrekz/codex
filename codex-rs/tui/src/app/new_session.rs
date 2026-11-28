@@ -22,12 +22,45 @@ pub(crate) fn has_launch_setting(
             .is_some_and(|layer| {
                 matches!(
                     layer.name,
-                    ConfigLayerSource::User {
-                        profile: Some(_),
-                        ..
-                    }
+                    ConfigLayerSource::SessionFlags
+                        | ConfigLayerSource::User {
+                            profile: Some(_),
+                            ..
+                        }
                 )
             })
+}
+
+pub(super) fn overlay_reasoning_summary(
+    config: &mut Config,
+    defaults: &codex_app_server_protocol::Config,
+    cli_kv_overrides: &[(String, TomlValue)],
+) {
+    if !has_launch_setting(config, cli_kv_overrides, "model_reasoning_summary") {
+        config.model_reasoning_summary = defaults.model_reasoning_summary;
+    }
+    overlay_model_providers(config, defaults);
+}
+
+pub(super) fn overlay_model_providers(
+    config: &mut Config,
+    defaults: &codex_app_server_protocol::Config,
+) {
+    if let Some(providers) = defaults
+        .additional
+        .get("model_providers")
+        .and_then(serde_json::Value::as_object)
+    {
+        let built_in =
+            codex_model_provider_info::built_in_model_providers(/*openai_base_url*/ None);
+        for (id, definition) in providers {
+            if !built_in.contains_key(id)
+                && let Ok(provider) = serde_json::from_value(definition.clone())
+            {
+                config.model_providers.insert(id.clone(), provider);
+            }
+        }
+    }
 }
 
 pub(super) fn overlay_new_session_defaults(
@@ -42,6 +75,7 @@ pub(super) fn overlay_new_session_defaults(
     if !has_launch_setting(config, cli_kv_overrides, "model_reasoning_effort") {
         config.model_reasoning_effort = defaults.model_reasoning_effort.clone();
     }
+    overlay_reasoning_summary(config, defaults, cli_kv_overrides);
     if harness_overrides.service_tier.is_none()
         && !has_launch_setting(config, cli_kv_overrides, "service_tier")
     {
@@ -68,7 +102,8 @@ impl App {
         let settings = self.backend_settings();
         let cwd = self.chat_widget.config_ref().cwd.to_path_buf();
         self.load_new_session_config_from(app_server, &settings, cwd, /*cloud_switch*/ None)
-            .await
+            .await?
+            .ok_or_else(|| color_eyre::eyre::eyre!("Only a Cloud switch can be canceled"))
     }
 
     pub(super) async fn load_new_session_config_from(
@@ -77,7 +112,7 @@ impl App {
         settings: &BackendSettings,
         cwd: PathBuf,
         mut cloud_switch: Option<&mut tui::Tui>,
-    ) -> Result<(Config, crate::local_settings::LocalSettings)> {
+    ) -> Result<Option<(Config, crate::local_settings::LocalSettings)>> {
         let defaults_cwd = match app_server.thread_params_mode() {
             crate::app_server_session::ThreadParamsMode::Embedded => cwd.as_path(),
             crate::app_server_session::ThreadParamsMode::Remote
@@ -99,7 +134,7 @@ impl App {
             .await?;
             Ok::<_, color_eyre::eyre::Report>((defaults, refresh.await))
         };
-        let (defaults, refreshed_config) = if let Some(tui) = cloud_switch.as_deref_mut() {
+        let Some((defaults, refreshed_config)) = if let Some(tui) = cloud_switch.as_deref_mut() {
             let events = tui.event_stream();
             super::cloud_switch_wait::wait_for_cloud_switch(
                 self,
@@ -110,8 +145,11 @@ impl App {
             )
             .await
         } else {
-            load.await
-        }?;
+            load.await.map(Some)
+        }?
+        else {
+            return Ok(None);
+        };
         // Stage local preferences and permission carryover without changing the active task.
         let (mut config, local_settings) = match refreshed_config {
             Ok(config) => {
@@ -139,7 +177,12 @@ impl App {
         ) {
             if let Some(tui) = cloud_switch {
                 let events = tui.event_stream();
-                super::cloud_switch_wait::finish_failed_cloud_switch(self, tui, events).await;
+                if super::cloud_switch_wait::finish_failed_cloud_switch(self, tui, events)
+                    .await
+                    .is_break()
+                {
+                    return Ok(None);
+                }
             }
             return Err(error);
         }
@@ -157,6 +200,6 @@ impl App {
             &self.cli_kv_overrides,
             &self.harness_overrides,
         );
-        Ok((config, local_settings))
+        Ok(Some((config, local_settings)))
     }
 }

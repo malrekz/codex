@@ -47,10 +47,12 @@ use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSource;
 use codex_protocol::user_input::UserInput;
 use codex_thread_store::ReadThreadParams;
+use codex_user_input::ResolvedUserInput;
 use futures::StreamExt;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Weak;
+use tracing::Instrument;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -71,6 +73,7 @@ mod budget;
 mod completion;
 mod delivery;
 mod execution;
+mod guardian_root_evidence;
 mod inspection;
 mod interrupt;
 mod legacy;
@@ -89,6 +92,8 @@ mod spawn_telemetry;
 mod target;
 mod user_authorization;
 mod watch;
+
+pub use guardian_root_evidence::GuardianRootEvidence;
 
 /// Per-session controller handle for a local agent tree.
 /// Handles retain a session identity and share their tree's `LocalAgentRuntime`.
@@ -137,13 +142,15 @@ impl LocalAgentControl {
     pub(crate) async fn send_input(
         &self,
         agent_id: ThreadId,
-        input: Vec<UserInput>,
+        input: Vec<ResolvedUserInput>,
         start_options: TurnStartOptions,
     ) -> CodexResult<String> {
         let state = self.runtime.upgrade()?;
         let thread = state.get_thread(agent_id).await?;
         let result = match thread
-            .start_or_steer_turn(TurnInputRequest::user_input(input).on_start(start_options))
+            .start_or_steer_resolved_turn(
+                TurnInputRequest::<ResolvedUserInput>::user_input(input).on_start(start_options),
+            )
             .await
         {
             Ok(TurnInputSubmission::Started { turn_id, .. }) => Ok(turn_id),
@@ -268,6 +275,7 @@ impl LocalAgentControl {
         let publish = || {
             MessageDelivery::publish(
                 context.sender_thread_id,
+                context.source_tool_call_id.clone(),
                 state.extensions.message_lifecycle_contributors(),
                 terminal_result.then_some(&self.runtime.unconfirmed_results),
             )
@@ -334,17 +342,14 @@ impl LocalAgentControl {
     }
 
     /// Interrupt the current task for an existing agent thread.
-    pub(crate) async fn interrupt_agent(&self, agent_id: ThreadId) -> CodexResult<String> {
+    pub(crate) async fn interrupt_agent(&self, agent_id: ThreadId, op: Op) -> CodexResult<String> {
         let state = self.runtime.upgrade()?;
         self.handle_thread_request_result(
             agent_id,
             &state,
             state
                 .send_op(
-                    agent_id,
-                    Op::Interrupt,
-                    /*parent_turn_id*/ None,
-                    /*root_turn_id*/ None,
+                    agent_id, op, /*parent_turn_id*/ None, /*root_turn_id*/ None,
                     /*message_delivery*/ None,
                 )
                 .await,
@@ -676,14 +681,15 @@ impl LocalAgentControl {
         let Some(agent_graph_store) = state.agent_graph_store() else {
             return Ok(false);
         };
-        if let Err(err) = agent_graph_store
-            .upsert_thread_spawn_edge(
+        let span = tracing::info_span!("agent.spawn.upsert_thread_spawn_edge").or_current();
+        let upsert = span.in_scope(|| {
+            agent_graph_store.upsert_thread_spawn_edge(
                 parent_thread_id,
                 child_thread_id,
                 codex_agent_graph_store::ThreadSpawnEdgeStatus::Open,
             )
-            .await
-        {
+        });
+        if let Err(err) = upsert.instrument(span).await {
             warn!("failed to persist thread-spawn edge: {err}");
             return Err(CodexErr::Fatal(
                 "failed to persist spawned agent relationship".to_string(),

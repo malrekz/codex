@@ -7,10 +7,13 @@ use crate::compact_retained_tool_outputs::is_retained_tool_output;
 use crate::session::FileAudioDurations;
 
 use crate::Prompt;
-use crate::ResponseStream;
 use crate::client::ModelClientSession;
 use crate::client::ResponsesHttpExecutor;
+use crate::client::SamplingOptions;
 use crate::client_common::ResponseEvent;
+use crate::client_common::SamplingEvent;
+use crate::client_common::SamplingStream;
+use crate::client_common::SamplingUsage;
 use crate::compact::CompactedHistoryMetadata;
 use crate::compact::CompactionAnalyticsAttempt;
 use crate::compact::CompactionAnalyticsDetails;
@@ -33,6 +36,7 @@ use crate::responses_retry::ResponsesStreamRequest;
 use crate::responses_retry::ResponsesStreamRetryState;
 use crate::responses_retry::handle_response_stream_error;
 use crate::session::RequestEffortUsage;
+use crate::session::SamplingInterrupt;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
@@ -40,6 +44,7 @@ use codex_analytics::CompactionImplementation;
 use codex_analytics::CompactionPhase;
 use codex_analytics::CompactionReason;
 use codex_analytics::CompactionTrigger;
+use codex_async_utils::OrCancelExt;
 use codex_context_fragments::set_annotated_content;
 use codex_context_fragments::to_annotated_content;
 use codex_features::Feature;
@@ -97,7 +102,7 @@ const MAX_REMOTE_COMPACTION_V2_STREAM_RETRIES: u64 = 2;
 
 #[derive(Clone, Copy)]
 enum CompactionRequestKind<'a> {
-    Foreground,
+    Foreground(&'a CancellationToken),
     Background(&'a CancellationToken),
 }
 
@@ -214,7 +219,7 @@ async fn run_remote_compact_task_inner(
             return Err(error);
         }
     }
-    let started_item = if candidate.is_none() {
+    let started_item = if candidate.is_none() && !sess.defer_compaction_start(turn_context, phase) {
         let item = TurnItem::ContextCompaction(ContextCompactionItem::new());
         sess.emit_turn_item_started(turn_context, &item).await;
         Some(item)
@@ -240,7 +245,10 @@ async fn run_remote_compact_task_inner(
         fallback,
     ))
     .await;
-    if matches!(result, Ok(false)) {
+    // Keep the registration through installation, not just through receiving the summary.
+    let interrupted = SamplingInterrupt::enabled(turn_context)
+        && SamplingInterrupt::unregister(sess, turn_context).await;
+    if matches!(result, Ok(false)) && !interrupted {
         if let Some(item) = started_item {
             sess.emit_turn_item_completed(turn_context, item).await;
         }
@@ -248,7 +256,7 @@ async fn run_remote_compact_task_inner(
     }
     let status = compaction_status_from_result(&result);
     let codex_error = result.as_ref().err();
-    if result.is_ok() {
+    if result.is_ok() && !interrupted {
         let post_compact_outcome = run_post_compact_hooks(sess, turn_context, trigger).await;
         if let PostCompactHookOutcome::Stopped = post_compact_outcome {
             attempt
@@ -260,10 +268,16 @@ async fn run_remote_compact_task_inner(
     attempt
         .track(sess.as_ref(), status, codex_error, analytics_details)
         .await;
+    let result = if interrupted {
+        Err(CodexErr::TurnAborted)
+    } else {
+        result
+    };
+    let result = sess.finish_compaction(turn_context, phase, result);
     match result {
         Ok(installed) => Ok(installed),
         Err(err)
-            if matches!(err.details(), CodexErrorDetails::TurnAborted)
+            if crate::tasks::ends_turn_as_interrupted(&err)
                 || matches!(phase, CompactionPhase::PostTurn) =>
         {
             Err(err)
@@ -289,8 +303,9 @@ struct RemoteCompactionV2Output {
 }
 
 async fn run_remote_compaction_request_v2(
-    sess: &Session,
-    step_context: &StepContext,
+    request: &mut crate::hook_runtime::sampling::SamplingRequest,
+    sess: &Arc<Session>,
+    step_context: &Arc<StepContext>,
     prompt: &Arc<Prompt>,
     responses_metadata: &CodexResponsesMetadata,
     transport: &mut CompactionRequestTransport<'_>,
@@ -308,14 +323,25 @@ async fn run_remote_compaction_request_v2(
             // Replay the routing token without letting this request change foreground routing.
             let turn_state = Arc::new(turn_state.clone().map(OnceLock::from).unwrap_or_default());
             let http_executor = ResponsesHttpExecutor::new(&sess.services.model_client);
+            let send = http_executor.stream_responses_http(
+                &turn_state,
+                auth_owner.clone(),
+                /*event_sender*/ None,
+                prompt,
+                &settings.model_info,
+                &step_context.session_telemetry,
+                SamplingOptions {
+                    reasoning_effort: effort,
+                    reasoning_summary: settings.reasoning_summary,
+                    service_tier: settings.service_tier.clone(),
+                },
+                responses_metadata,
+                &trace,
+            );
             let stream = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Err(CodexErr::TurnAborted),
-                stream = http_executor.stream_responses_http(
-                    &turn_state, auth_owner.clone(), /*event_sender*/ None, prompt, &settings.model_info, &step_context.session_telemetry, effort,
-                    settings.reasoning_summary, settings.service_tier.clone(), responses_metadata,
-                    &trace,
-                ) => stream?,
+                stream = request.open(sess, step_context, &settings.model_info.slug, &cancellation, send) => stream?,
             };
             return collect_compaction_output(
                 sess,
@@ -334,32 +360,58 @@ async fn run_remote_compaction_request_v2(
         .stream_max_retries()
         .min(MAX_REMOTE_COMPACTION_V2_STREAM_RETRIES);
     let mut retry_state = ResponsesStreamRetryState::default();
+    let cancellation = &step_context.turn_cancellation;
+    let interrupt_request = cancellation.child_token();
+    let interrupt_at_boundary = SamplingInterrupt::enabled(turn_context);
     loop {
-        let result = match client_session
-            .stream(
-                prompt,
-                &settings.model_info,
-                &turn_context.session_telemetry,
-                sess.reasoning_effort_for_request(settings, RequestEffortUsage::Compaction)
+        let trace = InferenceTraceContext::disabled();
+        let send = client_session.open_model_response(
+            prompt,
+            &settings.model_info,
+            &turn_context.session_telemetry,
+            SamplingOptions {
+                reasoning_effort: sess
+                    .reasoning_effort_for_request(settings, RequestEffortUsage::Compaction)
                     .await,
-                settings.reasoning_summary,
-                step_context.settings.service_tier.clone(),
-                responses_metadata,
-                &InferenceTraceContext::disabled(),
+                reasoning_summary: settings.reasoning_summary,
+                service_tier: step_context.settings.service_tier.clone(),
+            },
+            responses_metadata,
+            &trace,
+        );
+        let result = match request
+            .open(
+                sess,
+                step_context,
+                &settings.model_info.slug,
+                cancellation,
+                async {
+                    if interrupt_at_boundary {
+                        SamplingInterrupt::register(sess, turn_context, &interrupt_request).await?;
+                    }
+                    send.await
+                },
             )
-            .await
+            .or_cancel(cancellation)
+            .await?
         {
             Ok(stream) => {
                 collect_compaction_output(
                     sess,
                     turn_context,
                     stream,
-                    CompactionRequestKind::Foreground,
+                    CompactionRequestKind::Foreground(cancellation),
                 )
                 .await
             }
             Err(err) => Err(err),
         };
+        if result.is_err()
+            && interrupt_at_boundary
+            && SamplingInterrupt::unregister(sess, turn_context).await
+        {
+            return Err(CodexErr::TurnAborted);
+        }
         match result {
             Ok(compaction_output) => return Ok(compaction_output),
             Err(err)
@@ -386,7 +438,7 @@ async fn run_remote_compaction_request_v2(
 async fn collect_compaction_output(
     sess: &Session,
     turn_context: &TurnContext,
-    mut stream: ResponseStream,
+    mut stream: SamplingStream,
     request_kind: CompactionRequestKind<'_>,
 ) -> CodexResult<RemoteCompactionV2Output> {
     let mut output_item_count = 0usize;
@@ -396,7 +448,9 @@ async fn collect_compaction_output(
     let mut completed_token_usage = None;
     loop {
         let event = match request_kind {
-            CompactionRequestKind::Foreground => stream.next().await,
+            CompactionRequestKind::Foreground(cancellation) => {
+                stream.next_for_turn(cancellation).await
+            }
             CompactionRequestKind::Background(cancellation) => tokio::select! {
                 biased;
                 // Charge completed usage even when cancellation arrives at the same time.
@@ -404,31 +458,40 @@ async fn collect_compaction_output(
                 _ = cancellation.cancelled() => return Err(CodexErr::TurnAborted),
             },
         };
-        let Some(event) = event else { break };
-        if let Err(err) = &event
-            && let CodexErrorDetails::ResponseIncomplete(incomplete) = err.details()
-        {
-            match request_kind {
-                CompactionRequestKind::Background(_) => {
-                    if let Some(usage) = incomplete.token_usage.as_ref() {
-                        // Match completed background requests without replacing the terminal error.
-                        let _ = sess
-                            .record_rollout_budget_usage(&turn_context.sub_id, usage)
+        let Some(SamplingEvent { event, hook_output }) = event else {
+            break;
+        };
+        let event = match event {
+            Ok(event) => event,
+            Err(err) => {
+                if let CodexErrorDetails::ResponseIncomplete(incomplete) = err.details() {
+                    match request_kind {
+                        CompactionRequestKind::Background(_) => {
+                            // Match completed background requests without replacing the terminal error.
+                            let usage = SamplingUsage {
+                                provider: incomplete.token_usage.clone(),
+                                charge: hook_output,
+                            };
+                            let _ = sess
+                                .record_rollout_budget_usage(&turn_context.sub_id, &usage)
+                                .await;
+                        }
+                        CompactionRequestKind::Foreground(_) => {
+                            sess.record_incomplete_response_usage(
+                                turn_context,
+                                &turn_context.initial_settings,
+                                incomplete,
+                                hook_output,
+                            )
                             .await;
+                            sess.send_token_count_event(turn_context).await;
+                        }
                     }
                 }
-                CompactionRequestKind::Foreground => {
-                    sess.record_incomplete_response_usage(
-                        turn_context,
-                        &turn_context.initial_settings,
-                        incomplete,
-                    )
-                    .await;
-                    sess.send_token_count_event(turn_context).await;
-                }
+                return Err(err);
             }
-        }
-        match event? {
+        };
+        match event {
             ResponseEvent::OutputItemDone(item) => {
                 output_item_count += 1;
                 if let ResponseItem::Compaction { .. } = item {
@@ -444,25 +507,25 @@ async fn collect_compaction_output(
                 usage_metadata,
                 ..
             } => {
-                match request_kind {
-                    CompactionRequestKind::Background(_) => {
-                        if let Some(usage) = token_usage.as_ref() {
-                            sess.record_rollout_budget_usage(&turn_context.sub_id, usage)
-                                .await?;
-                        }
-                    }
-                    CompactionRequestKind::Foreground => {
-                        sess.record_observed_response_completed(
-                            turn_context,
-                            &response_id,
-                            token_usage.as_ref(),
-                            usage_metadata.as_ref(),
-                        )
-                        .await;
-                    }
+                let usage = SamplingUsage {
+                    provider: token_usage,
+                    charge: hook_output,
+                };
+                if matches!(request_kind, CompactionRequestKind::Foreground(_)) {
+                    sess.record_observed_response_completed(
+                        turn_context,
+                        &response_id,
+                        usage.provider.as_ref(),
+                        usage_metadata.as_ref(),
+                    )
+                    .await;
                 }
+                // Both callers consumed this response. Whether it contains an
+                // installable summary is a separate decision below.
+                sess.record_rollout_budget_usage(&turn_context.sub_id, &usage)
+                    .await?;
                 completed_response_id = Some(response_id);
-                completed_token_usage = token_usage;
+                completed_token_usage = usage.provider;
                 break;
             }
             _ => {}
@@ -495,6 +558,7 @@ fn build_v2_compacted_history(
     prompt_input: Vec<ResponseItem>,
     prompt_input_metadata: Vec<Option<CodexHarnessMetadata>>,
     compaction_output: ResponseItem,
+    quote_guardian_replies: bool,
     features: &Features,
     image_budget: RetainedImageBudget,
     audio_durations: &FileAudioDurations,
@@ -513,9 +577,10 @@ fn build_v2_compacted_history(
     let retained = select_retained_items(
         &prompt_input,
         |item| {
-            is_retained_for_remote_compaction_v2(item, features)
+            is_retained_for_remote_compaction_v2(item, features, quote_guardian_replies)
                 || pending_sequence.is_some_and(|first| is_retained_pending_mail(item, first))
         },
+        ResponseItemEnvelope::is_always_retained,
         RETAINED_MESSAGE_TOKEN_BUDGET,
         image_budget,
         audio_durations,
@@ -538,14 +603,20 @@ fn build_v2_compacted_history(
     (retained, retained_image_count)
 }
 
+/// Select pins for the destination, plus configured client items on a window reset.
 pub(crate) fn retained_client_items(
     items: &[ResponseItemEnvelope],
     audio_durations: &FileAudioDurations,
-    should_retain: impl Fn(&ResponseItemEnvelope) -> bool,
+    is_pinned: fn(&ResponseItemEnvelope) -> bool,
+    window_features: Option<&Features>,
 ) -> BTreeMap<usize, ResponseItemEnvelope> {
     select_retained_items(
         items,
-        should_retain,
+        |item| {
+            is_pinned(item)
+                || window_features.is_some_and(|features| should_retain_client_item(item, features))
+        },
+        is_pinned,
         RETAINED_MESSAGE_TOKEN_BUDGET,
         RetainedImageBudget::Disabled,
         audio_durations,
@@ -571,6 +642,7 @@ pub(crate) fn should_retain_client_item(item: &ResponseItemEnvelope, features: &
 fn is_retained_for_remote_compaction_v2(
     envelope: &ResponseItemEnvelope,
     features: &Features,
+    quote_guardian_replies: bool,
 ) -> bool {
     if should_retain_client_item(envelope, features) {
         return true;
@@ -597,8 +669,11 @@ fn is_retained_for_remote_compaction_v2(
             Some(AgentMessageInputContent::InputText { text })
                 if text.starts_with("Message Type: FINAL_ANSWER\n")
         );
-        return !is_descendant_progress
-            && !is_completion
+        // Guardian's copy is transcript evidence. Retain it whole within both
+        // the per-message cap and the shared window budget.
+        let quoted_reply = quote_guardian_replies
+            && codex_guardian_context::is_encrypted_subagent_reply(author, recipient, content);
+        return (quoted_reply || (!is_descendant_progress && !is_completion))
             && estimate_item_token_count(item) <= MAX_RETAINED_AGENT_MESSAGE_TOKENS;
     }
 
@@ -653,31 +728,47 @@ fn truncate_retained_messages(
     image_budget: RetainedImageBudget,
     audio_durations: &FileAudioDurations,
 ) -> Vec<ResponseItemEnvelope> {
-    select_retained_items(&items, |_| true, max_tokens, image_budget, audio_durations)
-        .into_values()
-        .collect()
+    select_retained_items(
+        &items,
+        |_| true,
+        ResponseItemEnvelope::is_always_retained,
+        max_tokens,
+        image_budget,
+        audio_durations,
+    )
+    .into_values()
+    .collect()
 }
 
-/// Select newest first, then return the items at their original positions.
+/// Keep explicit pins whole, spend the carryover budget newest first, and restore source order.
 fn select_retained_items(
     items: &[ResponseItemEnvelope],
     should_retain: impl Fn(&ResponseItemEnvelope) -> bool,
+    is_pinned: fn(&ResponseItemEnvelope) -> bool,
     max_tokens: usize,
     image_budget: RetainedImageBudget,
     audio_durations: &FileAudioDurations,
 ) -> BTreeMap<usize, ResponseItemEnvelope> {
     let mut remaining = max_tokens;
     let mut selected = BTreeMap::new();
-    for group in newest_history_item_groups(items) {
+    for group in newest_history_item_groups(items, is_pinned) {
+        if is_pinned(group.source)
+            && group.source.has_explicit_retention_pin()
+            && should_retain(group.source)
+        {
+            group.keep(&mut selected, group.source.clone());
+        }
+    }
+    for group in newest_history_item_groups(items, is_pinned) {
         if remaining == 0 {
             break;
         }
-        if !should_retain(group.source) {
+        if selected.contains_key(&group.source_position) || !should_retain(group.source) {
             continue;
         }
 
         let charge_full_item =
-            group.source.is_always_retained() || is_client_authored_developer_message(group.source);
+            is_pinned(group.source) || is_client_authored_developer_message(group.source);
         let image_budget = if charge_full_item {
             RetainedImageBudget::Disabled
         } else {
@@ -700,7 +791,7 @@ fn select_retained_items(
             )
             .max(1)
         });
-        // Explicitly retained items and client developer messages also pay for their media.
+        // Feature-retained client items pay for their media.
         let content_tokens =
             retained_message_token_count(&group.source.item, image_budget, audio_durations);
         let source_tokens = if charge_full_item {
@@ -721,7 +812,7 @@ fn select_retained_items(
             remaining = remaining.saturating_sub(token_count);
             group.source.clone()
         } else if is_retained_tool_output(group.source)
-            || (group.source.is_always_retained()
+            || (is_pinned(group.source)
                 && !matches!(group.source.item, ResponseItem::Message { .. }))
         {
             // Structured items such as tool results must stay whole.
@@ -931,6 +1022,7 @@ mod tests {
             input,
             metadata,
             output,
+            /*quote_guardian_replies*/ false,
             &Features::with_defaults(),
             RetainedImageBudget::Disabled,
             &FileAudioDurations::default(),
@@ -956,30 +1048,28 @@ mod tests {
         ))
     }
 
-    fn response_stream(events: Vec<CodexResult<ResponseEvent>>) -> ResponseStream {
+    fn response_stream(events: Vec<impl Into<SamplingEvent>>) -> SamplingStream {
         let (tx_event, rx_event) = mpsc::channel(events.len().max(1));
         for event in events {
             tx_event
-                .try_send(event)
+                .try_send(event.into())
                 .expect("response stream test channel should have capacity");
         }
         drop(tx_event);
-        ResponseStream {
+        SamplingStream {
             routing_affinity: None,
             rx_event,
             interrupt: None,
             consumer_dropped: CancellationToken::new(),
+            settlement_started: Default::default(),
         }
     }
 
     #[test]
     fn build_v2_compacted_history_filters_to_installed_retention_shape() {
-        let hook = codex_protocol::items::build_hook_prompt_message(
-            &[codex_protocol::items::HookPromptFragment::from_single_hook(
-                "hook", "hook-run",
-            )],
-            &codex_protocol_test_support::uuid_v7_item_id_generator_for_test(),
-        )
+        let hook = codex_protocol::items::build_hook_prompt_message(&[
+            codex_protocol::items::HookPromptFragment::from_single_hook("hook", "hook-run"),
+        ])
         .expect("hook prompt");
         let input = vec![
             message("developer", "dev", /*phase*/ None),
@@ -1061,6 +1151,7 @@ mod tests {
                     None,
                 ],
                 output.clone(),
+                /*quote_guardian_replies*/ false,
                 &features,
                 RetainedImageBudget::Disabled,
                 &FileAudioDurations::default(),
@@ -1092,6 +1183,44 @@ mod tests {
                 );
             }
             assert_eq!(history, expected);
+        }
+    }
+
+    #[test]
+    fn explicit_pins_survive_an_exhausted_budget_only_in_their_destination() {
+        use codex_protocol::turn_input::InjectedResponseItem;
+        use codex_protocol::turn_input::ItemRetention;
+
+        let pin = |text, retention| {
+            ResponseItemEnvelope::from(InjectedResponseItem {
+                item: message("developer", text, /*phase*/ None),
+                retention,
+            })
+        };
+        let shared = pin("shared", ItemRetention::Always);
+        let thread = pin("thread", ItemRetention::AlwaysInThread);
+        let child = pin("child", ItemRetention::AlwaysInChildren);
+        let mut configured = pin("feature-retained developer log", ItemRetention::Unspecified);
+        configured
+            .metadata
+            .get_or_insert_default()
+            .retain_across_windows = Some(true);
+        let items = [shared.clone(), thread.clone(), child.clone(), configured];
+        let in_child: fn(&ResponseItemEnvelope) -> bool =
+            |item| item.child_retention() == Some(true);
+        for (destination, expected) in [
+            (in_child, [shared.clone(), child]),
+            (ResponseItemEnvelope::is_always_retained, [shared, thread]),
+        ] {
+            let selected = select_retained_items(
+                &items,
+                destination,
+                destination,
+                /*max_tokens*/ 0,
+                RetainedImageBudget::Disabled,
+                &FileAudioDurations::default(),
+            );
+            assert_eq!(selected.into_values().collect::<Vec<_>>(), expected);
         }
     }
 
@@ -1384,24 +1513,33 @@ mod tests {
         assert_eq!(truncated, vec![newest]);
     }
 
+    #[test_case::test_case(false; "turn interrupt discards queued incomplete usage")]
+    #[test_case::test_case(true; "session shutdown preserves queued incomplete usage without foreground updates")]
     #[tokio::test]
-    async fn collect_background_incomplete_does_not_publish_foreground_usage() {
+    async fn collect_queued_incomplete_usage_on_cancellation(background: bool) {
         let usage = TokenUsage {
             input_tokens: 100,
             output_tokens: 20,
             total_tokens: 120,
             ..Default::default()
         };
-        let stream = response_stream(vec![Err(CodexErr::new(
-            CodexErrorDetails::ResponseIncomplete(Box::new(
-                codex_protocol::error::ResponseIncompleteError {
+        let stream = response_stream(vec![SamplingEvent {
+            event: Err(CodexErr::new(CodexErrorDetails::ResponseIncomplete(
+                Box::new(codex_protocol::error::ResponseIncompleteError {
                     partial_output: vec![],
                     reason: "max_output_tokens".to_string(),
                     response_id: Some("resp-background".to_string()),
                     token_usage: Some(usage.clone()),
+                }),
+            ))),
+            hook_output: crate::client_common::SamplingCharge {
+                hooks: codex_hooks::ModelRequestHookOutcome {
+                    charge: codex_hooks::HookCharge::Units(3.0),
+                    invalid_price: Some("negative sibling price".into()),
                 },
-            )),
-        ))]);
+                ..Default::default()
+            },
+        }]);
         let (mut sess, turn_context, rx) =
             crate::session::tests::make_session_and_context_with_rx().await;
         let accounting = Arc::new(UsageRecorder {
@@ -1416,60 +1554,113 @@ mod tests {
             &sess,
             &turn_context,
             stream,
-            CompactionRequestKind::Background(&cancellation),
+            if background {
+                CompactionRequestKind::Background(&cancellation)
+            } else {
+                CompactionRequestKind::Foreground(&cancellation)
+            },
         )
         .await;
 
-        assert!(matches!(result, Err(ref err)
-            if matches!(err.details(), CodexErrorDetails::ResponseIncomplete(_))));
         assert_eq!(sess.token_usage_info().await, None);
         assert!(rx.is_empty());
+        if !background {
+            assert!(
+                matches!(result, Err(ref err) if matches!(err.details(), CodexErrorDetails::TurnAborted))
+            );
+            assert!(!sess.work_budget().is_exhausted());
+            assert!(accounting.reports.lock().unwrap().is_empty());
+            return;
+        }
+        assert!(matches!(result, Err(ref err)
+            if matches!(err.details(), CodexErrorDetails::ResponseIncomplete(_))));
+        assert!(sess.work_budget().is_exhausted());
         assert_eq!(
             *accounting.reports.lock().unwrap(),
             vec![AgentUsageReport {
                 thread_id: sess.thread_id(),
                 turn_id: turn_context.sub_id.clone(),
-                usage,
+                usage: Some(usage),
+                additional_budget_units: 3.0,
             }]
         );
     }
 
+    #[test_case::test_case(false, false, false, None; "foreground bills a complete response even without a summary")]
+    #[test_case::test_case(true, false, false, None; "background bills a complete response even without a summary")]
+    #[test_case::test_case(false, true, false, None; "turn interrupt discards a queued complete response")]
+    #[test_case::test_case(true, true, false, None; "session shutdown bills a queued complete response even without a summary")]
+    #[test_case::test_case(false, false, true, None; "a malformed sibling is still reported when valid spending exhausts the account")]
     #[tokio::test]
-    async fn background_compaction_charges_usage_even_if_output_is_missing() {
-        let (mut sess, turn, _) = crate::session::tests::make_session_and_context_with_rx().await;
+    async fn collect_queued_complete_response(
+        background: bool,
+        interrupted: bool,
+        bad_sibling: bool,
+        host_total: Option<f64>,
+    ) {
+        let (mut sess, turn, _events) =
+            crate::session::tests::make_session_and_context_with_rx().await;
         let accounting = Arc::new(UsageRecorder {
             reports: Mutex::new(Vec::new()),
-            decision: UsageAccountingDecision::Continue,
+            decision: if bad_sibling || host_total.is_some() {
+                UsageAccountingDecision::Exhausted
+            } else {
+                UsageAccountingDecision::Continue
+            },
         });
         accounting.install(&mut sess);
-        let usage = TokenUsage {
+        let provider_usage = interrupted.then(|| TokenUsage {
             output_tokens: 42,
             ..Default::default()
+        });
+        let stream = response_stream(vec![SamplingEvent {
+            event: Ok(ResponseEvent::Completed {
+                response_id: "resp-compact".into(),
+                token_usage: provider_usage.clone(),
+                usage_metadata: None,
+                reasoning_removals: None,
+                end_turn: Some(true),
+            }),
+            hook_output: crate::client_common::SamplingCharge {
+                hooks: codex_hooks::ModelRequestHookOutcome {
+                    charge: codex_hooks::HookCharge::Units(42.0),
+                    invalid_price: bad_sibling.then(|| "negative sibling price".into()),
+                },
+                ..Default::default()
+            },
+        }]);
+        let cancellation = CancellationToken::new();
+        if interrupted {
+            cancellation.cancel();
+        }
+        let kind = if background {
+            CompactionRequestKind::Background(&cancellation)
+        } else {
+            CompactionRequestKind::Foreground(&cancellation)
         };
-        let stream = response_stream(vec![Ok(ResponseEvent::Completed {
-            response_id: "resp-compact".into(),
-            token_usage: Some(usage.clone()),
-            usage_metadata: None,
-            reasoning_removals: None,
-            end_turn: Some(true),
-        })]);
-        let result = collect_compaction_output(
-            &sess,
-            &turn,
-            stream,
-            CompactionRequestKind::Background(&CancellationToken::new()),
-        )
-        .await;
-
-        assert!(
-            matches!(result, Err(error) if matches!(error.details(), CodexErrorDetails::Fatal(_)))
-        );
+        let result = collect_compaction_output(&sess, &turn, stream, kind).await;
+        let error = result.err().expect("no installable summary");
+        if interrupted && !background {
+            assert!(matches!(error.details(), CodexErrorDetails::TurnAborted));
+            assert!(accounting.reports.lock().unwrap().is_empty());
+            return;
+        }
+        if bad_sibling {
+            assert!(
+                matches!(error.details(), CodexErrorDetails::UsageAccountingFailed(message) if message.contains("negative sibling price"))
+            );
+        } else {
+            assert!(
+                matches!(error.details(), CodexErrorDetails::Fatal(message) if message.contains("exactly one compaction output"))
+            );
+        }
         assert_eq!(
             *accounting.reports.lock().unwrap(),
             [AgentUsageReport {
                 thread_id: sess.thread_id(),
                 turn_id: turn.sub_id.clone(),
-                usage,
+                usage: provider_usage,
+                additional_budget_units: 42.0,
             }]
         );
     }
@@ -1514,7 +1705,7 @@ mod tests {
             &sess,
             &turn_context,
             stream,
-            CompactionRequestKind::Foreground,
+            CompactionRequestKind::Foreground(&CancellationToken::new()),
         )
         .await
         .expect("compaction should be collected");

@@ -66,6 +66,7 @@ async fn prepare_spawn_inputs(
     }
     let exec_policy = inherited_exec_policy_for_parent(parent, &config).await;
     let mut thread_options = StartThreadOptions {
+        request_country: options.request_country,
         session_source: Some(source),
         thread_source: Some(ThreadSource::Subagent),
         initial_history,
@@ -89,6 +90,7 @@ async fn prepare_spawn_inputs(
     thread_options.inherited_environments = options.environments;
     let client_metadata = parent.session.app_server_client_metadata().await;
     let inheritance = PreparedChildInheritance {
+        spawn_service_tier: options.service_tier,
         instructions,
         exec_policy,
         originator: parent.session.originator().await,

@@ -237,6 +237,14 @@
           ],
           "description": "Approval mode for this tool."
         },
+        "approvals_reviewer": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ApprovalsReviewer"
+            }
+          ],
+          "description": "Reviewer for this tool's approval prompts, overriding link-level and app-level settings."
+        },
         "enabled": {
           "description": "Whether this tool is enabled. `Some(true)` explicitly allows this tool.",
           "type": "boolean"
@@ -926,6 +934,9 @@
             "code_mode_interrupt": {
               "type": "boolean"
             },
+            "code_mode_mcp_result_dedup": {
+              "type": "boolean"
+            },
             "code_mode_only": {
               "type": "boolean"
             },
@@ -959,6 +970,9 @@
             "command_sessions_world_state": {
               "type": "boolean"
             },
+            "compact_filesystem_context": {
+              "type": "boolean"
+            },
             "compaction_image_budget": {
               "type": "boolean"
             },
@@ -966,6 +980,9 @@
               "type": "boolean"
             },
             "concurrent_reasoning_summaries": {
+              "type": "boolean"
+            },
+            "connector_tool_result_passthrough": {
               "type": "boolean"
             },
             "connectors": {
@@ -992,10 +1009,16 @@
             "daemon_auto_start": {
               "type": "boolean"
             },
+            "daemon_updates": {
+              "type": "boolean"
+            },
             "daybreak_program_propagation": {
               "type": "boolean"
             },
             "default_mode_request_user_input": {
+              "type": "boolean"
+            },
+            "defer_image_generation": {
               "type": "boolean"
             },
             "defer_mailbox_preemption": {
@@ -1079,7 +1102,13 @@
             "guardian_include_additional_context": {
               "type": "boolean"
             },
+            "guardian_native_action_framing": {
+              "type": "boolean"
+            },
             "guardian_native_multi_agent_history": {
+              "type": "boolean"
+            },
+            "guardian_nested_approval_context": {
               "type": "boolean"
             },
             "guardian_node_repl_transcript_images": {
@@ -1107,9 +1136,6 @@
               "$ref": "#/definitions/FeatureToml_for_GuardianV3ConfigToml"
             },
             "hooks": {
-              "type": "boolean"
-            },
-            "hosted_search_policy": {
               "type": "boolean"
             },
             "image_detail_original": {
@@ -1247,6 +1273,9 @@
             "output_token_replay": {
               "type": "boolean"
             },
+            "per_environment_context": {
+              "type": "boolean"
+            },
             "personality": {
               "type": "boolean"
             },
@@ -1278,6 +1307,9 @@
               "type": "boolean"
             },
             "realtime_conversation": {
+              "type": "boolean"
+            },
+            "realtime_frames_local": {
               "type": "boolean"
             },
             "reasoning_effort_override": {
@@ -1319,6 +1351,9 @@
             "responses_websockets_v2": {
               "type": "boolean"
             },
+            "restored_history_prewarm": {
+              "type": "boolean"
+            },
             "retain_client_developer_messages": {
               "type": "boolean"
             },
@@ -1347,7 +1382,7 @@
               "type": "boolean"
             },
             "send_message_to_user_async": {
-              "type": "boolean"
+              "$ref": "#/definitions/FeatureToml_for_SendMessageToUserAsyncConfigToml"
             },
             "shell_snapshot": {
               "type": "boolean"
@@ -1389,6 +1424,9 @@
               "type": "boolean"
             },
             "standalone_web_search": {
+              "type": "boolean"
+            },
+            "statsig_gates": {
               "type": "boolean"
             },
             "steer": {
@@ -1490,6 +1528,9 @@
             "use_xaa": {
               "type": "boolean"
             },
+            "utc_environment_date": {
+              "type": "boolean"
+            },
             "view_image": {
               "type": "boolean"
             },
@@ -1500,6 +1541,9 @@
               "type": "boolean"
             },
             "web_search_cached": {
+              "type": "boolean"
+            },
+            "web_search_indexed_default": {
               "type": "boolean"
             },
             "web_search_request": {
@@ -1690,6 +1734,11 @@
       "required": [
         "command"
       ],
+      "type": "object"
+    },
+    "CredentialPermissionsToml": {
+      "additionalProperties": false,
+      "description": "In `requirements.toml`, `[permissions.credentials]` sets shared credential policy and `[permissions.<profile>.credentials]` sets policy for a named profile. Omit the shared table until it contains a supported policy setting. In `config.toml`, credentials use the named-profile form alongside filesystem and network.",
       "type": "object"
     },
     "CredentialProviderConfig": {
@@ -1958,6 +2007,16 @@
         },
         {
           "$ref": "#/definitions/RuntimeAgentInstancesConfigToml"
+        }
+      ]
+    },
+    "FeatureToml_for_SendMessageToUserAsyncConfigToml": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/definitions/SendMessageToUserAsyncConfigToml"
         }
       ]
     },
@@ -2480,6 +2539,58 @@
       "properties": {
         "enabled": {
           "type": "boolean"
+        },
+        "housekeeper": {
+          "$ref": "#/definitions/GuardianV3HousekeeperConfigToml"
+        },
+        "max_instruction_tokens": {
+          "description": "Maximum estimated tokens per custom routing or retrieval prompt. Unset means uncapped. Ignored in project config.",
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "message_board_in_memory": {
+          "description": "Defaults to true for shadow boards and false for live boards. False disables shadow reviews.",
+          "type": "boolean"
+        },
+        "reviewer": {
+          "$ref": "#/definitions/GuardianV3ReviewerConfigToml"
+        },
+        "shadow_board_limit_mib": {
+          "description": "Maximum evidence per root shadow board in MiB. Defaults to 32. Ignored in project config.",
+          "format": "uint32",
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "shadow_enabled": {
+          "description": "Run shadow reviews alongside Guardian V2 without changing approval decisions. Ignored in project config.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "GuardianV3HousekeeperConfigToml": {
+      "additionalProperties": false,
+      "properties": {
+        "batch_timeout_ms": {
+          "description": "Time budget for routing one batch, in milliseconds. Defaults to 90,000.",
+          "format": "uint32",
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "routing_instructions": {
+          "description": "Guidance for grouping originals into channels and describing their topics. Ignored in project config.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "GuardianV3ReviewerConfigToml": {
+      "additionalProperties": false,
+      "properties": {
+        "retrieval_instructions": {
+          "description": "Guidance for searching the Guardian board and managing channel subscriptions. Ignored in project config.",
+          "type": "string"
         }
       },
       "type": "object"
@@ -2525,6 +2636,13 @@
         }
       ]
     },
+    "HookFailurePolicy": {
+      "enum": [
+        "continue",
+        "block"
+      ],
+      "type": "string"
+    },
     "HookHandlerConfig": {
       "oneOf": [
         {
@@ -2545,6 +2663,14 @@
             "commandWindows": {
               "default": null,
               "type": "string"
+            },
+            "onFailure": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/HookFailurePolicy"
+                }
+              ],
+              "description": "Failure policy for synchronous hooks that support blocking. Defaults to continue; block applies the event's blocking behavior on failure."
             },
             "statusMessage": {
               "default": null,
@@ -2571,10 +2697,25 @@
         },
         {
           "properties": {
+            "additionalContextLimit": {
+              "description": "Approximate token threshold for spilling plaintext `additionalContext` to disk. Defaults to 2,500. For MCP hooks, `0` and values above 10,000 trigger a warning and use 10,000. Command hooks can disable spilling with `0` or set a higher threshold. The MCP ceiling mirrors the current default tool-output budget and may change in the future. Encrypted hook output has a separate byte limit.",
+              "format": "uint",
+              "maximum": 10000.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
             "input": {
               "additionalProperties": true,
               "default": {},
               "type": "object"
+            },
+            "onFailure": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/HookFailurePolicy"
+                }
+              ],
+              "description": "Failure policy for MCP hooks that support blocking. Defaults to continue; block applies the event's blocking behavior on failure."
             },
             "server": {
               "type": "string"
@@ -2891,7 +3032,7 @@
           "type": "string"
         },
         {
-          "description": "Exchange an enterprise IdP refresh token for resource-specific authorization. Alternate credentials and ordinary OAuth fallback are not permitted.",
+          "description": "Exchange an enterprise IdP refresh token or, if none was issued, a current ID token for resource-specific authorization. Alternate credentials and ordinary OAuth fallback are not permitted.",
           "enum": [
             "ema_auth"
           ],
@@ -3411,7 +3552,15 @@
           "description": "Exposes `model` and `reasoning_effort` on the multi-agent v2 spawn tool and adds corresponding guidance to root and subagent usage hints.",
           "type": "boolean"
         },
+        "expose_spawn_agent_service_tier": {
+          "description": "Allow V1 and V2 `spawn_agent` to select a `service_tier` for one child. Defaults to false.",
+          "type": "boolean"
+        },
         "hide_spawn_agent_metadata": {
+          "type": "boolean"
+        },
+        "interrupt_at_item_boundary": {
+          "description": "Let a subagent finish its current output item while cancelling tools immediately.",
           "type": "boolean"
         },
         "max_concurrent_threads_per_session": {
@@ -3706,6 +3855,10 @@
         "socks_url": {
           "type": "string"
         },
+        "transparent_tcp": {
+          "description": "Route outbound TCP from managed Linux sandbox commands through the managed SOCKS5 proxy.",
+          "type": "boolean"
+        },
         "unix_sockets": {
           "additionalProperties": {
             "$ref": "#/definitions/NetworkProxyUnixSocketPermissionToml"
@@ -3775,6 +3928,10 @@
         },
         "socks_url": {
           "type": "string"
+        },
+        "transparent_tcp": {
+          "description": "Route outbound TCP from managed Linux sandbox commands through the managed SOCKS5 proxy.",
+          "type": "boolean"
         },
         "unix_sockets": {
           "$ref": "#/definitions/NetworkUnixSocketPermissionsToml"
@@ -4176,6 +4333,9 @@
     "PermissionProfileToml": {
       "additionalProperties": false,
       "properties": {
+        "credentials": {
+          "$ref": "#/definitions/CredentialPermissionsToml"
+        },
         "description": {
           "type": "string"
         },
@@ -4599,9 +4759,6 @@
         },
         "version": {
           "$ref": "#/definitions/RealtimeConversationVersion"
-        },
-        "voice": {
-          "$ref": "#/definitions/RealtimeVoice"
         }
       },
       "type": "object"
@@ -4610,46 +4767,6 @@
       "enum": [
         "webrtc",
         "websocket"
-      ],
-      "type": "string"
-    },
-    "RealtimeVoice": {
-      "enum": [
-        "alloy",
-        "arbor",
-        "ash",
-        "aube",
-        "ballad",
-        "breeze",
-        "bubbie",
-        "cedar",
-        "coral",
-        "cove",
-        "echo",
-        "ember",
-        "haetsal",
-        "hanul",
-        "himari",
-        "juniper",
-        "leher",
-        "maple",
-        "marin",
-        "miko",
-        "neer",
-        "porto",
-        "rindo",
-        "rio",
-        "rivage",
-        "sage",
-        "selva",
-        "shimmer",
-        "sol",
-        "sonna",
-        "spruce",
-        "tinta",
-        "vale",
-        "verse",
-        "viola"
       ],
       "type": "string"
     },
@@ -4725,6 +4842,38 @@
       ],
       "type": "object"
     },
+    "ResponseProcessMode": {
+      "oneOf": [
+        {
+          "description": "Process items as they arrive. A tool can start before its response is complete.",
+          "enum": [
+            "streaming"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Process buffered items in order after the response completes, synchronous post-hooks finish, and any budget charges are posted.",
+          "enum": [
+            "after_complete_response"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "ResponsesToml": {
+      "additionalProperties": false,
+      "properties": {
+        "process_mode": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ResponseProcessMode"
+            }
+          ],
+          "description": "When to process response items, including text and tool calls. Defaults to `streaming`."
+        }
+      },
+      "type": "object"
+    },
     "ResumeCwdMode": {
       "description": "Working directory to use when resuming or forking a session.",
       "oneOf": [
@@ -4780,7 +4929,14 @@
           "description": "Stop when the shared budget is exhausted. Defaults to true.",
           "type": "boolean"
         },
+        "limit_budget": {
+          "description": "Positive, finite allowance in budget units. Set either limit_tokens or limit_budget. Spending exactly this amount is allowed.",
+          "exclusiveMinimum": 0.0,
+          "format": "double",
+          "type": "number"
+        },
         "limit_tokens": {
+          "description": "Positive whole-token allowance. Set either limit_tokens or limit_budget.",
           "format": "int64",
           "minimum": 1.0,
           "type": "integer"
@@ -4789,6 +4945,10 @@
           "format": "double",
           "minimum": 0.0,
           "type": "number"
+        },
+        "reminder_at_context_start": {
+          "description": "Restate the balance when a thread starts or its context is compacted. Defaults to true. Set false with an empty threshold list for no budget reminders.",
+          "type": "boolean"
         },
         "reminder_at_remaining_tokens": {
           "description": "Remaining weighted-token values that trigger reminders when crossed.",
@@ -4802,6 +4962,25 @@
           "format": "double",
           "minimum": 0.0,
           "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "RolloutTraceToml": {
+      "additionalProperties": false,
+      "description": "Storage budgets for one native rollout trace, shared by the root and its children.",
+      "properties": {
+        "max_bytes": {
+          "description": "Maximum bytes for the manifest, event log, and compressed payload shards. Defaults to 256 MiB.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "max_payload_bytes": {
+          "description": "Maximum uncompressed bytes retained per new body or separated value. Defaults to 64 MiB.",
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -4865,6 +5044,25 @@
             "$ref": "#/definitions/AbsolutePathBuf"
           },
           "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "SendMessageToUserAsyncConfigToml": {
+      "additionalProperties": false,
+      "description": "Controls which agents can send async user messages and how they call the tool.",
+      "properties": {
+        "direct_only": {
+          "description": "Keep async user messages top-level only (default). Set to false to follow the session's tool mode.",
+          "type": "boolean"
+        },
+        "root_agent": {
+          "description": "Sets the root agent's feature flag, just like the plain boolean shorthand. The model catalog can still enable the tool for the root when this is false.",
+          "type": "boolean"
+        },
+        "subagents": {
+          "description": "Allow spawned subagents to use the tool independently of `root_agent` and the model catalog. Defaults to false.",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -5257,14 +5455,6 @@
     "ToolsToml": {
       "additionalProperties": false,
       "properties": {
-        "client_search_provider": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/WebSearchProvider"
-            }
-          ],
-          "description": "Client provider preference when the model does not select a provider."
-        },
         "experimental_request_user_input": {
           "$ref": "#/definitions/ExperimentalRequestUserInput"
         },
@@ -5342,8 +5532,8 @@
           "type": "boolean"
         },
         "collapse_turn_details": {
-          "default": false,
-          "description": "Summarize tool calls and collapse completed turns in the full-screen transcript. Defaults to `false`.",
+          "default": true,
+          "description": "Summarize tool calls and collapse completed turns in the full-screen transcript. Defaults to `true`.",
           "type": "boolean"
         },
         "copy_on_select": {
@@ -5410,6 +5600,8 @@
               "hide": null,
               "new_task": null,
               "new_worktree": null,
+              "next_group": null,
+              "previous_group": null,
               "rename": null,
               "resume": null,
               "search": null,
@@ -5444,8 +5636,10 @@
               "history_search_next": null,
               "history_search_previous": null,
               "queue": null,
+              "redo": null,
               "submit": null,
-              "toggle_shortcuts": null
+              "toggle_shortcuts": null,
+              "undo": null
             },
             "editor": {
               "delete_backward": null,
@@ -5468,6 +5662,7 @@
             },
             "global": {
               "change_host": null,
+              "choose_cloud_environment": null,
               "clear_terminal": null,
               "close_sidebar_tab": null,
               "copy": null,
@@ -5846,6 +6041,22 @@
           ],
           "description": "Open a new session in a worktree from the project default branch."
         },
+        "next_group": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Select the first task in the next group."
+        },
+        "previous_group": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Select the first task in the previous group."
+        },
         "rename": {
           "allOf": [
             {
@@ -6091,6 +6302,14 @@
           ],
           "description": "Queue the current composer draft while a task is running."
         },
+        "redo": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Redo an undone composer edit."
+        },
         "submit": {
           "allOf": [
             {
@@ -6106,6 +6325,14 @@
             }
           ],
           "description": "Toggle the composer shortcut overlay."
+        },
+        "undo": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Undo the last edit to the composer draft."
         }
       },
       "type": "object"
@@ -6301,6 +6528,14 @@
             }
           ],
           "description": "Change where a new conversation runs."
+        },
+        "choose_cloud_environment": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Choose a saved environment for a new Cloud conversation."
         },
         "clear_terminal": {
           "allOf": [
@@ -6578,6 +6813,8 @@
             "hide": null,
             "new_task": null,
             "new_worktree": null,
+            "next_group": null,
+            "previous_group": null,
             "rename": null,
             "resume": null,
             "search": null,
@@ -6633,8 +6870,10 @@
             "history_search_next": null,
             "history_search_previous": null,
             "queue": null,
+            "redo": null,
             "submit": null,
-            "toggle_shortcuts": null
+            "toggle_shortcuts": null,
+            "undo": null
           }
         },
         "editor": {
@@ -6671,6 +6910,7 @@
           ],
           "default": {
             "change_host": null,
+            "choose_cloud_environment": null,
             "clear_terminal": null,
             "close_sidebar_tab": null,
             "copy": null,
@@ -7742,14 +7982,6 @@
       ],
       "type": "string"
     },
-    "WebSearchProvider": {
-      "description": "Provider preference selected by the resolved model catalog entry.",
-      "enum": [
-        "standalone",
-        "search_mcp"
-      ],
-      "type": "string"
-    },
     "WebSearchToolConfig": {
       "additionalProperties": false,
       "properties": {
@@ -8102,6 +8334,9 @@
         "code_mode_interrupt": {
           "type": "boolean"
         },
+        "code_mode_mcp_result_dedup": {
+          "type": "boolean"
+        },
         "code_mode_only": {
           "type": "boolean"
         },
@@ -8135,6 +8370,9 @@
         "command_sessions_world_state": {
           "type": "boolean"
         },
+        "compact_filesystem_context": {
+          "type": "boolean"
+        },
         "compaction_image_budget": {
           "type": "boolean"
         },
@@ -8142,6 +8380,9 @@
           "type": "boolean"
         },
         "concurrent_reasoning_summaries": {
+          "type": "boolean"
+        },
+        "connector_tool_result_passthrough": {
           "type": "boolean"
         },
         "connectors": {
@@ -8168,10 +8409,16 @@
         "daemon_auto_start": {
           "type": "boolean"
         },
+        "daemon_updates": {
+          "type": "boolean"
+        },
         "daybreak_program_propagation": {
           "type": "boolean"
         },
         "default_mode_request_user_input": {
+          "type": "boolean"
+        },
+        "defer_image_generation": {
           "type": "boolean"
         },
         "defer_mailbox_preemption": {
@@ -8255,7 +8502,13 @@
         "guardian_include_additional_context": {
           "type": "boolean"
         },
+        "guardian_native_action_framing": {
+          "type": "boolean"
+        },
         "guardian_native_multi_agent_history": {
+          "type": "boolean"
+        },
+        "guardian_nested_approval_context": {
           "type": "boolean"
         },
         "guardian_node_repl_transcript_images": {
@@ -8283,9 +8536,6 @@
           "$ref": "#/definitions/FeatureToml_for_GuardianV3ConfigToml"
         },
         "hooks": {
-          "type": "boolean"
-        },
-        "hosted_search_policy": {
           "type": "boolean"
         },
         "image_detail_original": {
@@ -8423,6 +8673,9 @@
         "output_token_replay": {
           "type": "boolean"
         },
+        "per_environment_context": {
+          "type": "boolean"
+        },
         "personality": {
           "type": "boolean"
         },
@@ -8454,6 +8707,9 @@
           "type": "boolean"
         },
         "realtime_conversation": {
+          "type": "boolean"
+        },
+        "realtime_frames_local": {
           "type": "boolean"
         },
         "reasoning_effort_override": {
@@ -8495,6 +8751,9 @@
         "responses_websockets_v2": {
           "type": "boolean"
         },
+        "restored_history_prewarm": {
+          "type": "boolean"
+        },
         "retain_client_developer_messages": {
           "type": "boolean"
         },
@@ -8523,7 +8782,7 @@
           "type": "boolean"
         },
         "send_message_to_user_async": {
-          "type": "boolean"
+          "$ref": "#/definitions/FeatureToml_for_SendMessageToUserAsyncConfigToml"
         },
         "shell_snapshot": {
           "type": "boolean"
@@ -8565,6 +8824,9 @@
           "type": "boolean"
         },
         "standalone_web_search": {
+          "type": "boolean"
+        },
+        "statsig_gates": {
           "type": "boolean"
         },
         "steer": {
@@ -8666,6 +8928,9 @@
         "use_xaa": {
           "type": "boolean"
         },
+        "utc_environment_date": {
+          "type": "boolean"
+        },
         "view_image": {
           "type": "boolean"
         },
@@ -8676,6 +8941,9 @@
           "type": "boolean"
         },
         "web_search_cached": {
+          "type": "boolean"
+        },
+        "web_search_indexed_default": {
           "type": "boolean"
         },
         "web_search_request": {
@@ -9055,6 +9323,14 @@
       "default": null,
       "description": "Experimental / do not use. Realtime websocket session selection. `version` controls v1/v2 and `type` controls conversational/transcription."
     },
+    "responses": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ResponsesToml"
+        }
+      ],
+      "description": "Controls how Codex processes model responses."
+    },
     "responses_api_metadata": {
       "additionalProperties": {
         "type": "string"
@@ -9065,6 +9341,14 @@
     "review_model": {
       "description": "Review model override used by the `/review` feature.",
       "type": "string"
+    },
+    "rollout_trace": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RolloutTraceToml"
+        }
+      ],
+      "description": "Capture limits for local rollout traces when recording is enabled."
     },
     "sandbox_mode": {
       "allOf": [

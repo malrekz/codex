@@ -8,6 +8,7 @@ use codex_attachment_store::AttachmentStoreErrorKind;
 use codex_attachment_store::IsResolvableFuture;
 use codex_attachment_store::ResolveFuture;
 use codex_attachment_store::ResolveRequest;
+use codex_attachment_store::UploadContent;
 use codex_attachment_store::UploadFuture;
 use codex_attachment_store::UploadRequest;
 use codex_attachment_store::UploadResult;
@@ -597,8 +598,10 @@ async fn uploaded_images_preserve_user_message_display_history() -> anyhow::Resu
     let rollout_text = read_rollout_text(&rollout_path).await?;
     let mut persisted_user_items = Vec::new();
     for line in rollout_text.lines() {
-        if let RolloutItem::EventMsg(EventMsg::ItemCompleted(event)) =
-            codex_rollout::parse_rollout_line(line)?.item
+        if let RolloutItem::EventMsg {
+            event: EventMsg::ItemCompleted(event),
+            ..
+        } = codex_rollout::parse_rollout_line(line)?.item
             && let TurnItem::UserMessage(item) = event.item
         {
             persisted_user_items.push(item);
@@ -726,10 +729,17 @@ async fn resumed_history_only_emits_resize_notices_for_new_images() -> anyhow::R
             upload.thread_id,
             resumed.session_configured.thread_id.to_string(),
         );
-        assert_eq!(
-            image::load_from_memory(&upload.data)?.dimensions(),
-            (6000, 240)
-        );
+        let UploadContent::Image {
+            file_name,
+            tags,
+            data,
+        } = &upload.content
+        else {
+            panic!("expected image upload");
+        };
+        assert!(file_name.is_none());
+        assert!(tags.is_empty());
+        assert_eq!(image::load_from_memory(data)?.dimensions(), (6000, 240));
     }
 
     let request = resumed_mock.single_request();

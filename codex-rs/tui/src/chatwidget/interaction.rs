@@ -6,6 +6,7 @@ use crate::activation_key_guard::ActivationKeySuppression;
 use crate::bottom_pane::BottomPaneView;
 use crate::clipboard_copy::CopyStatus;
 use crate::clipboard_copy::worker::CopyResult;
+use crate::clipboard_paste::PasteImageError;
 
 /// An input action the app must finish before processing the next key.
 #[derive(Debug)]
@@ -83,11 +84,22 @@ impl ChatWidget {
     }
 
     pub(crate) fn keymap_contexts(&self) -> crate::keymap::KeymapContextSet {
-        let contexts = self.bottom_pane.keymap_contexts();
-        if self.visible_new_backend_control().is_some() {
-            contexts.with_backend_cycling()
-        } else {
-            contexts
+        let mut contexts = self.bottom_pane.keymap_contexts();
+        if let Some((cycle, choose_environment)) = self.visible_new_backend_control() {
+            if cycle.is_some() {
+                contexts = contexts.with_backend_cycling();
+            }
+            if choose_environment.is_some() {
+                contexts = contexts.with_cloud_environment_selection();
+            }
+        }
+        contexts
+    }
+
+    pub(crate) fn set_key_chord_pending(&mut self, pending: bool) {
+        self.bottom_pane.key_chord_pending = pending;
+        if pending && !self.has_active_modal() {
+            self.bottom_pane.record_composer_activity_at(Instant::now());
         }
     }
 
@@ -112,6 +124,14 @@ impl ChatWidget {
         }
     }
 
+    pub(crate) fn protect_modal_from_held_activation_key(&mut self, now: Instant) {
+        if !self.bottom_pane.reports_key_releases()
+            && let Some(guard) = &mut self.bottom_pane.view_transition_key_guard
+        {
+            guard.extend_for_protected_view(now);
+        }
+    }
+
     pub(crate) fn consume_view_transition_key_event(&mut self, key_event: KeyEvent) -> bool {
         self.bottom_pane
             .consume_view_transition_key_event(key_event)
@@ -122,9 +142,15 @@ impl ChatWidget {
         self.handle_key_event_with_activation_key(key_event, /*activation_key*/ None)
     }
 
-    pub(crate) fn set_new_backend_control(&mut self, label: Option<String>) {
-        if self.new_backend_label != label {
+    pub(crate) fn set_new_backend_control(
+        &mut self,
+        label: Option<String>,
+        cloud_environment_name: Option<String>,
+    ) {
+        if self.new_backend_label != label || self.cloud_environment_name != cloud_environment_name
+        {
             self.new_backend_label = label;
+            self.cloud_environment_name = cloud_environment_name;
             self.request_redraw();
         }
     }
@@ -138,9 +164,11 @@ impl ChatWidget {
             && self.initial_user_message.is_none()
     }
 
-    pub(super) fn visible_new_backend_control(&self) -> Option<&str> {
-        let label = self.new_backend_label.as_deref()?;
-        (self.can_choose_new_backend()
+    pub(super) fn visible_new_backend_control(&self) -> Option<(Option<&str>, Option<&str>)> {
+        let cycle = self.new_backend_label.as_deref();
+        let environment = self.cloud_environment_name.as_deref();
+        ((cycle.is_some() || environment.is_some())
+            && self.can_choose_new_backend()
             && self.bottom_pane.no_modal_or_popup_active()
             && !self.fork_in_progress
             && !self.shortcut_overlay_visible()
@@ -148,7 +176,34 @@ impl ChatWidget {
             && self.safety_recourse.is_none()
             && !self.has_provider_error()
             && matches!(self.external_editor_state, ExternalEditorState::Closed))
-        .then_some(label)
+        .then_some((cycle, environment))
+    }
+
+    pub(crate) fn interrupts_acknowledged_steer(&self, key: KeyEvent) -> bool {
+        self.turn_lifecycle.steer_hint == SteerHint::Acknowledged
+            && self.bottom_pane.should_interrupt_running_task(key)
+    }
+
+    fn ignore_late_interrupt(
+        &mut self,
+        key_event: KeyEvent,
+        activation_key: Option<KeyBinding>,
+    ) -> bool {
+        if !self.interrupts_acknowledged_steer(key_event) {
+            return false;
+        }
+        self.turn_lifecycle.steer_hint = SteerHint::Hidden;
+        let key = activation_key.unwrap_or_else(|| KeyBinding::from_event(key_event));
+        self.suppress_current_view_key_until_release(
+            key,
+            Instant::now(),
+            ActivationKeySuppression::ReportedRepeats,
+        );
+        self.bottom_pane.show_footer_flash(
+            "Message received. Ignored one interrupt.".dim().into(),
+            Duration::from_secs(3),
+        );
+        true
     }
 
     pub(crate) fn handle_key_event_with_activation_key(
@@ -194,12 +249,18 @@ impl ChatWidget {
         }
 
         let keymap = self.bottom_pane.keymap();
-        if keymap.app.change_host.is_pressed(key_event)
-            && self.visible_new_backend_control().is_some()
-        {
-            self.app_event_tx
-                .send(AppEvent::CycleNewConversationBackend);
-            return KeyEventAction::None;
+        if let Some((cycle, choose_environment)) = self.visible_new_backend_control() {
+            if cycle.is_some() && keymap.app.change_host.is_pressed(key_event) {
+                self.app_event_tx
+                    .send(AppEvent::CycleNewConversationBackend);
+                return KeyEventAction::None;
+            }
+            if choose_environment.is_some()
+                && keymap.app.choose_cloud_environment.is_pressed(key_event)
+            {
+                self.app_event_tx.send(AppEvent::ChooseCloudEnvironment);
+                return KeyEventAction::None;
+            }
         }
 
         if self.shortcut_overlay_visible() && key_hint::plain(KeyCode::Esc).is_press(key_event) {
@@ -223,6 +284,9 @@ impl ChatWidget {
             && self.pending_image_submission.is_some()
         {
             if self.is_cancellable_work_active() {
+                if self.ignore_late_interrupt(key_event, activation_key) {
+                    return KeyEventAction::None;
+                }
                 self.requeue_image_submission();
                 self.input_queue.recovered_queue = true;
                 if self.submit_op(AppCommand::interrupt()) {
@@ -348,6 +412,9 @@ impl ChatWidget {
             }
             _ => {
                 let had_modal_or_popup = !self.bottom_pane.no_modal_or_popup_active();
+                if self.ignore_late_interrupt(key_event, activation_key) {
+                    return KeyEventAction::None;
+                }
                 let should_pause_active_goal =
                     self.bottom_pane.should_interrupt_running_task(key_event);
                 let input_result = self
@@ -374,14 +441,28 @@ impl ChatWidget {
     ///
     /// Ordinary paste still checks the active model. Handoff only retains the attachment locally;
     /// submission validates the destination model and backend before admission.
-    pub(crate) fn attach_image(&mut self, path: PathBuf, context: ClipboardPasteContext) {
+    pub(super) fn attach_clipboard_image(
+        &mut self,
+        png: &[u8],
+        context: ClipboardPasteContext,
+    ) -> Result<(), PasteImageError> {
         if context == ClipboardPasteContext::Composer && !self.current_model_supports_images() {
             self.add_to_history(history_cell::new_warning_event(
                 self.image_inputs_not_supported_message(),
             ));
             self.request_redraw();
-            return;
+            return Ok(());
         }
+        let path = self
+            .app_event_tx
+            .pasted_images
+            .copy(png, ".png")
+            .map_err(|err| PasteImageError::IoError(err.to_string()))?;
+        self.attach_image(path, context);
+        Ok(())
+    }
+
+    pub(crate) fn attach_image(&mut self, path: PathBuf, context: ClipboardPasteContext) {
         tracing::info!("attach_image path={path:?}");
         if context == ClipboardPasteContext::DraftHandoff && !self.has_active_view() {
             self.bottom_pane.settle_before_handoff_image();
@@ -460,6 +541,10 @@ impl ChatWidget {
 
     pub(crate) fn shortcut_overlay_visible(&self) -> bool {
         self.bottom_pane.shortcut_overlay_visible()
+    }
+
+    pub(crate) fn handle_shortcut_view_key(&mut self, key: KeyEvent) -> bool {
+        self.bottom_pane.handle_shortcut_view_key(key)
     }
 
     pub(crate) fn no_modal_or_popup_active(&self) -> bool {
@@ -626,12 +711,9 @@ impl ChatWidget {
     fn finish_paste_burst_tick(&mut self, frame_requester: FrameRequester, flushed: bool) -> bool {
         if flushed {
             self.refresh_startup_recovery();
-            // A paste just flushed; request an immediate redraw and skip this frame.
-            self.request_redraw();
-            true
-        } else if self.is_in_paste_burst() {
-            // While capturing a burst, schedule a follow-up tick and skip this frame
-            // to avoid redundant renders between ticks.
+        }
+        // Paint the flushed input on this frame unless an editor is still buffering.
+        if self.is_in_paste_burst() {
             frame_requester.schedule_frame_in(
                 crate::bottom_pane::ChatComposer::recommended_paste_flush_delay(),
             );

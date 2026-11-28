@@ -15,6 +15,8 @@ use codex_features::RuntimeAuthMode;
 use codex_http_client::CHATGPT_ACCOUNT_ID_HEADER;
 use codex_http_client::ClientRouteClass;
 use codex_http_client::HttpClientFactory;
+use codex_http_client::HttpError;
+use codex_http_client::HttpResponse;
 use codex_http_client::OutboundProxyPolicy;
 use codex_http_client::RequestBuilder;
 use codex_http_client::RouteAwareClientPool;
@@ -48,6 +50,7 @@ mod chatgpt_turn_cost;
 pub(crate) mod plan_history;
 pub(crate) mod profile;
 mod rate_limit_resets;
+pub(crate) mod statsig;
 pub(crate) mod task_usage;
 mod thread_usage;
 pub(crate) mod turn_usage;
@@ -509,6 +512,42 @@ impl Client {
         }
     }
 
+    /// Submits a single clip as the dictation endpoint's multipart file field.
+    pub async fn transcribe_audio(&self, mime: &str, bytes: &[u8]) -> Result<String> {
+        let extension = match mime {
+            "audio/wav" => "wav",
+            "audio/mpeg" => "mp3",
+            "audio/mp4" => "m4a",
+            "audio/webm" => "webm",
+            "audio/ogg" => "ogg",
+            _ => anyhow::bail!("unsupported audio format"),
+        };
+        let url = format!("{}/transcribe", self.base_url);
+        self.auth.validate_destination(&self.base_url, &url)?;
+        let boundary = uuid::Uuid::new_v4();
+        let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.{extension}\"\r\nContent-Type: {mime}\r\n\r\n").into_bytes();
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let response = self
+            .request(Method::POST, &url)
+            .headers(self.headers().await?)
+            .header(
+                CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(body)
+            .send()
+            .await?;
+        anyhow::ensure!(response.status().is_success(), "transcription failed");
+        #[derive(serde::Deserialize)]
+        struct Transcript {
+            text: String,
+        }
+        const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+        let body = codex_http_client::bounded_response_bytes(response, MAX_RESPONSE_BYTES).await?;
+        Ok(serde_json::from_slice::<Transcript>(&body)?.text)
+    }
+
     pub async fn get_rate_limits(&self) -> Result<RateLimitSnapshot> {
         let snapshots = self.get_rate_limits_many().await?;
         let preferred = snapshots
@@ -520,6 +559,41 @@ impl Client {
 
     pub async fn get_rate_limits_many(&self) -> Result<Vec<RateLimitSnapshot>> {
         Ok(self.get_rate_limits_with_reset_credits().await?.rate_limits)
+    }
+
+    pub async fn get_voice_settings(&self) -> Result<crate::VoiceSettings> {
+        let response = self
+            .voice_settings_request(Method::GET, "settings/voices", &[("voice_mode", "wingman")])
+            .await?;
+        Ok(response.json().await.map_err(HttpError::without_url)?)
+    }
+
+    pub async fn set_voice(&self, voice: &str) -> Result<()> {
+        self.voice_settings_request(
+            Method::PATCH,
+            "settings/account_user_setting",
+            &[("feature", "voice_name"), ("value", voice)],
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn voice_settings_request(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<HttpResponse> {
+        let url = format!("{}/{path}", self.base_url);
+        let request = self
+            .request(method, &url)
+            .headers(self.headers().await?)
+            .query(query);
+        self.auth.validate_destination(&self.base_url, &url)?;
+        let response = request.send().await.map_err(HttpError::without_url)?;
+        let status = response.status();
+        anyhow::ensure!(status.is_success(), "HTTP {status}");
+        Ok(response)
     }
 
     pub async fn get_accounts_check(

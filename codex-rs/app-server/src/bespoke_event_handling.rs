@@ -5,7 +5,6 @@ use crate::request_processors::thread_settings_from_config_snapshot;
 use crate::server_request_error::is_turn_transition_server_request_error;
 use crate::thread_state::PendingNetworkApproval;
 use crate::thread_state::ThreadState;
-use crate::thread_state::TurnSummary;
 use crate::thread_state::resolve_server_request_on_thread_listener;
 use crate::thread_status::ThreadWatchActiveGuard;
 use crate::thread_status::ThreadWatchManager;
@@ -15,7 +14,6 @@ use codex_app_server_protocol::AuthRecoveryNotification;
 use codex_app_server_protocol::CodexErrorInfo as V2CodexErrorInfo;
 use codex_app_server_protocol::CommandAction as V2ParsedCommand;
 use codex_app_server_protocol::CommandExecutionApprovalDecision;
-use codex_app_server_protocol::CommandExecutionPresentation;
 use codex_app_server_protocol::CommandExecutionRequestApprovalParams;
 use codex_app_server_protocol::CommandExecutionRequestApprovalResponse;
 use codex_app_server_protocol::CommandExecutionSource;
@@ -44,7 +42,6 @@ use codex_app_server_protocol::ModelSafetyBufferingUpdatedNotification;
 use codex_app_server_protocol::ModelVerificationNotification;
 use codex_app_server_protocol::NetworkApprovalContext as V2NetworkApprovalContext;
 use codex_app_server_protocol::NetworkPolicyAmendment as V2NetworkPolicyAmendment;
-use codex_app_server_protocol::NetworkPolicyRuleAction as V2NetworkPolicyRuleAction;
 use codex_app_server_protocol::PermissionsRequestApprovalParams;
 use codex_app_server_protocol::PermissionsRequestApprovalResponse;
 use codex_app_server_protocol::RawResponseCompletedNotification;
@@ -130,11 +127,6 @@ use tokio::sync::Mutex;
 use tokio::sync::oneshot;
 use tracing::error;
 
-enum CommandExecutionApprovalPresentation {
-    Network(V2NetworkApprovalContext),
-    Command(CommandExecutionCompletionItem),
-}
-
 #[derive(Debug, PartialEq)]
 struct CommandExecutionCompletionItem {
     model_context: Option<ModelInvocationContext>,
@@ -158,10 +150,20 @@ pub(crate) async fn apply_bespoke_event_handling(
         id: event_turn_id,
         msg,
     } = event;
-    let approval_starts_command = msg.command_approval_start().is_some();
+    // A late terminal event must preserve the newer turn's requests and watch status.
+    let finishes_latest_turn = matches!(&msg, EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_))
+        && thread_state
+            .lock()
+            .await
+            .last_started_turn_id
+            .as_deref()
+            .is_none_or(|latest| latest == event_turn_id);
+    if finishes_latest_turn {
+        outgoing.abort_pending_server_requests().await;
+    }
+    let assessment_starts_command = msg.guardian_command_start().is_some();
     match msg {
         EventMsg::TurnStarted(payload) => {
-            // While not technically necessary as it was already done on TurnComplete, be extra cautios and abort any pending server requests.
             outgoing.abort_pending_server_requests().await;
             thread_watch_manager
                 .note_turn_started(&conversation_id.to_string())
@@ -190,13 +192,18 @@ pub(crate) async fn apply_bespoke_event_handling(
                 .await;
         }
         EventMsg::TurnComplete(turn_complete_event) => {
-            // All per-thread requests are bound to a turn, so abort them.
-            outgoing.abort_pending_server_requests().await;
-            respond_to_pending_interrupts(&thread_state, &outgoing).await;
-            let turn_failed = thread_state.lock().await.turn_summary.last_error.is_some();
-            thread_watch_manager
-                .note_turn_completed(&conversation_id.to_string(), turn_failed)
-                .await;
+            respond_to_pending_interrupts(&event_turn_id, &thread_state, &outgoing).await;
+            if finishes_latest_turn {
+                let turn_failed = thread_state
+                    .lock()
+                    .await
+                    .turn_summaries
+                    .get(&event_turn_id)
+                    .is_some_and(|summary| summary.last_error.is_some());
+                thread_watch_manager
+                    .note_turn_completed(&conversation_id.to_string(), turn_failed)
+                    .await;
+            }
             handle_turn_complete(
                 conversation_id,
                 event_turn_id,
@@ -228,6 +235,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                 name: update.server,
                 environment_id: update.environment_id,
                 status,
+                duration_ms: update.duration_ms,
                 error,
                 failure_reason,
             };
@@ -329,7 +337,7 @@ pub(crate) async fn apply_bespoke_event_handling(
             } else {
                 assessment.turn_id.clone()
             };
-            if approval_starts_command
+            if assessment_starts_command
                 && let Some((target_item_id, completion_item)) = pending_command_execution.as_ref()
             {
                 start_command_execution_item(
@@ -466,6 +474,12 @@ pub(crate) async fn apply_bespoke_event_handling(
                 .await;
         }
         EventMsg::RealtimeConversationRealtime(event) => match event.payload {
+            RealtimeEvent::HistoryItemStarted(item) | RealtimeEvent::HistoryItemCompleted(item)
+                if matches!(
+                    &item.content,
+                    codex_protocol::realtime::RealtimeItemContent::TurnInputAccepted { .. }
+                        | codex_protocol::realtime::RealtimeItemContent::SessionInputSaved { .. }
+                ) => {}
             RealtimeEvent::HistoryItemStarted(item) => {
                 outgoing
                     .send_server_notification(ServerNotification::ThreadRealtimeItemStarted(
@@ -680,11 +694,8 @@ pub(crate) async fn apply_bespoke_event_handling(
                 .map(CommandExecutionApprovalDecision::from)
                 .collect::<Vec<_>>();
             let ExecApprovalRequestEvent {
-                model_context,
                 kind,
                 call_id,
-                plugin_id,
-                script_path,
                 approval_id,
                 turn_id,
                 environment_id,
@@ -716,8 +727,6 @@ pub(crate) async fn apply_bespoke_event_handling(
                     return;
                 }
             };
-            let command_presentation =
-                CommandExecutionPresentation::from_raw(&command, &parsed_cmd, &cwd_uri);
             // Approval requests retain the exact command; only history is redacted.
             let command_actions = match cwd_uri.to_abs_path() {
                 Ok(native_cwd) => parsed_cmd
@@ -729,47 +738,13 @@ pub(crate) async fn apply_bespoke_event_handling(
                     command: shlex_join(&command),
                 }],
             };
-            let presentation = if let Some(network_approval_context) =
-                network_approval_context.map(V2NetworkApprovalContext::from)
-            {
-                CommandExecutionApprovalPresentation::Network(network_approval_context)
+            let network_approval_context =
+                network_approval_context.map(V2NetworkApprovalContext::from);
+            let (command, cwd, command_actions) = if network_approval_context.is_some() {
+                (None, None, None)
             } else {
-                let completion_item = CommandExecutionCompletionItem {
-                    model_context,
-                    plugin_id,
-                    script_path,
-                    command: command_presentation.command,
-                    cwd: cwd.clone(),
-                    command_actions: command_presentation.command_actions,
-                };
-                CommandExecutionApprovalPresentation::Command(completion_item)
+                (Some(shlex_join(&command)), Some(cwd), Some(command_actions))
             };
-            let (network_approval_context, command, cwd, command_actions, completion_item) =
-                match presentation {
-                    CommandExecutionApprovalPresentation::Network(network_approval_context) => {
-                        (Some(network_approval_context), None, None, None, None)
-                    }
-                    CommandExecutionApprovalPresentation::Command(completion_item) => (
-                        None,
-                        Some(shlex_join(&command)),
-                        Some(completion_item.cwd.clone()),
-                        Some(command_actions),
-                        (kind != codex_protocol::approvals::ExecApprovalKind::HumanCommand)
-                            .then_some(completion_item),
-                    ),
-                };
-            if approval_starts_command && let Some(completion_item) = completion_item.as_ref() {
-                start_command_execution_item(
-                    &conversation_id,
-                    event_turn_id.clone(),
-                    call_id.clone(),
-                    started_at_ms,
-                    completion_item,
-                    &outgoing,
-                    &thread_state,
-                )
-                .await;
-            }
             let proposed_execpolicy_amendment_v2 =
                 proposed_execpolicy_amendment.map(V2ExecPolicyAmendment::from);
             let proposed_network_policy_amendments_v2 =
@@ -821,14 +796,10 @@ pub(crate) async fn apply_bespoke_event_handling(
             tokio::spawn(async move {
                 on_command_execution_request_approval_response(
                     event_turn_id,
-                    conversation_id,
-                    approval_id,
-                    call_id,
-                    completion_item,
+                    approval_id.unwrap_or(call_id),
                     pending_request_id,
                     rx,
                     conversation,
-                    outgoing,
                     thread_state,
                     permission_guard,
                 )
@@ -1067,12 +1038,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                 return;
             }
 
-            let turn_error = TurnError {
-                misalignment: ev.misalignment.map(Into::into),
-                message: ev.message,
-                codex_error_info: ev.codex_error_info.map(V2CodexErrorInfo::from),
-                additional_details: None,
-            };
+            let turn_error = TurnError::from(ev);
             handle_error_notification(
                 conversation_id,
                 &event_turn_id,
@@ -1103,17 +1069,19 @@ pub(crate) async fn apply_bespoke_event_handling(
         EventMsg::ViewImageToolCall(_) => {}
         EventMsg::ItemStarted(event) => {
             let should_emit = match &event.item {
-                // Approval and guardian flows can emit the command start notification before core
+                // Guardian can emit the command start notification before core
                 // emits the canonical item. Keep the first observed start and suppress that duplicate.
                 CoreTurnItem::CommandExecution(item) => thread_state
                     .lock()
                     .await
-                    .turn_summary
-                    .record_command_start(item.id.clone(), event.started_at_ms),
+                    .record_command_start(&event_turn_id, item.id.clone(), event.started_at_ms),
                 _ => true,
             };
             let dynamic_tool_call_params = match &event.item {
                 CoreTurnItem::DynamicToolCall(item) => Some(DynamicToolCallParams {
+                    supported_result_format: Some(
+                        codex_app_server_protocol::DynamicToolResultFormat::StructuredContent,
+                    ),
                     thread_id: conversation_id.to_string(),
                     turn_id: event.turn_id.clone(),
                     call_id: item.id.clone(),
@@ -1149,6 +1117,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                 &thread_manager,
                 &thread_watch_manager,
                 &thread_state,
+                &event_turn_id,
                 &mut event,
             )
             .await;
@@ -1213,12 +1182,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                     TurnCompletionMetadata {
                         status: TurnStatus::Interrupted,
                         root_turn_id: aborted.root_turn_id,
-                        error: aborted.error.map(|error| TurnError {
-                            message: error.message,
-                            codex_error_info: error.codex_error_info.map(Into::into),
-                            misalignment: error.misalignment.map(Into::into),
-                            additional_details: None,
-                        }),
+                        error: aborted.error.map(TurnError::from),
                         last_agent_message: None,
                         started_at: aborted.started_at,
                         completed_at: aborted.completed_at,
@@ -1271,13 +1235,13 @@ pub(crate) async fn apply_bespoke_event_handling(
         }
         // If this is a TurnAborted, reply to any pending interrupt requests.
         EventMsg::TurnAborted(turn_aborted_event) => {
-            // All per-thread requests are bound to a turn, so abort them.
-            outgoing.abort_pending_server_requests().await;
-            respond_to_pending_interrupts(&thread_state, &outgoing).await;
+            respond_to_pending_interrupts(&event_turn_id, &thread_state, &outgoing).await;
 
-            thread_watch_manager
-                .note_turn_interrupted(&conversation_id.to_string())
-                .await;
+            if finishes_latest_turn {
+                thread_watch_manager
+                    .note_turn_interrupted(&conversation_id.to_string())
+                    .await;
+            }
             handle_turn_interrupted(
                 conversation_id,
                 event_turn_id,
@@ -1304,7 +1268,13 @@ pub(crate) async fn apply_bespoke_event_handling(
             let (mut config_snapshot, selected_service_tier) =
                 conversation.resume_config_snapshot().await;
             config_snapshot.service_tier = selected_service_tier;
-            let thread_settings = thread_settings_from_config_snapshot(&config_snapshot);
+            let thread_settings = match thread_settings_from_config_snapshot(&config_snapshot) {
+                Ok(settings) => settings,
+                Err(error) => {
+                    tracing::warn!(%conversation_id, message = %error.message, "cannot publish thread settings");
+                    return;
+                }
+            };
             let changed = {
                 let mut state = thread_state.lock().await;
                 state.note_thread_settings(thread_settings.clone())
@@ -1429,6 +1399,7 @@ async fn apply_canonical_item_completed_side_effects(
     thread_manager: &Arc<ThreadManager>,
     thread_watch_manager: &ThreadWatchManager,
     thread_state: &Arc<Mutex<ThreadState>>,
+    event_turn_id: &str,
     event: &mut codex_protocol::protocol::ItemCompletedEvent,
 ) {
     match &event.item {
@@ -1436,9 +1407,7 @@ async fn apply_canonical_item_completed_side_effects(
             let observed_start = thread_state
                 .lock()
                 .await
-                .turn_summary
-                .command_start_times
-                .remove(&item.id);
+                .take_command_start(event_turn_id, &item.id);
             // A client can already be displaying the command's approval-time start.
             event.started_at_ms = observed_start.or(event.started_at_ms);
         }
@@ -1482,11 +1451,11 @@ async fn start_command_execution_item(
     outgoing: &ThreadScopedOutgoingMessageSender,
     thread_state: &Arc<Mutex<ThreadState>>,
 ) -> bool {
-    let first_start = thread_state
-        .lock()
-        .await
-        .turn_summary
-        .record_command_start(item_id.clone(), started_at_ms);
+    let first_start =
+        thread_state
+            .lock()
+            .await
+            .record_command_start(&turn_id, item_id.clone(), started_at_ms);
     if first_start {
         let notification = ItemStartedNotification::new(
             conversation_id.to_string(),
@@ -1530,9 +1499,7 @@ async fn complete_command_execution_item(
     let Some(started_at_ms) = thread_state
         .lock()
         .await
-        .turn_summary
-        .command_start_times
-        .remove(&item_id)
+        .take_command_start(&turn_id, &item_id)
     else {
         return;
     };
@@ -1558,20 +1525,12 @@ async fn complete_command_execution_item(
         turn_id,
         item,
         Some(started_at_ms),
-        // Guardian supplies the decision time used on resume. Manual approvals are timed here.
+        // Guardian supplies the decision time used on resume.
         completed_at_ms.unwrap_or_else(now_unix_timestamp_ms),
     );
     outgoing
         .send_server_notification(ServerNotification::ItemCompleted(notification))
         .await;
-}
-
-async fn find_and_remove_turn_summary(
-    _conversation_id: ThreadId,
-    thread_state: &Arc<Mutex<ThreadState>>,
-) -> TurnSummary {
-    let mut state = thread_state.lock().await;
-    std::mem::take(&mut state.turn_summary)
 }
 
 async fn handle_turn_complete(
@@ -1581,7 +1540,7 @@ async fn handle_turn_complete(
     outgoing: &ThreadScopedOutgoingMessageSender,
     thread_state: &Arc<Mutex<ThreadState>>,
 ) {
-    let turn_summary = find_and_remove_turn_summary(conversation_id, thread_state).await;
+    let turn_summary = thread_state.lock().await.take_turn_summary(&event_turn_id);
 
     let (status, error, last_agent_message) = match turn_summary.last_error {
         Some(error) => (TurnStatus::Failed, Some(error), None),
@@ -1612,7 +1571,7 @@ async fn handle_turn_interrupted(
     outgoing: &ThreadScopedOutgoingMessageSender,
     thread_state: &Arc<Mutex<ThreadState>>,
 ) {
-    let turn_summary = find_and_remove_turn_summary(conversation_id, thread_state).await;
+    let turn_summary = thread_state.lock().await.take_turn_summary(&event_turn_id);
 
     emit_turn_completed_with_status(
         conversation_id,
@@ -1620,12 +1579,7 @@ async fn handle_turn_interrupted(
         TurnCompletionMetadata {
             status: TurnStatus::Interrupted,
             root_turn_id: turn_aborted_event.root_turn_id,
-            error: turn_aborted_event.error.map(|error| TurnError {
-                message: error.message,
-                codex_error_info: error.codex_error_info.map(Into::into),
-                misalignment: error.misalignment.map(Into::into),
-                additional_details: None,
-            }),
+            error: turn_aborted_event.error.map(TurnError::from),
             last_agent_message: None,
             started_at: turn_summary.started_at,
             completed_at: turn_aborted_event.completed_at,
@@ -1637,12 +1591,17 @@ async fn handle_turn_interrupted(
 }
 
 async fn respond_to_pending_interrupts(
+    event_turn_id: &str,
     thread_state: &Arc<Mutex<ThreadState>>,
     outgoing: &ThreadScopedOutgoingMessageSender,
 ) {
     let pending = {
         let mut state = thread_state.lock().await;
-        std::mem::take(&mut state.pending_interrupts)
+        state
+            .pending_interrupts
+            .extract_if(.., |(turn_id, _)| turn_id == event_turn_id)
+            .map(|(_, request_id)| request_id)
+            .collect::<Vec<_>>()
     };
 
     for request_id in pending {
@@ -1680,13 +1639,10 @@ async fn handle_token_count_event(
     }
 }
 
-async fn handle_error(
-    _conversation_id: ThreadId,
-    error: TurnError,
-    thread_state: &Arc<Mutex<ThreadState>>,
-) {
-    let mut state = thread_state.lock().await;
-    state.turn_summary.last_error = Some(error);
+async fn handle_error(turn_id: &str, error: TurnError, thread_state: &Arc<Mutex<ThreadState>>) {
+    if let Some(summary) = thread_state.lock().await.turn_summaries.get_mut(turn_id) {
+        summary.last_error = Some(error);
+    }
 }
 
 async fn handle_error_notification(
@@ -1696,7 +1652,7 @@ async fn handle_error_notification(
     outgoing: &ThreadScopedOutgoingMessageSender,
     thread_state: &Arc<Mutex<ThreadState>>,
 ) {
-    handle_error(conversation_id, error.clone(), thread_state).await;
+    handle_error(event_turn_id, error.clone(), thread_state).await;
     outgoing
         .send_server_notification(ServerNotification::Error(ErrorNotification {
             error,
@@ -2061,17 +2017,12 @@ async fn on_file_change_request_approval_response(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn on_command_execution_request_approval_response(
     event_turn_id: String,
-    conversation_id: ThreadId,
-    approval_id: Option<String>,
-    item_id: String,
-    completion_item: Option<CommandExecutionCompletionItem>,
+    approval_id: String,
     pending_request_id: RequestId,
     receiver: oneshot::Receiver<ClientRequestResult>,
     conversation: Arc<CodexThread>,
-    outgoing: ThreadScopedOutgoingMessageSender,
     thread_state: Arc<Mutex<ThreadState>>,
     permission_guard: Option<ThreadWatchActiveGuard>,
 ) {
@@ -2085,112 +2036,48 @@ async fn on_command_execution_request_approval_response(
             .lock()
             .await
             .network_approvals
-            .contains_key(approval_id.as_ref().unwrap_or(&item_id))
+            .contains_key(&approval_id)
     {
         return;
     }
-    let (decision, completion_status) = match response {
-        Ok(Ok(value)) => {
-            match serde_json::from_value::<CommandExecutionRequestApprovalResponse>(value) {
-                Ok(response) => match response.decision {
-                    CommandExecutionApprovalDecision::Accept => (ReviewDecision::Approved, None),
-                    CommandExecutionApprovalDecision::AcceptForSession => {
-                        (ReviewDecision::ApprovedForSession, None)
-                    }
-                    CommandExecutionApprovalDecision::AcceptWithExecpolicyAmendment {
-                        execpolicy_amendment,
-                    } => (
-                        ReviewDecision::ApprovedExecpolicyAmendment {
-                            proposed_execpolicy_amendment: execpolicy_amendment.into_core(),
-                        },
-                        None,
-                    ),
-                    CommandExecutionApprovalDecision::ApplyNetworkPolicyAmendment {
-                        network_policy_amendment,
-                    } => {
-                        let completion_status = match network_policy_amendment.action {
-                            V2NetworkPolicyRuleAction::Allow => None,
-                            V2NetworkPolicyRuleAction::Deny => {
-                                Some(CommandExecutionStatus::Declined)
-                            }
-                        };
-                        (
-                            ReviewDecision::NetworkPolicyAmendment {
-                                network_policy_amendment: network_policy_amendment.into_core(),
-                            },
-                            completion_status,
-                        )
-                    }
-                    CommandExecutionApprovalDecision::Decline => (
-                        ReviewDecision::denied("rejected by user"),
-                        Some(CommandExecutionStatus::Declined),
-                    ),
-                    CommandExecutionApprovalDecision::Cancel => (
-                        ReviewDecision::Abort,
-                        Some(CommandExecutionStatus::Declined),
-                    ),
-                },
-                Err(err) => {
-                    error!("failed to deserialize CommandExecutionRequestApprovalResponse: {err}");
-                    (
-                        ReviewDecision::denied("approval request failed"),
-                        Some(CommandExecutionStatus::Failed),
-                    )
-                }
-            }
-        }
+    let response = match response {
+        Ok(Ok(value)) => serde_json::from_value::<CommandExecutionRequestApprovalResponse>(value)
+            .map_err(|_| "invalid approval response"),
         Ok(Err(err)) if is_turn_transition_server_request_error(&err) => return,
-        Ok(Err(err)) => {
-            error!("request failed with client error: {err:?}");
-            (
-                ReviewDecision::denied("approval request failed"),
-                Some(CommandExecutionStatus::Failed),
-            )
-        }
-        Err(err) => {
-            error!("request failed: {err:?}");
-            (
-                ReviewDecision::denied("approval request failed"),
-                Some(CommandExecutionStatus::Failed),
-            )
+        Ok(Err(_)) => Err("client approval request failed"),
+        Err(_) => Err("approval response channel closed"),
+    };
+    let decision = match response {
+        Ok(response) => match response.decision {
+            CommandExecutionApprovalDecision::Accept => ReviewDecision::Approved,
+            CommandExecutionApprovalDecision::AcceptForSession => {
+                ReviewDecision::ApprovedForSession
+            }
+            CommandExecutionApprovalDecision::AcceptWithExecpolicyAmendment {
+                execpolicy_amendment,
+            } => ReviewDecision::ApprovedExecpolicyAmendment {
+                proposed_execpolicy_amendment: execpolicy_amendment.into_core(),
+            },
+            CommandExecutionApprovalDecision::ApplyNetworkPolicyAmendment {
+                network_policy_amendment,
+            } => ReviewDecision::NetworkPolicyAmendment {
+                network_policy_amendment: network_policy_amendment.into_core(),
+            },
+            CommandExecutionApprovalDecision::Decline => ReviewDecision::denied("rejected by user"),
+            CommandExecutionApprovalDecision::Cancel => ReviewDecision::Abort,
+        },
+        Err(message) => {
+            error!("{message}");
+            conversation
+                .fail_exec_approval(&approval_id, &event_turn_id)
+                .await;
+            return;
         }
     };
-
-    let suppress_subcommand_completion_item = {
-        // For regular shell/unified_exec approvals, approval_id is null.
-        // For zsh-fork subcommand approvals, approval_id is present and
-        // item_id points to the parent command item.
-        if approval_id.is_some() {
-            let state = thread_state.lock().await;
-            state
-                .turn_summary
-                .command_start_times
-                .contains_key(&item_id)
-        } else {
-            false
-        }
-    };
-
-    if let Some(status) = completion_status
-        && !suppress_subcommand_completion_item
-        && let Some(completion_item) = completion_item
-    {
-        complete_command_execution_item(
-            &conversation_id,
-            event_turn_id.clone(),
-            item_id.clone(),
-            completion_item,
-            status,
-            /*completed_at_ms*/ None,
-            &outgoing,
-            &thread_state,
-        )
-        .await;
-    }
 
     if let Err(err) = conversation
         .submit(Op::ExecApproval {
-            id: approval_id.unwrap_or_else(|| item_id.clone()),
+            id: approval_id,
             turn_id: Some(event_turn_id),
             decision,
         })
@@ -3133,11 +3020,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_error_records_message() -> Result<()> {
-        let conversation_id = ThreadId::new();
+        let event_turn_id = "turn-1";
         let thread_state = new_thread_state();
 
+        thread_state
+            .lock()
+            .await
+            .note_turn_started(event_turn_id, /*started_at*/ None);
         handle_error(
-            conversation_id,
+            event_turn_id,
             TurnError {
                 misalignment: None,
                 message: "boom".to_string(),
@@ -3148,7 +3039,7 @@ mod tests {
         )
         .await;
 
-        let turn_summary = find_and_remove_turn_summary(conversation_id, &thread_state).await;
+        let turn_summary = thread_state.lock().await.take_turn_summary(event_turn_id);
         assert_eq!(
             turn_summary.last_error,
             Some(TurnError {
@@ -3468,6 +3359,9 @@ mod tests {
         assert_eq!(
             params,
             DynamicToolCallParams {
+                supported_result_format: Some(
+                    codex_app_server_protocol::DynamicToolResultFormat::StructuredContent
+                ),
                 thread_id: conversation_id.to_string(),
                 turn_id: "turn-1".to_string(),
                 call_id: "dynamic-1".to_string(),
@@ -3495,7 +3389,7 @@ mod tests {
         );
         let thread_state = new_thread_state();
         handle_error(
-            conversation_id,
+            &event_turn_id,
             TurnError {
                 misalignment: None,
                 message: "conversation is not running".to_string(),
@@ -3606,8 +3500,12 @@ mod tests {
         let conversation_id = ThreadId::new();
         let event_turn_id = "interrupt1".to_string();
         let thread_state = new_thread_state();
+        thread_state
+            .lock()
+            .await
+            .note_turn_started(&event_turn_id, /*started_at*/ None);
         handle_error(
-            conversation_id,
+            &event_turn_id,
             TurnError {
                 misalignment: None,
                 message: "oops".to_string(),
@@ -3674,7 +3572,7 @@ mod tests {
             }),
         );
         handle_error(
-            conversation_id,
+            &event_turn_id,
             TurnError {
                 misalignment: None,
                 message: "bad".to_string(),
@@ -3906,9 +3804,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_turn_complete_emits_error_multiple_turns() -> Result<()> {
-        // Conversation A will have two turns; Conversation B will have one turn.
-        let conversation_a = ThreadId::new();
-        let conversation_b = ThreadId::new();
+        let conversation_id = ThreadId::new();
         let thread_state = new_thread_state();
 
         let (tx, mut rx) = mpsc::channel(CHANNEL_CAPACITY);
@@ -3922,10 +3818,13 @@ mod tests {
             ThreadId::new(),
         );
 
-        // Turn 1 on conversation A
-        let a_turn1 = "a_turn1".to_string();
+        let first = "first".to_string();
+        thread_state
+            .lock()
+            .await
+            .note_turn_started(&first, /*started_at*/ None);
         handle_error(
-            conversation_a,
+            &first,
             TurnError {
                 misalignment: None,
                 message: "a1".to_string(),
@@ -3935,19 +3834,14 @@ mod tests {
             &thread_state,
         )
         .await;
-        handle_turn_complete(
-            conversation_a,
-            a_turn1.clone(),
-            turn_complete_event(&a_turn1),
-            &outgoing,
-            &thread_state,
-        )
-        .await;
-
-        // Turn 1 on conversation B
-        let b_turn1 = "b_turn1".to_string();
+        // The second turn reports its error before the first one completes.
+        let second = "second".to_string();
+        thread_state
+            .lock()
+            .await
+            .note_turn_started(&second, /*started_at*/ None);
         handle_error(
-            conversation_b,
+            &second,
             TurnError {
                 misalignment: None,
                 message: "b1".to_string(),
@@ -3958,30 +3852,37 @@ mod tests {
         )
         .await;
         handle_turn_complete(
-            conversation_b,
-            b_turn1.clone(),
-            turn_complete_event(&b_turn1),
+            conversation_id,
+            first.clone(),
+            turn_complete_event(&first),
             &outgoing,
             &thread_state,
         )
         .await;
 
-        // Turn 2 on conversation A
-        let a_turn2 = "a_turn2".to_string();
         handle_turn_complete(
-            conversation_a,
-            a_turn2.clone(),
-            turn_complete_event(&a_turn2),
+            conversation_id,
+            second.clone(),
+            turn_complete_event(&second),
             &outgoing,
             &thread_state,
         )
         .await;
 
-        // Verify: A turn 1
+        let third = "third".to_string();
+        handle_turn_complete(
+            conversation_id,
+            third.clone(),
+            turn_complete_event(&third),
+            &outgoing,
+            &thread_state,
+        )
+        .await;
+
         let msg = recv_broadcast_notification(&mut rx).await?;
         match msg {
             ServerNotification::TurnCompleted(n) => {
-                assert_eq!(n.turn.id, a_turn1);
+                assert_eq!(n.turn.id, first);
                 assert_eq!(n.turn.status, TurnStatus::Failed);
                 assert_eq!(
                     n.turn.error,
@@ -3996,11 +3897,10 @@ mod tests {
             other => bail!("unexpected message: {other:?}"),
         }
 
-        // Verify: B turn 1
         let msg = recv_broadcast_notification(&mut rx).await?;
         match msg {
             ServerNotification::TurnCompleted(n) => {
-                assert_eq!(n.turn.id, b_turn1);
+                assert_eq!(n.turn.id, second);
                 assert_eq!(n.turn.status, TurnStatus::Failed);
                 assert_eq!(
                     n.turn.error,
@@ -4015,11 +3915,10 @@ mod tests {
             other => bail!("unexpected message: {other:?}"),
         }
 
-        // Verify: A turn 2
         let msg = recv_broadcast_notification(&mut rx).await?;
         match msg {
             ServerNotification::TurnCompleted(n) => {
-                assert_eq!(n.turn.id, a_turn2);
+                assert_eq!(n.turn.id, third);
                 assert_eq!(n.turn.status, TurnStatus::Completed);
                 assert_eq!(n.turn.error, None);
             }

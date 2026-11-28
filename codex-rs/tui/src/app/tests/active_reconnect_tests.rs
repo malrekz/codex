@@ -112,6 +112,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
             let (notice, key) = crate::status::remote_connection::pending_server_version_notice(
                 &app.local_settings.tui,
                 &app.app_server_target,
+                app.config.features.enabled(Feature::DaemonUpdates),
                 /*server_home*/ None,
                 "2.1.0",
                 Some("2.0.0"),
@@ -188,6 +189,7 @@ async fn reconnect_restores_history_permissions_and_resumes_unsent_input() -> Re
                 app.app_event_tx.clone(),
                 app.dynamic_tool_status_updates.clone(),
                 /*worktrees*/ None,
+                /*sidebar_backend*/ None,
             )
             .await?,
         ));
@@ -566,6 +568,16 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
     let mut session = crate::start_embedded_app_server_for_picker(&app.config).await?;
     let mut tui = crate::tui::test_support::make_test_tui()?;
     app.begin_reconnect();
+    // The displayed thread is editing /config when the connection returns.
+    for ch in "/co".chars() {
+        app.handle_tui_event(
+            &mut tui,
+            &mut session,
+            TuiEvent::Key(KeyCode::Char(ch).into()),
+        )
+        .await?;
+    }
+    assert!(render_bottom_popup(&app.chat_widget, /*width*/ 80).contains("› /config"));
     let connected = reconnect(
         session.backend_id(),
         app.app_server_target.clone(),
@@ -586,6 +598,21 @@ async fn reconnect_reconciles_offscreen_pending_profile_before_restoring_permiss
     )
     .await?;
     assert!(app.pending_server_profiles.contains_key(&primary));
+    // Replay replaces the widget. Tab must still complete /config even though
+    // /compact now sorts first.
+    let menu = render_bottom_popup(&app.chat_widget, /*width*/ 80);
+    let choices = menu
+        .lines()
+        .filter(|line| line.contains("/compact") || line.contains("/config"))
+        .map(str::trim_end)
+        .collect::<Vec<_>>();
+    assert_snapshot!(choices.join("\n"), @r"
+      /compact  summarize conversation to prevent hitting the context limit
+    › /config   configure Codex preferences
+    ");
+    app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(KeyCode::Tab.into()))
+        .await?;
+    assert_eq!(app.chat_widget.composer_text_with_pending(), "/config ");
 
     app.select_agent_thread(&mut tui, &mut session, primary)
         .await?;
@@ -656,8 +683,15 @@ async fn reconnect_exhaustion_and_unknown_initial_thread_stay_offline() -> Resul
         .err()
         .expect("reconnect should time out");
     assert_eq!(start.elapsed().as_secs(), 120);
+    app.active_thread_id = Some(ThreadId::new());
     app.begin_reconnect();
-    app.chat_widget.reconnect_failed();
+    app.reconnect.failed = true;
+    let target = std::mem::replace(&mut app.app_server_target, AppServerTarget::Cloud);
+    assert!(!app.can_retry_reconnect());
+    app.app_server_target = target;
+    app.reconnect.presentation = ReconnectPresentation::Overview;
+    app.chat_widget.reconnect_failed(app.can_retry_reconnect());
+    app.reconnect.presentation = ReconnectPresentation::Conversation;
     assert_snapshot!(
         "reconnect_failed",
         format!(
@@ -669,12 +703,44 @@ async fn reconnect_exhaustion_and_unknown_initial_thread_stay_offline() -> Resul
         )
     );
     tokio::time::resume();
+    let mut session = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    app.chat_widget.toggle_vim_mode_and_notify();
+    for key in [
+        KeyCode::Esc.into(),
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
+        KeyCode::Char('d').into(),
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
+    ] {
+        app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(key))
+            .await?;
+    }
+    assert!(app.reconnect.failed, "Vim Normal mode owns redo");
+    app.chat_widget.toggle_vim_mode_and_notify();
+    app.handle_tui_event(
+        &mut tui,
+        &mut session,
+        TuiEvent::Key(KeyCode::Char('x').into()),
+    )
+    .await?;
+    for key in [
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char('\u{0012}'), KeyModifiers::NONE),
+    ] {
+        app.reconnect.failed = true;
+        app.chat_widget.reconnect_failed(app.can_retry_reconnect());
+        app.handle_tui_event(&mut tui, &mut session, TuiEvent::Key(key))
+            .await?;
+        assert!(app.is_offline());
+        assert!(!app.reconnect.failed, "{key:?} should start a retry");
+        assert_eq!(app.chat_widget.composer_text_with_pending(), "x");
+    }
     Ok(())
 }
 
 #[tokio::test]
 async fn reconnect_allows_slow_hydration_but_bounds_a_stalled_server() -> Result<()> {
-    for delay in [15, 150] {
+    for (delay, archived) in [(15, false), (15, true), (150, false)] {
         let (mut app, mut events, _) = make_test_app_with_channels().await;
         app.config.model = Some("gpt-test".into());
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -692,6 +758,12 @@ async fn reconnect_allows_slow_hydration_but_bounds_a_stalled_server() -> Result
                         tokio::time::pause();
                         tokio::time::sleep(Duration::from_secs(delay)).await;
                         tokio::time::resume();
+                        if archived {
+                            return Some(json!({"error": {
+                                "code": -32600,
+                                "message": format!("session {id} is archived. Run `codex unarchive {id}` to unarchive it first."),
+                            }}));
+                        }
                     } else {
                         assert_eq!(request.method, "thread/read");
                     }
@@ -749,19 +821,27 @@ async fn reconnect_allows_slow_hydration_but_bounds_a_stalled_server() -> Result
                 app.chat_widget.composer_text_with_pending(),
                 "unavailable draft"
             );
-            let history = drain_history(&mut app, &mut tui, &mut session, &mut events).await?;
-            let history = &history[history.find("• This conversation is unavailable").unwrap()..];
-            assert_snapshot!(
-                "unavailable_conversation",
-                format!(
-                    "{history}\n{}",
-                    render_bottom_popup(&app.chat_widget, /*width*/ 80)
-                )
-                .replace(
-                    &test_path_buf("/tmp/project").display().to_string(),
-                    "/tmp/project"
-                )
-            );
+            assert_eq!(app.chat_widget.is_archived_view(), archived);
+            if archived {
+                let notice = render_bottom_popup(&app.chat_widget, /*width*/ 80);
+                assert!(notice.contains("This thread was archived"));
+                assert!(notice.contains("Press U to unarchive"));
+            } else {
+                let history = drain_history(&mut app, &mut tui, &mut session, &mut events).await?;
+                let history =
+                    &history[history.find("• This conversation is unavailable").unwrap()..];
+                assert_snapshot!(
+                    "unavailable_conversation",
+                    format!(
+                        "{history}\n{}",
+                        render_bottom_popup(&app.chat_widget, /*width*/ 80)
+                    )
+                    .replace(
+                        &test_path_buf("/tmp/project").display().to_string(),
+                        "/tmp/project"
+                    )
+                );
+            }
             session.shutdown().await?;
             assert!((15..120).contains(&elapsed), "{elapsed}");
             let methods = server.await??;

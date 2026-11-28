@@ -1,11 +1,14 @@
 use crate::policy_transforms::should_require_platform_sandbox;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::permissions::FileSystemPolicyProjection;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use std::ffi::CString;
 use std::io::ErrorKind;
 use std::io::Read;
 use std::os::fd::AsRawFd;
+use std::os::fd::FromRawFd;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -101,6 +104,24 @@ fn system_bwrap_has_user_namespace_access(system_bwrap_path: &Path, timeout: Dur
     };
 
     let deadline = Instant::now() + timeout;
+    // A pidfd becomes readable when this child exits, even if a descendant retains its stderr.
+    // Older kernels and restricted hosts can still use the bounded try_wait loop below.
+    // SAFETY: pidfd_open takes the live child's PID and zero flags, and returns an owned fd.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0_u32) };
+    if fd >= 0 {
+        // SAFETY: the successful syscall returned a new file descriptor owned by this scope.
+        let pidfd = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
+        let mut event = libc::pollfd {
+            fd: pidfd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let timeout_ms = libc::c_int::try_from(remaining.as_nanos().div_ceil(1_000_000))
+            .unwrap_or(libc::c_int::MAX);
+        // SAFETY: event is one writable pollfd and pidfd remains open for the duration of poll.
+        unsafe { libc::poll(&mut event, 1, timeout_ms) };
+    }
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -218,9 +239,15 @@ pub fn find_executable_in_search_paths(
     let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let cwd_is_root = cwd.parent().is_none();
     // Full-disk policies intentionally have no enumerated writable roots.
-    let full_disk_write = file_system_policy.has_full_disk_write_access();
-    let writable_roots = file_system_policy
-        .get_writable_roots_with_cwd_inheriting_root_metadata(sandbox_policy_cwd)
+    let resolved = file_system_policy
+        .resolve_for_enforcement(
+            sandbox_policy_cwd,
+            FileSystemPolicyProjection::PreSandboxExecutable,
+        )
+        .ok()?;
+    let full_disk_write = resolved.has_full_disk_write_access;
+    let writable_roots = resolved
+        .writable_roots
         .into_iter()
         .map(|mut root| {
             if let Ok(canonical) = std::fs::canonicalize(&root.root)

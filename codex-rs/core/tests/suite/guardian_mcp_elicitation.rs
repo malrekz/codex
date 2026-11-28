@@ -8,6 +8,7 @@ use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::McpServerContribution;
 use codex_extension_api::McpServerContributionContext;
 use codex_extension_api::McpServerContributor;
+use codex_features::Feature;
 use codex_otel::MetricsClient;
 use codex_otel::MetricsConfig;
 use codex_protocol::config_types::ApprovalsReviewer;
@@ -23,6 +24,7 @@ use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
 use core_test_support::apps_test_server::apps_enabled_builder;
 use core_test_support::responses;
+use core_test_support::responses::ResponsesRequest;
 use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_wine_exec;
 use core_test_support::test_codex::local_requests;
@@ -105,7 +107,7 @@ for line in sys.stdin:
         else:
             result = approval_results if multiple else request.get("result")
             send({"id": pending_call, "result": {"content": [
-                {"type": "text", "text": json.dumps(result)}]}})
+                {"type": "text", "text": json.dumps(result, sort_keys=multiple)}]}})
         continue
     elif method == "resources/list":
         result = {"resources": []}
@@ -127,6 +129,7 @@ async fn interrupt_aborts_server_initiated_mcp_guardian_review() -> Result<()> {
     let mcp_servers = serde_json::from_value(json!({
         "elicitation": {
             "command": if cfg!(windows) { "python" } else { "python3" },
+            "cwd": std::env::current_dir()?,
             "args": ["-u", "-c", ELICITATION_SERVER],
             "default_tools_approval_mode": "approve",
         }
@@ -139,7 +142,7 @@ async fn interrupt_aborts_server_initiated_mcp_guardian_review() -> Result<()> {
             .set(mcp_servers)
             .expect("set MCP fixture");
     });
-    let test = builder.build_with_auto_env(&server).await?;
+    let test = builder.build_with_remote_and_local_env(&server).await?;
     wait_for_mcp_server(&test.codex, "elicitation").await?;
     responses::mount_sse_once(
         &server,
@@ -274,6 +277,7 @@ async fn server_initiated_mcp_elicitation_can_require_synchronous_auto_review(
     let mcp_servers = serde_json::from_value(json!({
         "elicitation": {
             "command": if cfg!(windows) { "python" } else { "python3" },
+            "cwd": std::env::current_dir()?,
             "args": ["-u", "-c", ELICITATION_SERVER, serde_json::to_string(&meta)?],
             "default_tools_approval_mode": "approve",
         }
@@ -289,7 +293,7 @@ async fn server_initiated_mcp_elicitation_can_require_synchronous_auto_review(
                 policy: None,
                 policy_template: None,
                 node_repl_policy: None,
-                rejection_instructions: Some(REJECTION_INSTRUCTIONS.to_string()),
+                rejection_instructions: Some(REJECTION_INSTRUCTIONS.into()),
                 timeout_instructions: None,
             });
         })
@@ -305,7 +309,7 @@ async fn server_initiated_mcp_elicitation_can_require_synchronous_auto_review(
                 .set(mcp_servers)
                 .expect("set MCP fixture");
         });
-    let test = builder.build_with_auto_env(&server).await?;
+    let test = builder.build_with_remote_and_local_env(&server).await?;
     wait_for_mcp_server(&test.codex, "elicitation").await?;
     responses::mount_sse_once(
         &server,
@@ -418,9 +422,13 @@ enum CallIdSource {
     PreviousTurn,
 }
 
+enum NestedApprovalContext {
+    Default,
+    Enabled,
+}
+
 #[test_case("codex_apps", false, CallIdSource::Host; "browser_connector")]
 #[test_case("codex_apps", true, CallIdSource::Host; "strict_browser_connector")]
-#[test_case("node_repl", false, CallIdSource::Host; "ordinary_node_repl")]
 #[test_case("node_repl", true, CallIdSource::Host; "strict_node_repl")]
 #[test_case("cua_repl", false, CallIdSource::Host; "ordinary_cua_repl")]
 #[test_case("cua_repl", true, CallIdSource::Host; "strict_cua_repl")]
@@ -437,8 +445,49 @@ async fn node_elicitations_attribute_independent_reviews_without_changing_action
     strict_auto_review: bool,
     call_id_source: CallIdSource,
 ) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "the MCP fixture requires a host Python interpreter");
+    assert_nested_elicitation_reviews(
+        server_name,
+        strict_auto_review,
+        call_id_source,
+        NestedApprovalContext::Enabled,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn strict_browser_nested_review_omits_enclosing_call_by_default() -> Result<()> {
+    assert_nested_elicitation_reviews(
+        "codex_apps",
+        /*strict_auto_review*/ true,
+        CallIdSource::Host,
+        NestedApprovalContext::Default,
+    )
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn nested_elicitation_request_history() -> Result<Vec<ResponsesRequest>> {
+    assert_nested_elicitation_reviews(
+        "node_repl",
+        /*strict_auto_review*/ false,
+        CallIdSource::Host,
+        NestedApprovalContext::Enabled,
+    )
+    .await
+}
+
+async fn assert_nested_elicitation_reviews(
+    server_name: &str,
+    strict_auto_review: bool,
+    call_id_source: CallIdSource,
+    nested_approval_context: NestedApprovalContext,
+) -> Result<Vec<ResponsesRequest>> {
+    skip_if_no_network!(Ok(Vec::new()));
+    skip_if_wine_exec!(
+        Ok(Vec::new()),
+        "the MCP fixture requires a host Python interpreter"
+    );
 
     let browser = server_name == "codex_apps";
     let actions = [
@@ -483,6 +532,7 @@ async fn node_elicitations_attribute_independent_reviews_without_changing_action
     let server = responses::start_mock_server().await;
     let fixture_config = json!({
         "command": if cfg!(windows) { "python" } else { "python3" },
+        "cwd": std::env::current_dir()?,
         "args": ["-u", "-c", ELICITATION_SERVER, serde_json::to_string(&meta)?,
                  if browser { "browser" } else if call_id_source == CallIdSource::Host { "forward" } else { "omit" }],
         "default_tools_approval_mode": "approve",
@@ -507,6 +557,7 @@ async fn node_elicitations_attribute_independent_reviews_without_changing_action
     } else {
         test_codex()
     };
+    let include_enclosing_call = matches!(nested_approval_context, NestedApprovalContext::Enabled);
     let mut builder = builder.with_config(move |config| {
         config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
         config.approvals_reviewer = if strict_auto_review {
@@ -514,17 +565,27 @@ async fn node_elicitations_attribute_independent_reviews_without_changing_action
         } else {
             ApprovalsReviewer::AutoReview
         };
+        if include_enclosing_call {
+            config
+                .features
+                .enable(Feature::GuardianNestedApprovalContext)
+                .expect("enable nested approval context");
+        }
         config
             .mcp_servers
             .set(mcp_servers)
             .expect("set MCP fixture");
     });
-    let test = builder.build_with_auto_env(&server).await?;
+    let test = builder.build_with_remote_and_local_env(&server).await?;
     wait_for_mcp_server(&test.codex, server_name).await?;
-    if matches!(
-        call_id_source,
-        CallIdSource::WrongServer | CallIdSource::PreviousTurn
-    ) {
+    let attributed = call_id_source == CallIdSource::Host && server_name != "elicitation";
+    let capture_history = attributed && server_name == "node_repl" && !strict_auto_review;
+    if capture_history
+        || matches!(
+            call_id_source,
+            CallIdSource::WrongServer | CallIdSource::PreviousTurn
+        )
+    {
         let seed_server = if call_id_source == CallIdSource::WrongServer {
             "cua_repl"
         } else {
@@ -537,7 +598,7 @@ async fn node_elicitations_attribute_independent_reviews_without_changing_action
                     "seed-invocation",
                     &format!("mcp__{seed_server}"),
                     "js",
-                    r#"{"seed":true}"#,
+                    r#"{"code":"await browser.doEarlierAction()","seed":true}"#,
                 ),
                 responses::ev_completed("seed-call"),
             ]),
@@ -554,6 +615,8 @@ async fn node_elicitations_attribute_independent_reviews_without_changing_action
         }
     }
     let parent_arguments = json!({"code": "await browser.doTwoActions()"});
+    let parent_argument_text = parent_arguments.to_string();
+    let parent_tool_name = if browser { "_js" } else { "js" };
     responses::mount_sse_once(
         &server,
         responses::sse(vec![
@@ -563,8 +626,8 @@ async fn node_elicitations_attribute_independent_reviews_without_changing_action
                     "mcp__{server_name}{}",
                     if browser { "__browser" } else { "" }
                 ),
-                if browser { "_js" } else { "js" },
-                &parent_arguments.to_string(),
+                parent_tool_name,
+                &parent_argument_text,
             ),
             responses::ev_completed("parent-tool"),
         ]),
@@ -572,19 +635,18 @@ async fn node_elicitations_attribute_independent_reviews_without_changing_action
     .await;
     let mut guardian = Vec::new();
     for outcome in ["allow", "deny"] {
+        // Keep the fixture text stable across serde_json map-order features.
+        let mut verdict = json!({
+            "risk_level": "low", "user_authorization": "high",
+            "outcome": outcome, "rationale": "Independent inner action decision.",
+        });
+        verdict.sort_all_objects();
         guardian.push(
             responses::mount_sse_once_match(
                 &server,
                 wiremock::matchers::header("x-openai-subagent", "guardian"),
                 responses::sse(vec![
-                    responses::ev_assistant_message(
-                        "review-result",
-                        &json!({
-                            "risk_level": "low", "user_authorization": "high",
-                            "outcome": outcome, "rationale": "Independent inner action decision.",
-                        })
-                        .to_string(),
-                    ),
+                    responses::ev_assistant_message("review-result", &verdict.to_string()),
                     responses::ev_completed(outcome),
                 ]),
             )
@@ -628,7 +690,6 @@ async fn node_elicitations_attribute_independent_reviews_without_changing_action
     }
     assert_eq!(assessments.len(), 2);
     assert_ne!(assessments[0].id, assessments[1].id);
-    let attributed = call_id_source == CallIdSource::Host && server_name != "elicitation";
     for (index, (assessment, status)) in assessments
         .iter()
         .zip([
@@ -666,14 +727,38 @@ async fn node_elicitations_attribute_independent_reviews_without_changing_action
                 text.contains("Browser connector (`connector_openai_browser` on `codex_apps`)")
             }));
         }
-        let prompt = request.message_input_texts("user").join("\n");
-        let action_text = prompt
-            .rsplit_once("Planned action JSON:\n")
-            .context("Guardian planned action")?
+        let prompt = request
+            .message_input_text_groups("user")
+            .pop()
+            .context("latest Guardian review")?
+            .concat();
+        let approval_block = prompt
+            .rsplit_once(">>> APPROVAL REQUEST START\n")
+            .context("Guardian approval start")?
             .1
             .split_once("\n>>> APPROVAL REQUEST END")
             .context("Guardian action end")?
             .0;
+        let enclosing_call = approval_block
+            .lines()
+            .find_map(|line| line.strip_prefix("Enclosing call for this review: "));
+        assert_eq!(
+            enclosing_call.is_some(),
+            attributed && include_enclosing_call
+        );
+        if let Some(record) = enclosing_call {
+            assert_eq!(
+                serde_json::from_str::<Value>(record)?,
+                json!({
+                    "tool": format!("tool {parent_tool_name} call"),
+                    "arguments": parent_argument_text,
+                })
+            );
+        }
+        let action_text = approval_block
+            .split_once("Planned action JSON:\n")
+            .context("Guardian planned action")?
+            .1;
         assert_eq!(
             serde_json::from_str::<Value>(action_text)?,
             json!({
@@ -730,7 +815,11 @@ async fn node_elicitations_attribute_independent_reviews_without_changing_action
             .contains("Independent inner action decision.")
     );
     test.codex.shutdown_and_wait().await?;
-    Ok(())
+    Ok(if capture_history {
+        responses::received_responses_requests(&server).await
+    } else {
+        Vec::new()
+    })
 }
 
 #[test_case("connector_openai_browser", None; "missing_correlation")]
@@ -759,6 +848,7 @@ async fn strict_browser_nested_review_requires_live_browser_identity(
     }
     let fixture_config = serde_json::from_value(json!({
         "command": if cfg!(windows) { "python" } else { "python3" },
+        "cwd": std::env::current_dir()?,
         "args": ["-u", "-c", ELICITATION_SERVER, "{}", "browser",
                  json!({"_meta": meta}).to_string(), registered_connector_id],
         "default_tools_approval_mode": "approve",
@@ -772,7 +862,7 @@ async fn strict_browser_nested_review_requires_live_browser_identity(
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             config.approvals_reviewer = ApprovalsReviewer::User;
         });
-    let test = builder.build_with_auto_env(&server).await?;
+    let test = builder.build_with_remote_and_local_env(&server).await?;
     wait_for_mcp_server(&test.codex, "codex_apps").await?;
     responses::mount_sse_once(
         &server,
@@ -844,6 +934,7 @@ async fn user_review_preserves_unsupported_guardian_elicitations(mode: &str) -> 
     let mcp_servers = serde_json::from_value(json!({
         "elicitation": {
             "command": if cfg!(windows) { "python" } else { "python3" },
+            "cwd": std::env::current_dir()?,
             "args": ["-u", "-c", ELICITATION_SERVER, "{}", "", params.to_string()],
             "default_tools_approval_mode": "approve",
         }
@@ -865,7 +956,7 @@ async fn user_review_preserves_unsupported_guardian_elicitations(mode: &str) -> 
                 .set(mcp_servers)
                 .expect("set MCP fixture");
         })
-        .build_with_auto_env(&server)
+        .build_with_remote_and_local_env(&server)
         .await?;
     wait_for_mcp_server(&test.codex, "elicitation").await?;
     responses::mount_sse_once(
@@ -955,11 +1046,16 @@ async fn yielded_code_mode_elicitation_keeps_live_invocation_metadata() -> Resul
     let mcp_servers = serde_json::from_value(json!({
         "node_repl": {
             "command": if cfg!(windows) { "python" } else { "python3" },
+            "cwd": std::env::current_dir()?,
             "args": ["-u", "-c", ELICITATION_SERVER, meta.to_string(), "forward"],
             "default_tools_approval_mode": "approve",
         }
     }))?;
+    let metrics = MetricsClient::new(
+        MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
+    )?;
     let mut builder = test_codex()
+        .with_thread_extension(metrics.clone())
         .with_model_info_override("gpt-5.2", |model| {
             model.tool_mode = Some(codex_protocol::openai_models::ToolMode::CodeMode);
             model.experimental_supported_tools = vec!["test_sync_tool".to_string()];
@@ -977,16 +1073,7 @@ async fn yielded_code_mode_elicitation_keeps_live_invocation_metadata() -> Resul
             config.approvals_reviewer = ApprovalsReviewer::User;
             config.mcp_servers.set(mcp_servers).unwrap();
         });
-    let mut test = builder.build_with_auto_env(&server).await?;
-    let metrics = MetricsClient::new(
-        MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
-    )?;
-    let mut options = test.start_thread_options().await;
-    options.history_mode = Some(codex_protocol::protocol::ThreadHistoryMode::Legacy);
-    options.thread_extension_init.insert(metrics.clone());
-    let thread = test.thread_manager.start_thread(options).await?;
-    test.codex.shutdown_and_wait().await?;
-    test.codex = thread.thread;
+    let test = builder.build_with_remote_and_local_env(&server).await?;
     wait_for_mcp_server(&test.codex, "node_repl").await?;
     let barrier = r#"await tools.test_sync_tool({barrier: {
         id: "elicitation-origin", participants: 2, timeout_ms: 60000

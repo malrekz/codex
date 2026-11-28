@@ -19,6 +19,7 @@ use codex_api::Reasoning;
 use codex_api::ReasoningContext;
 use codex_api::ResponsesApiRequest;
 use codex_context_fragments::RenderedFragment;
+use codex_core::SharedModelsManager;
 use codex_core::cyber_access_program::ApiKeyCyberAccessPrograms;
 use codex_extension_api::ExtensionMetrics;
 use codex_history::ResponseItemEnvelope;
@@ -32,6 +33,7 @@ use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::turn_input::CyberAccessProgram;
 use thiserror::Error;
+use tokio::sync::Mutex;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -45,6 +47,7 @@ const MAX_CONCURRENT_REQUESTS: usize = 16;
 
 /// Host-owned provider, authentication, and attribution for one Luna connection.
 pub struct LunaSamplerConfig {
+    pub quote_guardian_replies: bool,
     /// Provider and credentials selected for the owning thread.
     pub provider: SharedModelProvider,
     /// Provider and feature policy shared with ordinary model requests.
@@ -67,6 +70,8 @@ pub struct LunaSamplerConfig {
     pub originator: Option<String>,
     /// Optional inference service tier.
     pub service_tier: Option<String>,
+    /// Host-selected catalog, initialized when scoring needs Luna metadata.
+    pub(super) guardian_catalog: Option<SharedModelsManager>,
     /// Luna model's host-resolved encrypted-compaction compatibility hash.
     pub luna_compaction_hash: Option<String>,
     /// Complete input allowance resolved for the classifier model.
@@ -78,7 +83,7 @@ pub struct LunaSamplerConfig {
 /// One tool-less Luna classification request.
 pub struct LunaSamplingRequest {
     /// Generator selected by the owning session for response items.
-    pub item_id_generator: codex_protocol::ItemIdGenerator,
+    pub context_ids: codex_thread_context_ids::ThreadContextIds,
     /// Cyber selection captured from the owning turn; Daybreak reviews use Blue.
     pub cyber_access_program: Option<CyberAccessProgram>,
     /// ID of the response handling the classified tool.
@@ -98,6 +103,8 @@ pub struct LunaSamplingRequest {
     pub root_turn_id: Option<String>,
     /// Sampling expiry remains active until its response finishes draining.
     pub(super) pending_score: Option<PendingScore>,
+    /// Responses turn ID for this classifier execution.
+    pub(super) turn_id: Uuid,
 }
 
 /// Admitted retained input and Luna settings consumed together at execution.
@@ -127,6 +134,9 @@ pub enum LunaSamplerError {
     /// The classification expired, lost its owning generation, or was replaced at capacity.
     #[error("Luna request was superseded by a newer classification")]
     Superseded,
+    /// Root evidence could not be checked for this classification.
+    #[error("Guardian root evidence unavailable")]
+    RootEvidenceUnavailable,
     /// The complete classifier input exceeded the model allowance.
     #[error("Luna input exceeds the complete request budget")]
     InputTooLarge,
@@ -139,6 +149,7 @@ pub enum LunaSamplerError {
 pub struct LunaSampler {
     config: Arc<LunaSamplerConfig>,
     connections: Arc<ConnectionPool>,
+    catalog_initialization_lock: Arc<Mutex<()>>,
 }
 
 impl LunaSampler {
@@ -156,7 +167,38 @@ impl LunaSampler {
         Self {
             connections: ConnectionPool::new(Arc::clone(&config)),
             config,
+            catalog_initialization_lock: Arc::new(Mutex::new(())),
         }
+    }
+
+    pub(super) async fn ensure_catalog_initialized(&self) {
+        if let Some(catalog) = &self.config.guardian_catalog {
+            catalog
+                .ensure_initialized(self.config.http_client_factory.clone())
+                .await;
+        }
+    }
+
+    /// Retry catalog discovery without delaying tool dispatch or overlapping retries.
+    pub(super) fn retry_catalog_initialization_in_background(
+        self: &Arc<Self>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let catalog = self.config.guardian_catalog.as_ref()?;
+        if !catalog.needs_initialization() {
+            return None;
+        }
+        let guard = Arc::clone(&self.catalog_initialization_lock)
+            .try_lock_owned()
+            .ok()?;
+        let sampler = Arc::clone(self);
+        Some(tokio::spawn(async move {
+            let _guard = guard;
+            sampler.ensure_catalog_initialized().await;
+        }))
+    }
+
+    pub(super) fn max_input_tokens(&self) -> usize {
+        self.config.max_input_tokens
     }
 
     pub(super) async fn prewarm(&self) {
@@ -213,7 +255,7 @@ impl LunaSampler {
             if item.id().is_none()
                 && let Some(prefix) = item.id_prefix()
             {
-                item.set_id(Some((request.item_id_generator)(prefix)));
+                item.set_id(Some(request.context_ids.next_item(prefix)));
             }
         }
     }
@@ -225,6 +267,7 @@ impl LunaSampler {
         auth_owner: Option<AuthOwner>,
     ) -> execution::SamplingExecution {
         let api_request = ResponsesApiRequest {
+            request_country: Default::default(),
             model: MODEL.to_owned(),
             input,
             tools: None,
@@ -256,16 +299,11 @@ impl LunaSampler {
             config: Arc::clone(&self.config),
             connections: Arc::clone(&self.connections),
             request: api_request,
-            // Retries keep the classification's inference turn identity.
-            turn_id: Uuid::now_v7().to_string(),
+            turn_id: request.turn_id.to_string(),
             parent_response_id: request.parent_response_id.clone(),
             parent_turn_id: request.parent_turn_id.clone(),
             root_turn_id: request.root_turn_id.clone(),
         }
-    }
-
-    pub(super) fn max_input_tokens(&self) -> usize {
-        self.config.max_input_tokens
     }
 
     /// Publishes the early score and returns only validated, completed history.
@@ -283,8 +321,7 @@ impl LunaSampler {
             ready: Some(ready),
             output: Some(Vec::new()),
             early_score: None,
-            remaining_tokens: self
-                .config
+            remaining_tokens: review_request
                 .max_input_tokens
                 .saturating_sub(INPUT_TOKEN_MARGIN)
                 .saturating_sub(review_request.input_tokens),
@@ -296,12 +333,24 @@ impl LunaSampler {
             .map(|envelope| (envelope.item, envelope.metadata))
             .unzip();
         let mut execution = self.execution(&sampling, input, auth_owner);
+        // Only the request sees tool outputs. Restore native replies for transcript deduplication.
+        let mut native_replies = Vec::new();
+        if self.config.quote_guardian_replies {
+            for (index, item) in execution.request.input.iter_mut().enumerate() {
+                if let Some(output) = codex_guardian_context::subagent_reply_output(item) {
+                    native_replies.push((index, std::mem::replace(item, output)));
+                }
+            }
+        }
         execution.request.include = vec!["reasoning.encrypted_content".to_owned()];
         let mut telemetry = telemetry::SamplingTelemetry::new(
             self.config.metrics.clone(),
             sampling.pending_score.clone(),
         );
         let result = execution.run(&mut completion, &mut telemetry).await;
+        for (index, item) in native_replies {
+            execution.request.input[index] = item;
+        }
         execution
             .request
             .input

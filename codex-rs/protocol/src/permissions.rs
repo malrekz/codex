@@ -20,6 +20,7 @@ use strum_macros::Display;
 use tracing::error;
 use ts_rs::TS;
 
+use crate::models::PermissionProfile;
 use crate::protocol::NetworkAccess;
 use crate::protocol::SandboxPolicy;
 use crate::protocol::WritableRoot;
@@ -594,6 +595,18 @@ pub fn project_roots_glob_pattern(subpath: &Path) -> String {
     format!("{PROJECT_ROOTS_GLOB_PATTERN_PREFIX}{}", subpath.display())
 }
 
+pub(crate) fn has_workspace_root_rules(entries: &[FileSystemSandboxEntry]) -> bool {
+    entries.iter().any(|entry| match &entry.path {
+        FileSystemPath::Special { value } => {
+            matches!(value, FileSystemSpecialPath::ProjectRoots { .. })
+        }
+        FileSystemPath::GlobPattern { pattern } => {
+            pattern.starts_with(PROJECT_ROOTS_GLOB_PATTERN_PREFIX)
+        }
+        FileSystemPath::Path { .. } => false,
+    })
+}
+
 fn read_only_file_system_entries() -> Vec<FileSystemSandboxEntry> {
     vec![FileSystemSandboxEntry::new(
         FileSystemPath::Special {
@@ -682,7 +695,7 @@ impl FileSystemSandboxPolicy {
     }
 
     /// Returns whether this policy denies reads on the selected executor.
-    fn has_denied_read_restrictions_for_convention(
+    pub fn has_denied_read_restrictions_for_convention(
         &self,
         convention: Option<PathConvention>,
     ) -> bool {
@@ -1461,18 +1474,6 @@ impl FileSystemSandboxPolicy {
         self.get_writable_roots_with_cwd_impl(cwd, FileSystemPolicyProjection::Native)
     }
 
-    /// Omits redundant root-metadata mounts when the filesystem root is writable.
-    ///
-    /// Explicit root metadata writes still disable their default protection. Linux
-    /// inherits those writes from its root bind so a metadata symlink cannot cause
-    /// a second bind to reopen its target under an explicitly denied directory.
-    pub fn get_writable_roots_with_cwd_inheriting_root_metadata(
-        &self,
-        cwd: &Path,
-    ) -> Vec<WritableRoot> {
-        self.get_writable_roots_with_cwd_impl(cwd, FileSystemPolicyProjection::LinuxMounts)
-    }
-
     /// Reports full-disk writes when every explicit writable path can be projected locally.
     /// Preserves the legacy fallback used by startup checks and diagnostic labels,
     /// using this host's path convention.
@@ -1602,6 +1603,7 @@ impl FileSystemSandboxPolicy {
                 cfg!(target_os = "linux")
             }
             FileSystemPolicyProjection::PreserveMutableRoots => cfg!(target_os = "macos"),
+            FileSystemPolicyProjection::PreSandboxExecutable => false,
         };
         let resolved_gitdir_entries: Vec<ResolvedFileSystemEntry> = if include_resolved_gitdirs {
             effective_entries
@@ -1663,7 +1665,7 @@ impl FileSystemSandboxPolicy {
             .ok()
             .map(|cwd| projection.resolve_writable_path(cwd));
 
-        dedup_absolute_paths(
+        let mut roots: Vec<WritableRoot> = dedup_absolute_paths(
             writable_entries
                 .iter()
                 .map(|entry| entry.effective_path.clone())
@@ -1688,11 +1690,15 @@ impl FileSystemSandboxPolicy {
             let protected_metadata_names =
                 protected_metadata_names_for_writable_root(matching, &root, &raw_writable_roots);
             let protect_missing_dot_codex = effective_cwd.as_ref() == Some(&root);
-            let mut read_only_subpaths: Vec<AbsolutePathBuf> =
-                default_read_only_subpaths_for_writable_root(&root, protect_missing_dot_codex)
-                    .into_iter()
-                    .filter(|path| !has_explicit_resolved_path_entry(resolved_entries, path))
-                    .collect();
+            let mut read_only_subpaths =
+                if projection == FileSystemPolicyProjection::PreSandboxExecutable {
+                    Vec::new()
+                } else {
+                    default_read_only_subpaths_for_writable_root(&root, protect_missing_dot_codex)
+                        .into_iter()
+                        .filter(|path| !has_explicit_resolved_path_entry(resolved_entries, path))
+                        .collect()
+                };
             // Narrower explicit non-write entries carve out broader writable roots.
             // More specific write entries still remain writable because they appear
             // as separate WritableRoot values and are checked independently.
@@ -1763,7 +1769,13 @@ impl FileSystemSandboxPolicy {
                 ),
             }
         })
-        .collect()
+        .collect();
+        if projection == FileSystemPolicyProjection::PreSandboxExecutable {
+            for root in &mut roots {
+                root.protected_metadata_names.clear();
+            }
+        }
+        roots
     }
 
     /// Returns explicit unreadable roots resolved against the provided cwd.
@@ -2422,6 +2434,52 @@ pub(crate) fn default_read_only_subpaths_for_writable_root(
     }
 
     dedup_absolute_paths(subpaths, /*normalize_effective_paths*/ false)
+}
+
+/// Resolves the compatibility writable roots for a permission profile.
+pub fn compatibility_writable_roots_for_permission_profile(
+    permissions: &PermissionProfile,
+    cwd: &Path,
+) -> Vec<WritableRoot> {
+    compatibility_sandbox_policy_for_permission_profile(permissions, cwd)
+        .get_writable_roots_with_cwd(cwd)
+}
+
+/// Builds a legacy sandbox policy, using the workspace-write fallback for
+/// profiles that cannot be expressed directly.
+pub fn compatibility_sandbox_policy_for_permission_profile(
+    permissions: &PermissionProfile,
+    cwd: &Path,
+) -> SandboxPolicy {
+    if let Ok(policy) = permissions.to_legacy_sandbox_policy(cwd) {
+        return policy;
+    }
+
+    let (file_system_policy, network_policy) = permissions.to_runtime_permissions();
+    let cwd_abs = AbsolutePathBuf::from_absolute_path(cwd).ok();
+    let writable_roots = file_system_policy
+        .get_writable_roots_with_cwd(cwd)
+        .into_iter()
+        .map(|root| root.root)
+        .filter(|root| cwd_abs.as_ref() != Some(root))
+        .collect();
+    let tmpdir_writable = std::env::var_os("TMPDIR")
+        .filter(|tmpdir| !tmpdir.is_empty())
+        .and_then(|tmpdir| AbsolutePathBuf::from_absolute_path(PathBuf::from(tmpdir)).ok())
+        .is_some_and(|tmpdir| {
+            file_system_policy.can_write_local_path_with_cwd(tmpdir.as_path(), cwd)
+        });
+    let slash_tmp = Path::new("/tmp");
+    let slash_tmp_writable = slash_tmp.is_absolute()
+        && slash_tmp.is_dir()
+        && file_system_policy.can_write_local_path_with_cwd(slash_tmp, cwd);
+
+    SandboxPolicy::WorkspaceWrite {
+        writable_roots,
+        network_access: network_policy.is_enabled(),
+        exclude_tmpdir_env_var: !tmpdir_writable,
+        exclude_slash_tmp: !slash_tmp_writable,
+    }
 }
 
 /// Rebuilds the filesystem policy that legacy sandbox runtimes enforce for a

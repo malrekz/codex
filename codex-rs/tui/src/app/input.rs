@@ -22,12 +22,9 @@ impl App {
         if self.focused_sidebar_chooser(tui) {
             return false;
         }
-        let rename_active = self
-            .chat_widget
-            .selected_index_for_active_view(AGENTS_OVERVIEW_VIEW_ID)
-            .is_some();
+        let overview_owns_input = self.agents_overview_has_focus();
         let escape = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
-        let insert_escape = if rename_active {
+        let insert_escape = if overview_owns_input {
             let state = self
                 .agents_overview
                 .view_state
@@ -50,11 +47,11 @@ impl App {
             && (key_event.modifiers == KeyModifiers::ALT
                 || key_event.modifiers == (KeyModifiers::ALT | KeyModifiers::SHIFT))
             // ChatWidget's fixed image-paste shortcut is not in the configurable keymap.
-            && !(!rename_active
+            && !(!overview_owns_input
                 && key_event.kind == KeyEventKind::Press
                 && matches!(key_event.code, KeyCode::Char('v' | 'V')))
             // Empty-draft agent navigation also has fixed legacy-terminal fallbacks.
-            && !(!rename_active
+            && !(!overview_owns_input
                 && self.chat_widget.composer_text_with_pending().is_empty()
                 && (previous_agent_shortcut_matches(key_event, /*allow_word_motion_fallback*/ true)
                     || next_agent_shortcut_matches(key_event, /*allow_word_motion_fallback*/ true)))
@@ -94,24 +91,43 @@ impl App {
         self.chat_widget
             .observe_config_editor_transition_key_event(key_event);
         self.transcript_view.set_keymap_bindings(&self.keymap);
-        if let Some(Overlay::Transcript(overlay)) = &mut self.overlay {
+        if let Some(overlay) = &mut self.overlay {
             overlay.set_keymap_bindings(&self.keymap);
         }
-        if self.overlay.is_none() && self.chat_widget.handle_quick_dial_menu(key_event) {
+        if self.overlay.is_none()
+            && !self.workspace_center_owns_input()
+            && self.chat_widget.handle_quick_dial_menu(key_event)
+        {
             return None;
         }
         let contexts = self.key_chord_contexts(tui);
         let select_mode_chord = self.select_mode_owns_chord(tui, key_event);
-        if (matches!(&self.overlay, Some(Overlay::Transcript(overlay)) if overlay.owns_interaction_key(key_event))
+        if (self
+            .overlay
+            .as_ref()
+            .and_then(Overlay::input_transcript)
+            .is_some_and(|view| view.owns_interaction_key(key_event))
             || (tui.is_owned_screen()
                 && self.overlay.is_none()
                 && !self.focused_sidebar_chooser(tui)
                 && self.chat_widget.no_modal_or_popup_active()
-                && self.transcript_view.owns_interaction_key(key_event)
-                && (self.transcript_view.has_active_interaction()
-                    || self.backtrack.overlay_preview_active
-                    || crate::transcript_view::JumpTarget::from_key(key_event).is_none())))
+                && self.focused_document().map_or_else(
+                    || {
+                        self.transcript_view.owns_interaction_key(key_event)
+                            && (self.transcript_view.has_active_interaction()
+                                || self.backtrack.overlay_preview_active
+                                || crate::transcript_view::JumpTarget::from_key(key_event)
+                                    .is_none())
+                    },
+                    |document| {
+                        document.owns_interaction_key(key_event)
+                            && (!document.allows_tab_shortcut(key_event, &self.keymap)
+                                || crate::transcript_view::JumpTarget::from_key(key_event)
+                                    .is_none())
+                    },
+                )))
             && !select_mode_chord
+            && !self.workspace_center_owns_input()
         {
             let close = tui.is_owned_screen()
                 && self.overlay.is_none()
@@ -122,7 +138,8 @@ impl App {
                 (close
                     && action.context == crate::keymap::KeymapContext::Pager
                     && action.action == "close_transcript")
-                    || (action.is_side_pane() && contexts.contains_action(action))
+                    || ((action.is_side_pane() || action.action == "open_agents")
+                        && contexts.contains_action(action))
             };
             let chord = match self.key_chord_matcher.clone().advance(
                 key_event,
@@ -152,6 +169,12 @@ impl App {
         }
         let was_pending = self.key_chord_matcher.is_pending();
         if !was_pending
+            && self.workspace_center_owns_input()
+            && self.agents_overview_binding_matches(key_event)
+        {
+            return Some(key_event);
+        }
+        if !was_pending
             && contexts.is_warnings()
             && (crate::key_hint::plain(KeyCode::Char('k')).is_press(key_event)
                 || (!crate::key_hint::is_plain_text_key_event(key_event)
@@ -177,10 +200,14 @@ impl App {
         {
             return Some(key_event);
         }
-        match self
+        let matched = self
             .key_chord_matcher
-            .advance(key_event, &self.keymap.chords, contexts)
-        {
+            .advance(key_event, &self.keymap.chords, contexts);
+        let pending = self.key_chord_matcher.is_pending();
+        if pending != was_pending {
+            self.chat_widget.set_key_chord_pending(pending);
+        }
+        match matched {
             crate::keymap::KeyChordMatch::PassThrough => {
                 if was_pending {
                     self.chat_widget.request_redraw();
@@ -214,6 +241,7 @@ impl App {
         }
         let contexts = self.key_chord_contexts(tui);
         if self.key_chord_matcher.expire(contexts) {
+            self.chat_widget.set_key_chord_pending(/*pending*/ false);
             self.chat_widget.request_redraw();
         }
     }
@@ -221,19 +249,33 @@ impl App {
     pub(super) fn cancel_pending_key_chord(&mut self) {
         self.chat_widget.cancel_quick_dial_menu();
         if self.key_chord_matcher.cancel() {
+            self.chat_widget.set_key_chord_pending(/*pending*/ false);
             self.chat_widget.request_redraw();
         }
     }
 
-    fn focused_sidebar_chooser(&self, tui: &tui::Tui) -> bool {
+    pub(super) fn focused_sidebar_chooser(&self, tui: &tui::Tui) -> bool {
         self.conversation_focus_available(tui)
             && self.chooser_focus() == Some(super::sidebar::PaneFocus::Sidebar)
             && self.sidebar_chooser_available()
     }
 
-    fn key_chord_contexts(&self, tui: &tui::Tui) -> crate::keymap::KeymapContextSet {
+    pub(super) fn key_chord_contexts(&self, tui: &tui::Tui) -> crate::keymap::KeymapContextSet {
         let contexts = self.active_keymap_contexts();
         if !self.conversation_focus_available(tui) {
+            return contexts;
+        }
+        if self.workspace_center_owns_input()
+            && self
+                .agents_overview
+                .workspace
+                .view
+                .as_ref()
+                .is_some_and(|view| !view.owns_nested_input())
+        {
+            return contexts.with_pane_directions().with_main_composer_focus();
+        }
+        if self.workspace_center_owns_input() {
             return contexts;
         }
         if self.focused_sidebar_chooser(tui) {
@@ -269,23 +311,50 @@ impl App {
         }
     }
 
+    pub(super) fn agents_overview_binding_matches(&self, key: KeyEvent) -> bool {
+        keymap_action_ids()
+            .filter(|id| id.context == crate::keymap::KeymapContext::Agents)
+            .any(|id| {
+                bindings_for_action(&self.keymap, id.context.config_name(), id.action)
+                    .is_some_and(|bindings| bindings.is_pressed(key))
+            })
+    }
+
     pub(super) fn active_keymap_contexts(&self) -> crate::keymap::KeymapContextSet {
+        if self.workspace_center_owns_input()
+            && let Some(view) = &self.agents_overview.workspace.view
+        {
+            use crate::bottom_pane::BottomPaneView;
+            return view.keymap_contexts().with_voice_toggle(&self.keymap);
+        }
         use crate::keymap::KeymapContext;
         use crate::keymap::KeymapContextSet;
 
         if let Some(overlay) = &self.overlay {
-            let contexts = match overlay {
-                Overlay::Transcript(view) if view.is_search_editing() => {
+            let contexts = match overlay.input_transcript() {
+                Some(view) if view.is_search_editing() => {
                     KeymapContextSet::new(KeymapContext::Editor)
                 }
-                Overlay::Transcript(view) if view.is_select_mode() => {
+                Some(view) if view.is_select_mode() => {
                     KeymapContextSet::transcript().with_transcript_select()
                 }
                 _ if self.backtrack.overlay_preview_active => KeymapContextSet::browsing(),
-                Overlay::Transcript(_) => KeymapContextSet::transcript(),
-                _ => KeymapContextSet::new(KeymapContext::Pager),
+                Some(_) => KeymapContextSet::transcript(),
+                None => KeymapContextSet::new(KeymapContext::Pager),
             };
             return contexts.with_voice_toggle(&self.keymap);
+        }
+        if self.chat_widget.no_modal_or_popup_active()
+            && let Some(doc) = self.focused_document()
+        {
+            return if doc.path_actions.scroll.is_some() {
+                KeymapContextSet::new(KeymapContext::List)
+            } else if doc.is_search_editing() {
+                KeymapContextSet::new(KeymapContext::Editor)
+            } else {
+                KeymapContextSet::transcript()
+            }
+            .with_voice_toggle(&self.keymap);
         }
         if self.transcript_view.is_search_editing() && self.chat_widget.no_modal_or_popup_active() {
             return KeymapContextSet::new(KeymapContext::Editor).with_voice_toggle(&self.keymap);
@@ -323,6 +392,33 @@ impl App {
             contexts
         };
         contexts.with_voice_toggle(&self.keymap)
+    }
+
+    pub(super) fn voice_toggle_pressed(&self, key: KeyEvent) -> bool {
+        key.kind == KeyEventKind::Press
+            && self
+                .active_keymap_contexts()
+                .contains_action(crate::keymap::KeymapActionId {
+                    context: crate::keymap::KeymapContext::Chat,
+                    action: "toggle_voice",
+                })
+            && self.keymap.chat.toggle_voice.is_pressed(key)
+    }
+
+    pub(super) async fn handle_voice_toggle_key(
+        &mut self,
+        tui: &mut tui::Tui,
+        key: KeyEvent,
+    ) -> bool {
+        if !self.voice_toggle_pressed(key) {
+            return false;
+        }
+        self.cancel_transcript_browsing(tui);
+        if !self.chat_widget.handle_startup_submission_key(key) {
+            self.control_voice(crate::app_event::VoiceControl::Toggle)
+                .await;
+        }
+        true
     }
 
     pub(super) async fn launch_external_editor(&mut self, tui: &mut tui::Tui) {
@@ -447,6 +543,15 @@ impl App {
         if self.chat_widget.fork_in_progress {
             return;
         }
+        if key_event.code == KeyCode::Esc
+            && key_event.modifiers.is_empty()
+            && key_event.kind == KeyEventKind::Press
+            && self.scrollback_cycle_pending()
+        {
+            self.sidebar_mut().cancel_scrollback_cycle();
+            tui.frame_requester().schedule_frame();
+            return;
+        }
         if self.chat_widget.has_provider_error()
             && self.overlay.is_none()
             && self.chat_widget.no_modal_or_popup_active()
@@ -496,7 +601,8 @@ impl App {
                 self.app_event_tx.send(AppEvent::Exit(ExitMode::Immediate));
                 return;
             }
-            if matches!(key_event.code, KeyCode::Char('f' | 'F'))
+            if self.chat_widget.is_external_writer_view()
+                && matches!(key_event.code, KeyCode::Char('f' | 'F'))
                 && (modifiers == KeyModifiers::NONE || modifiers == KeyModifiers::SHIFT)
             {
                 self.chat_widget.fork_in_progress = true;
@@ -504,25 +610,35 @@ impl App {
                     .send(AppEvent::ForkCurrentSession { name: None });
                 return;
             }
-            if matches!(key_event.code, KeyCode::Char('r' | 'R'))
+            let recovery_key = if self.chat_widget.is_archived_view() {
+                matches!(key_event.code, KeyCode::Char('u' | 'U'))
+            } else {
+                matches!(key_event.code, KeyCode::Char('r' | 'R'))
+            };
+            if recovery_key
                 && (modifiers == KeyModifiers::NONE || modifiers == KeyModifiers::SHIFT)
                 && let Some(thread_id) = self.current_displayed_thread_id()
             {
-                let target = SessionTarget {
-                    backend_id: app_server.backend_id(),
-                    path: self
-                        .primary_session_configured
-                        .as_ref()
-                        .and_then(|session| session.rollout_path.clone()),
-                    thread_id,
-                    cwd: None,
-                    history_mode: None,
-                };
-                if let Ok(AppRunControl::Exit(_)) =
-                    self.resume_target_session(tui, app_server, target).await
+                if self.chat_widget.is_archived_view()
+                    && let Err(error) = app_server.thread_unarchive(thread_id).await
+                    && !crate::app_server_session::is_active_writer_error(&error)
                 {
-                    self.app_event_tx.send(AppEvent::Exit(ExitMode::Immediate));
+                    // Another client may have restored it before its notification arrived.
+                    let already_unarchived = error.chain().any(|cause| {
+                        cause.to_string().contains(&format!(
+                            "no archived rollout found for thread id {thread_id}"
+                        ))
+                    }) && app_server
+                        .thread_read(thread_id, /*include_turns*/ false)
+                        .await
+                        .is_ok();
+                    if !already_unarchived {
+                        self.chat_widget
+                            .add_error_message(format!("Failed to unarchive thread: {error}"));
+                        return;
+                    }
                 }
+                archived_thread::resume_displayed_thread(self, tui, app_server, thread_id).await;
                 return;
             }
         }
@@ -676,17 +792,26 @@ impl App {
             return;
         }
 
-        if self.chat_widget.is_read_only_view()
-            && self.overlay.is_none()
-            && self.chat_widget.no_modal_or_popup_active()
-        {
-            if key_event.kind == KeyEventKind::Press
-                && key_event.code == KeyCode::Left
-                && key_event.modifiers == KeyModifiers::NONE
-                && self.chat_widget.agents_navigation_key_available()
+        if self.overlay.is_none() && self.chat_widget.no_modal_or_popup_active() {
+            if self
+                .chat_widget
+                .blocked_thread_command_center_key_pressed(key_event)
             {
                 self.open_agents_overview(app_server);
+                return;
             }
+            if self.chat_widget.is_read_only_view() {
+                return;
+            }
+        }
+
+        if self.scrollback_cycle_pending()
+            && !crate::key_hint::ctrl(KeyCode::Char('c')).is_press(key_event)
+        {
+            let action = self
+                .chat_widget
+                .handle_restricted_key(key_event, RestrictedInputMode::DraftHandoff);
+            self.handle_clipboard_key_action(tui, action);
             return;
         }
 
@@ -760,6 +885,13 @@ impl App {
         };
     }
 
+    pub(super) fn is_side_toggle(&self, key: KeyEvent) -> bool {
+        let bindings = &self.keymap.app.toggle_side_conversation;
+        bindings.is_pressed(key)
+            || bindings.contains(&crate::key_hint::ctrl(KeyCode::Char('/')))
+                && crate::key_hint::ctrl(KeyCode::Char('7')).is_press(key)
+    }
+
     pub(crate) async fn handle_shared_app_keymap_action(
         &mut self,
         tui: &mut tui::Tui,
@@ -771,14 +903,16 @@ impl App {
             self.chat_widget.open_warnings(&self.transcript_cells);
             return true;
         }
-        let side_toggle_bindings = &self.keymap.app.toggle_side_conversation;
-        if side_toggle_bindings.is_pressed(key_event)
-            || side_toggle_bindings.contains(&crate::key_hint::ctrl(KeyCode::Char('/')))
-                && crate::key_hint::ctrl(KeyCode::Char('7')).is_press(key_event)
-        {
-            if let Err(err) = self.toggle_side_conversation(tui, app_server).await {
-                self.chat_widget
-                    .add_error_message(format!("Failed to switch side conversation: {err}"));
+        if self.is_side_toggle(key_event) {
+            if let Some(parent) = self.current_displayed_thread_id()
+                && self.sidebar_parent() == Some(parent)
+                && self.can_cycle_scrollback_chats()
+                && app_server.can_list_saved_side_chats(parent)
+            {
+                self.discover_saved_chats(app_server, parent, /*cycle*/ true);
+                tui.frame_requester().schedule_frame();
+            } else {
+                self.advance_conversation(tui, app_server).await;
             }
             return true;
         }

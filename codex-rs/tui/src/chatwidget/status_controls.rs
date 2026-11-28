@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::bottom_pane::StatusLine;
+use crate::bottom_pane::terminal_title_setup;
 use crate::status::thread_cost_micros;
 
 impl ChatWidget {
@@ -15,7 +16,7 @@ impl ChatWidget {
     /// requested a redraw.
     pub(super) fn set_status(
         &mut self,
-        header: String,
+        header: impl Into<StatusHeader>,
         details: Option<String>,
         details_capitalization: StatusDetailsCapitalization,
         details_max_lines: usize,
@@ -26,12 +27,12 @@ impl ChatWidget {
             && self.status_state.retry_status_header.is_none()
         {
             (
-                compaction::COMPACTION_HEADER.to_string(),
+                compaction::COMPACTION_HEADER.to_string().into(),
                 Some(compaction::COMPACTION_DETAILS.to_string()),
                 STATUS_DETAILS_DEFAULT_MAX_LINES,
             )
         } else {
-            (header, details, details_max_lines)
+            (header.into(), details, details_max_lines)
         };
         let details = details
             .filter(|details| !details.is_empty())
@@ -45,7 +46,7 @@ impl ChatWidget {
                 }
             });
         self.status_state.set_status(StatusIndicatorState {
-            header: header.clone(),
+            header: header.text.clone(),
             details: details.clone(),
             details_max_lines,
         });
@@ -74,13 +75,17 @@ impl ChatWidget {
     /// Convenience wrapper around [`Self::set_status`];
     /// updates the status indicator header and clears any existing details, returning whether the
     /// visible status indicator requested a redraw.
-    pub(super) fn set_status_header(&mut self, header: String) -> bool {
+    pub(super) fn set_status_header(&mut self, header: impl Into<StatusHeader>) -> bool {
         self.set_status(
             header,
             /*details*/ None,
             StatusDetailsCapitalization::CapitalizeFirst,
             STATUS_DETAILS_DEFAULT_MAX_LINES,
         )
+    }
+
+    pub(crate) fn status_line_area(&self) -> ratatui::layout::Rect {
+        self.bottom_pane.status_line_area()
     }
 
     /// Sets the currently rendered footer status-line value.
@@ -250,6 +255,7 @@ impl ChatWidget {
             crate::status::compose_agents_summary(&self.config, &self.instruction_source_paths);
         let (cell, handle) = crate::status::new_status_output_with_rate_limits_handle(
             &self.config,
+            self.confirmed_permissions.as_deref(),
             self.requires_openai_auth,
             self.thread_id
                 .map(|_| self.config.model_provider_id.as_str()),
@@ -261,7 +267,7 @@ impl ChatWidget {
             self.thread_name.clone(),
             self.forked_from,
             rate_limit_snapshots.as_slice(),
-            self.plan_type,
+            self.quota_plan,
             Local::now(),
             self.status_model_display_name(),
             collaboration_mode,
@@ -275,7 +281,7 @@ impl ChatWidget {
         }
         if self.thread_usage_is_available() {
             handle.reserve_thread_usage_label_width();
-            handle.set_thread_usage(self.estimated_thread_usage().cloned());
+            handle.set_thread_usage(self.estimated_thread_usage().cloned(), self.plan_type);
             self.add_to_history(cell);
             self.request_thread_usage_for_status(handle.clone());
         } else {
@@ -301,50 +307,53 @@ impl ChatWidget {
         });
     }
 
+    /// Returns whether terminal history needs to show a corrected account label.
     pub(crate) fn finish_status_rate_limit_refresh(
         &mut self,
         request_id: u64,
         snapshots: Vec<RateLimitSnapshot>,
-    ) {
-        if !self
+    ) -> bool {
+        let Some(index) = self
             .refreshing_status_outputs
             .iter()
-            .any(|(pending_request_id, _)| *pending_request_id == request_id)
-        {
-            return;
-        }
-
+            .position(|(pending_request_id, _)| *pending_request_id == request_id)
+        else {
+            return false;
+        };
         for snapshot in snapshots {
             self.on_rate_limit_snapshot(Some(snapshot));
         }
+        let (_, handle) = self.refreshing_status_outputs.swap_remove(index);
 
         let rate_limit_snapshots: Vec<RateLimitSnapshotDisplay> = self
             .rate_limit_snapshots_by_limit_id
             .values()
             .cloned()
             .collect();
-        let now = Local::now();
-        let mut remaining = Vec::with_capacity(self.refreshing_status_outputs.len());
-        let mut updated_any = false;
-        for (pending_request_id, handle) in self.refreshing_status_outputs.drain(..) {
-            if pending_request_id == request_id {
-                updated_any = true;
-                handle.finish_rate_limit_refresh(rate_limit_snapshots.as_slice(), now);
-            } else {
-                remaining.push((pending_request_id, handle));
-            }
-        }
-        self.refreshing_status_outputs = remaining;
-        if updated_any {
-            self.request_redraw();
-        }
+        let plan_changed =
+            handle.finish_rate_limit_refresh(&rate_limit_snapshots, self.quota_plan, Local::now());
+        self.request_redraw();
+        plan_changed
     }
 
     pub(super) fn open_status_line_setup(&mut self) {
+        use crate::bottom_pane::StatuslineProviderActions;
+
         let configured_status_line_items = self.configured_status_line_items();
+        let providers = if !self.custom_statusline_enabled() {
+            StatuslineProviderActions::Hidden
+        } else if self.thread_params_mode == crate::ThreadParamsMode::Cloud {
+            StatuslineProviderActions::Choose
+        } else {
+            StatuslineProviderActions::CreateAndChoose {
+                backend: self.model_catalog.backend,
+                thread_id: self.thread_id(),
+            }
+        };
         let view = StatusLineSetupView::new(
             Some(configured_status_line_items.as_slice()),
             self.local_settings.tui.status_line_use_colors,
+            providers,
             self.status_surface_preview_data(),
             self.app_event_tx.clone(),
             self.bottom_pane.list_keymap(),
@@ -356,7 +365,7 @@ impl ChatWidget {
         let configured_terminal_title_items = self.configured_terminal_title_items();
         self.terminal_title_setup_original_items =
             Some(self.local_settings.tui.terminal_title.clone());
-        let view = TerminalTitleSetupView::new(
+        let view = terminal_title_setup(
             Some(configured_terminal_title_items.as_slice()),
             self.terminal_title_preview_data(),
             self.app_event_tx.clone(),
