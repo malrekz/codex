@@ -3237,78 +3237,6 @@
       "notes": "Registered by the static model-facing surface scanner."
     },
     {
-      "target": "registered/const/tools__HISTORY_AGENT_NAME_DESCRIPTION.md",
-      "kind": "const",
-      "config_bindings": [],
-      "source": "codex-rs/ext/history-notes/src/tools.rs",
-      "symbol": "HISTORY_AGENT_NAME_DESCRIPTION",
-      "canonical_selector": "instructions.registered.codex_rs_ext_history_notes_src_tools_rs_history_agent_name_description",
-      "aliases": [],
-      "actual_config_key": null,
-      "binding_kind": null,
-      "source_kind": "embedded_const",
-      "role": "static",
-      "override_permission": "registry_only",
-      "export_policy": "source_reference_only",
-      "destination": "registered/const/tools__HISTORY_AGENT_NAME_DESCRIPTION.md",
-      "operator_authored": false,
-      "placeholder": false,
-      "exclusion_reason": null,
-      "source_identity": {
-        "path": "codex-rs/ext/history-notes/src/tools.rs",
-        "byte_length": 23365
-      },
-      "notes": "Registered by the static model-facing surface scanner."
-    },
-    {
-      "target": "registered/const/tools__HISTORY_DESCRIPTION.md",
-      "kind": "const",
-      "config_bindings": [],
-      "source": "codex-rs/ext/history-notes/src/tools.rs",
-      "symbol": "HISTORY_DESCRIPTION",
-      "canonical_selector": "instructions.registered.codex_rs_ext_history_notes_src_tools_rs_history_description",
-      "aliases": [],
-      "actual_config_key": null,
-      "binding_kind": null,
-      "source_kind": "embedded_const",
-      "role": "static",
-      "override_permission": "registry_only",
-      "export_policy": "source_reference_only",
-      "destination": "registered/const/tools__HISTORY_DESCRIPTION.md",
-      "operator_authored": false,
-      "placeholder": false,
-      "exclusion_reason": null,
-      "source_identity": {
-        "path": "codex-rs/ext/history-notes/src/tools.rs",
-        "byte_length": 23365
-      },
-      "notes": "Registered by the static model-facing surface scanner."
-    },
-    {
-      "target": "registered/const/tools__NOTES_DESCRIPTION.md",
-      "kind": "const",
-      "config_bindings": [],
-      "source": "codex-rs/ext/history-notes/src/tools.rs",
-      "symbol": "NOTES_DESCRIPTION",
-      "canonical_selector": "instructions.registered.codex_rs_ext_history_notes_src_tools_rs_notes_description",
-      "aliases": [],
-      "actual_config_key": null,
-      "binding_kind": null,
-      "source_kind": "embedded_const",
-      "role": "static",
-      "override_permission": "registry_only",
-      "export_policy": "source_reference_only",
-      "destination": "registered/const/tools__NOTES_DESCRIPTION.md",
-      "operator_authored": false,
-      "placeholder": false,
-      "exclusion_reason": null,
-      "source_identity": {
-        "path": "codex-rs/ext/history-notes/src/tools.rs",
-        "byte_length": 23365
-      },
-      "notes": "Registered by the static model-facing surface scanner."
-    },
-    {
       "target": "registered/ext__image-generation__imagegen_description.md",
       "kind": "file",
       "config_bindings": [],
@@ -4280,6 +4208,11 @@
     {
       "pattern": "codex-rs/external-agent-migration/src/memory_import.rs",
       "reason": "Explicitly classified as non-model data, protocol, enforcement, status, or UI text."
+    },
+    {
+      "pattern": "codex-rs/guardian-context/src/allocation.rs",
+      "symbol": "MESSAGE_ID_PREFIX",
+      "reason": "Protocol wire-format prefix for generated response-item IDs; it is not model-facing instruction content."
     },
     {
       "pattern": "codex-rs/guardian-context/src/transcript.rs",

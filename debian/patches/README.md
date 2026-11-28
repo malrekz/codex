@@ -30,14 +30,14 @@ Patches `0007`, `0008`, and `0009` are applied only to the disposable patched ch
 `allocative` 0.3.6 source emits both `Allocative for Infallible` and
 `Allocative for !` on nightly, while current Rust treats `Infallible` as the
 never type alias. The selected Buck2 revision
-`9711293c6de502d50583cafb12e4a7b764094d3a` contains the compatible source and
-retains allocative's `bumpalo` 3.11.1 floor, which is compatible with the
-workspace's locked `bumpalo` 3.19.1. Its workspace macro dependencies also
-package requirements, so the disposable checkout regenerates its lockfile from
-the complete patched graph. The same revision carries Starlark's `hashbrown`
-0.17 pins, which keep its `HashTable` types compatible with allocative's
-implementations. A later Buck2 revision raised the bumpalo floor to 3.20.3 and
-is intentionally not selected. The release workflow can retain its nightly
+`84921dd4e8412c984e8acbf159fcfceddb25325c` contains the never-type compatibility
+fix, removes the trait-level `rustc_trivial_field_reads` attribute rejected by
+current nightly Rust, and retains allocative's `bumpalo` 3.20.3 floor, matching
+the workspace's `bumpalo` 3.20.3 requirement. Its workspace macro dependencies
+also preserve the required package versions, so the disposable checkout
+regenerates its lockfile from the complete patched graph. The same revision carries
+Starlark's `hashbrown` 0.17 pins, which keep its `HashTable` types compatible
+with allocative's implementations. The release workflow can retain its nightly
 default without editing the unpatched source checkout. Patch `0008` keeps the
 pre-release Rama crates on one API generation: without the exact `rama-error`
 constraint, Cargo may select stable `rama-error` 0.3.0 for the alpha.4
@@ -96,7 +96,7 @@ must perform its own approved Rust/Bazel build after reviewing the patches.
 The machine-readable registry is
 [`scripts/release/instruction_inventory.json`](../../scripts/release/instruction_inventory.json).
 It has 85 configurable override assets, two native configuration bindings, two
-dynamic bindings (qualified tool descriptions and inline selector strings), 60
+dynamic bindings (qualified tool descriptions and inline selector strings), 57
 static registered model-facing surfaces, and explicit scanner exclusions for
 non-instruction assets. Every
 entry records its canonical selector, aliases, actual dotted configuration key,

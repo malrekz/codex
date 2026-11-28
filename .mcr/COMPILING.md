@@ -82,11 +82,13 @@ The release patch series includes `0007`, `0008`, and `0009`. Patch `0007` pins 
 registry `allocative` 0.3.6 source declares overlapping implementations for
 `Infallible` and `!` when nightly enables its compatibility configuration;
 modern Rust treats `Infallible` as the never-type alias. The selected Buck2
-revision is `9711293c6de502d50583cafb12e4a7b764094d3a`; it retains the
-allocative `bumpalo` 3.11.1 floor, which is compatible with the locked 3.19.1
-workspace dependency. The same revision carries Starlark's `hashbrown` 0.17
-pins so its `HashTable` types match allocative's implementations. The
-disposable lock is regenerated from that complete patched graph. This pin is applied in the
+revision is `84921dd4e8412c984e8acbf159fcfceddb25325c`; it removes the
+trait-level `rustc_trivial_field_reads` attribute rejected by current nightly
+Rust while retaining the allocative `bumpalo` 3.20.3 floor, matching the
+workspace's `bumpalo` 3.20.3 requirement. The same revision carries
+Starlark's `hashbrown` 0.17 pins so its `HashTable` types match allocative's
+implementations. The disposable lock is regenerated from that complete patched
+graph. This pin is applied in the
 disposable patched checkout and keeps the default nightly toolchain usable
 without modifying the unpatched source checkout. Patch `0008` pins
 `rama-error` to `0.3.0-alpha.4` so Cargo cannot combine Rama alpha.4 crates

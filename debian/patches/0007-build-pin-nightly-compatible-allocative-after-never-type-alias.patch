@@ -2,22 +2,23 @@ diff --git a/codex-rs/Cargo.toml b/codex-rs/Cargo.toml
 index 8d998fccde9da3d345d58f59e65948734844eaeb..0607e66de56703fd225dbd92d71d6525495361d6 100644
 --- a/codex-rs/Cargo.toml
 +++ b/codex-rs/Cargo.toml
-@@ -679,6 +679,18 @@ inherits = "test"
+@@ -679,6 +679,19 @@ inherits = "test"
  opt-level = 0
  
  [patch.crates-io]
 +# allocative 0.3.6 emits overlapping nightly impls after Rust aliases Infallible to !.
-+# Use the upstream fix before Buck2 raised allocative's optional bumpalo floor
-+# to 3.20.3; the release graph supports allocative's 3.11.1 floor.
-+allocative = { git = "https://github.com/facebook/buck2", rev = "9711293c6de502d50583cafb12e4a7b764094d3a", package = "allocative" }
-+allocative_derive = { git = "https://github.com/facebook/buck2", rev = "9711293c6de502d50583cafb12e4a7b764094d3a", package = "allocative_derive" }
++# Pin the upstream compatibility commit that also removes the trait-level
++# rustc_trivial_field_reads attribute rejected by current nightly Rust. It
++# keeps allocative's 3.20.3 bumpalo floor, matching the release graph.
++allocative = { git = "https://github.com/facebook/buck2", rev = "84921dd4e8412c984e8acbf159fcfceddb25325c", package = "allocative" }
++allocative_derive = { git = "https://github.com/facebook/buck2", rev = "84921dd4e8412c984e8acbf159fcfceddb25325c", package = "allocative_derive" }
 +# Keep the matching Starlark crates on Buck2's hashbrown 0.17 pins; the
 +# registry 0.14.2 packages still request hashbrown 0.16 and cannot use the
 +# Allocative implementations supplied by the pinned allocative source.
-+starlark = { git = "https://github.com/facebook/buck2", rev = "9711293c6de502d50583cafb12e4a7b764094d3a", package = "starlark" }
-+starlark_derive = { git = "https://github.com/facebook/buck2", rev = "9711293c6de502d50583cafb12e4a7b764094d3a", package = "starlark_derive" }
-+starlark_map = { git = "https://github.com/facebook/buck2", rev = "9711293c6de502d50583cafb12e4a7b764094d3a", package = "starlark_map" }
-+starlark_syntax = { git = "https://github.com/facebook/buck2", rev = "9711293c6de502d50583cafb12e4a7b764094d3a", package = "starlark_syntax" }
++starlark = { git = "https://github.com/facebook/buck2", rev = "84921dd4e8412c984e8acbf159fcfceddb25325c", package = "starlark" }
++starlark_derive = { git = "https://github.com/facebook/buck2", rev = "84921dd4e8412c984e8acbf159fcfceddb25325c", package = "starlark_derive" }
++starlark_map = { git = "https://github.com/facebook/buck2", rev = "84921dd4e8412c984e8acbf159fcfceddb25325c", package = "starlark_map" }
++starlark_syntax = { git = "https://github.com/facebook/buck2", rev = "84921dd4e8412c984e8acbf159fcfceddb25325c", package = "starlark_syntax" }
  # Uncomment to debug local changes.
  # ratatui = { path = "../../ratatui" }
  crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "ed1cdab335221515706178d68495bba2aed1924f" }

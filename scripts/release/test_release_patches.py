@@ -159,7 +159,7 @@ class ReleasePatchTests(unittest.TestCase):
 
     def test_allocative_and_starlark_pins_share_one_hashbrown_compatible_revision(self) -> None:
         patch = self.before_patch("0007-")
-        revision = "9711293c6de502d50583cafb12e4a7b764094d3a"
+        revision = "84921dd4e8412c984e8acbf159fcfceddb25325c"
         data = patch.read_text(encoding="utf-8")
         for package in (
             "allocative",
