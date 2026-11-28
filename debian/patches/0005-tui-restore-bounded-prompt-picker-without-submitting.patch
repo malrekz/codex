@@ -1,20 +1,20 @@
 diff --git a/codex-rs/tui/src/app.rs b/codex-rs/tui/src/app.rs
-index 8be692650224aed0b71d6472d9d1062120352af7..62cbd213bd72f3467cdb5afd619f450a029d773a 100644
+index fa3895be0e..389e5b288c 100644
 --- a/codex-rs/tui/src/app.rs
 +++ b/codex-rs/tui/src/app.rs
-@@ -293,6 +293,7 @@ pub(crate) mod thread_attachment;
+@@ -306,6 +306,7 @@ pub(crate) mod thread_attachment;
  mod thread_event_buffer;
  mod thread_events;
  mod thread_goal_actions;
 +mod prompt_actions;
+ mod thread_links;
  mod thread_routing;
  mod thread_session_state;
- mod thread_settings;
 diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event_dispatch.rs
-index 641915864eaa8dc36383aed2476567dae9099a1f..43560e4edd609a8e926ee92063f6f7cc1727e116 100644
+index 1d320cba81..4ef81242a0 100644
 --- a/codex-rs/tui/src/app/event_dispatch.rs
 +++ b/codex-rs/tui/src/app/event_dispatch.rs
-@@ -2084,6 +2084,60 @@ impl App {
+@@ -2284,6 +2284,60 @@ impl App {
              AppEvent::OpenThreadGoalMenu { thread_id } => {
                  self.open_thread_goal_menu(app_server, thread_id).await;
              }
@@ -75,7 +75,7 @@ index 641915864eaa8dc36383aed2476567dae9099a1f..43560e4edd609a8e926ee92063f6f7cc
              AppEvent::ProjectGoalAction { thread_id, action } => {
                  self.handle_project_goal_action(app_server, thread_id, action)
                      .await;
-@@ -3741,6 +3795,9 @@ impl App {
+@@ -4154,6 +4208,9 @@ impl App {
              AppEvent::OpenReviewCustomPrompt => {
                  self.chat_widget.show_review_custom_prompt();
              }
@@ -87,7 +87,7 @@ index 641915864eaa8dc36383aed2476567dae9099a1f..43560e4edd609a8e926ee92063f6f7cc
                  collaboration_mode,
 diff --git a/codex-rs/tui/src/app/prompt_actions.rs b/codex-rs/tui/src/app/prompt_actions.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..de78c9698442f35b393b09ff39d56f3d5336282c
+index 0000000000..928672e393
 --- /dev/null
 +++ b/codex-rs/tui/src/app/prompt_actions.rs
 @@ -0,0 +1,251 @@
@@ -343,7 +343,7 @@ index 0000000000000000000000000000000000000000..de78c9698442f35b393b09ff39d56f3d
 +    }
 +}
 diff --git a/codex-rs/tui/src/app/tests/transcript_composer.rs b/codex-rs/tui/src/app/tests/transcript_composer.rs
-index 846034a10f8a3570129f021bfd31e92172daddca..7c6dabdfd59f6c5bcf89b867c2b32ff41f13d2b5 100644
+index ab236aec0f..5d2e604606 100644
 --- a/codex-rs/tui/src/app/tests/transcript_composer.rs
 +++ b/codex-rs/tui/src/app/tests/transcript_composer.rs
 @@ -11,6 +11,58 @@ use crossterm::event::KeyEvent;
@@ -406,7 +406,7 @@ index 846034a10f8a3570129f021bfd31e92172daddca..7c6dabdfd59f6c5bcf89b867c2b32ff4
      buffer
          .content()
 diff --git a/codex-rs/tui/src/app/thread_title.rs b/codex-rs/tui/src/app/thread_title.rs
-index dd703f4b0265db45fa0d693159429c6ca42da166..68d26803f0914aaeeba68558d9dc03a0e113a551 100644
+index bae603c008..cffac4f752 100644
 --- a/codex-rs/tui/src/app/thread_title.rs
 +++ b/codex-rs/tui/src/app/thread_title.rs
 @@ -19,6 +19,7 @@ use codex_app_server_protocol::ServerNotification;
@@ -417,7 +417,7 @@ index dd703f4b0265db45fa0d693159429c6ca42da166..68d26803f0914aaeeba68558d9dc03a0
  use codex_protocol::ThreadId;
  use codex_protocol::models::MessagePhase;
  use codex_protocol::openai_models::ReasoningEffort;
-@@ -94,7 +95,13 @@ impl App {
+@@ -95,7 +96,13 @@ impl App {
                      self.chat_widget
                          .display_thread_name(thread_id, title.clone());
                  }
@@ -432,7 +432,7 @@ index dd703f4b0265db45fa0d693159429c6ca42da166..68d26803f0914aaeeba68558d9dc03a0
              }
              ThreadTitleDestination::RenameSuggestion { .. } => {
                  (recent_conversation_thread_title_prompt(source_text), None)
-@@ -304,16 +311,15 @@ pub(super) fn thread_title_output_schema() -> Value {
+@@ -333,16 +340,15 @@ pub(super) fn thread_title_output_schema() -> Value {
      })
  }
  
@@ -458,7 +458,7 @@ index dd703f4b0265db45fa0d693159429c6ca42da166..68d26803f0914aaeeba68558d9dc03a0
  }
  
  /// Desktop shows a single line from the first message until a generated title is available.
-@@ -347,7 +353,21 @@ fn fallback_thread_title(message: &str) -> Option<String> {
+@@ -376,7 +382,21 @@ fn fallback_thread_title(message: &str) -> Option<String> {
  
  /// Build a bounded title request without truncating a Unicode character.
  pub(super) fn thread_title_prompt(user_message: &str) -> String {
@@ -482,7 +482,7 @@ index dd703f4b0265db45fa0d693159429c6ca42da166..68d26803f0914aaeeba68558d9dc03a0
      let remaining_bytes = THREAD_TITLE_PROMPT_MAX_BYTES.saturating_sub(prefix.len());
      let user_message = user_message
 diff --git a/codex-rs/tui/src/app/thread_title_tests.rs b/codex-rs/tui/src/app/thread_title_tests.rs
-index 6755717850615972a9f66115c87c71049e8ca58b..84b7eeae2e6399ad5e32c2a49fad0e8576ed7b4b 100644
+index fb40d7e987..b9da376868 100644
 --- a/codex-rs/tui/src/app/thread_title_tests.rs
 +++ b/codex-rs/tui/src/app/thread_title_tests.rs
 @@ -5,6 +5,7 @@ use super::parse_thread_title;
@@ -521,10 +521,10 @@ index 6755717850615972a9f66115c87c71049e8ca58b..84b7eeae2e6399ad5e32c2a49fad0e85
  fn truncates_title_prompt_without_splitting_unicode() {
      let user_message = "🚀".repeat(THREAD_TITLE_PROMPT_MAX_BYTES);
 diff --git a/codex-rs/tui/src/app_event.rs b/codex-rs/tui/src/app_event.rs
-index 37ea0619dd6c4f7dd122ee89b700349d55b1c979..46861bc80711ee9e87a60cc92a49b54c236bbf37 100644
+index 2e6598a1d4..b2a5e5bbc7 100644
 --- a/codex-rs/tui/src/app_event.rs
 +++ b/codex-rs/tui/src/app_event.rs
-@@ -62,6 +62,7 @@ use crate::chatwidget::UserMessage;
+@@ -63,6 +63,7 @@ use crate::chatwidget::UserMessage;
  use crate::experimental_features::FeatureWriteResult;
  use crate::goal_files::GoalDraft;
  use crate::project_goals::ProjectGoalAction;
@@ -532,7 +532,7 @@ index 37ea0619dd6c4f7dd122ee89b700349d55b1c979..46861bc80711ee9e87a60cc92a49b54c
  use codex_app_server_protocol::AskForApproval;
  use codex_config::types::ApprovalsReviewer;
  use codex_features::Feature;
-@@ -892,6 +893,58 @@ pub(crate) enum AppEvent {
+@@ -975,6 +976,58 @@ pub(crate) enum AppEvent {
          thread_id: Option<ThreadId>,
      },
  
@@ -591,7 +591,7 @@ index 37ea0619dd6c4f7dd122ee89b700349d55b1c979..46861bc80711ee9e87a60cc92a49b54c
      /// Dispatch one of the project-scoped persistent goal menu actions.
      ProjectGoalAction {
          thread_id: ThreadId,
-@@ -1822,6 +1875,11 @@ pub(crate) enum AppEvent {
+@@ -1932,6 +1985,11 @@ pub(crate) enum AppEvent {
      /// Open the custom prompt option from the review popup.
      OpenReviewCustomPrompt,
  
@@ -604,7 +604,7 @@ index 37ea0619dd6c4f7dd122ee89b700349d55b1c979..46861bc80711ee9e87a60cc92a49b54c
      SubmitUserMessageWithMode {
          text: String,
 diff --git a/codex-rs/tui/src/bottom_pane/chat_composer.rs b/codex-rs/tui/src/bottom_pane/chat_composer.rs
-index 23e499ebb127c0958cb40e1136122dc260682329..47619752c6dffa75cd0aaba93b87f6afda812a4f 100644
+index 151c1c60c7..73d2d1747d 100644
 --- a/codex-rs/tui/src/bottom_pane/chat_composer.rs
 +++ b/codex-rs/tui/src/bottom_pane/chat_composer.rs
 @@ -9,7 +9,9 @@
@@ -618,7 +618,7 @@ index 23e499ebb127c0958cb40e1136122dc260682329..47619752c6dffa75cd0aaba93b87f6af
  //! When enabled, fullscreen right-click paste requires an editable composer without a selection,
  //! search, or blocking view. The app reads clipboard text asynchronously and delivers a normal
  //! paste only while the same thread, draft, and cursor remain eligible. Intervening input or focus
-@@ -3298,8 +3300,9 @@ impl ChatComposer {
+@@ -3357,8 +3359,9 @@ impl ChatComposer {
              let defer_slash_validation = self.slash_input().should_parse_on_dequeue(raw_text);
              let preserve_pending_pastes = defer_slash_validation
                  && !self.draft.pending_pastes.is_empty()
@@ -631,10 +631,10 @@ index 23e499ebb127c0958cb40e1136122dc260682329..47619752c6dffa75cd0aaba93b87f6af
                  self.draft.pending_pastes.clone()
              } else {
 diff --git a/codex-rs/tui/src/chatwidget.rs b/codex-rs/tui/src/chatwidget.rs
-index e298aaaada32a26e50ecf91215115c3a1cefff2c..f70cd45e8ba50c37f7ec78146ec0c4fca9ebb127 100644
+index ed5326b3b9..ada0b5f2fb 100644
 --- a/codex-rs/tui/src/chatwidget.rs
 +++ b/codex-rs/tui/src/chatwidget.rs
-@@ -279,6 +279,7 @@ use self::goal_status::GoalStatusState;
+@@ -278,6 +278,7 @@ use self::goal_status::GoalStatusState;
  use self::goal_status::goal_status_indicator_from_app_goal;
  mod goal_menu;
  mod ide_context;
@@ -642,7 +642,7 @@ index e298aaaada32a26e50ecf91215115c3a1cefff2c..f70cd45e8ba50c37f7ec78146ec0c4fc
  use self::ide_context::IdeContextState;
  mod input_queue;
  mod provider_error;
-@@ -1834,6 +1835,25 @@ impl ChatWidget {
+@@ -1849,6 +1850,25 @@ impl ChatWidget {
          self.bottom_pane.insert_str(text);
      }
  
@@ -670,7 +670,7 @@ index e298aaaada32a26e50ecf91215115c3a1cefff2c..f70cd45e8ba50c37f7ec78146ec0c4fc
      }
 diff --git a/codex-rs/tui/src/chatwidget/prompt_menu.rs b/codex-rs/tui/src/chatwidget/prompt_menu.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..65881498436968811bd1115eee5db7326ba68c37
+index 0000000000..79d2e4fe39
 --- /dev/null
 +++ b/codex-rs/tui/src/chatwidget/prompt_menu.rs
 @@ -0,0 +1,238 @@
@@ -912,12 +912,11 @@ index 0000000000000000000000000000000000000000..65881498436968811bd1115eee5db732
 +            ..SelectionViewParams::confirmation()
 +        });
 +    }
-+}
 diff --git a/codex-rs/tui/src/chatwidget/slash_dispatch.rs b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
-index 4523395a3bc2d03f1c5da82201efa4d814f13a73..4c7d21f6ca740694fb6e521f63123aa1f318fccc 100644
+index afa4345333..2ac4345134 100644
 --- a/codex-rs/tui/src/chatwidget/slash_dispatch.rs
 +++ b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
-@@ -48,7 +48,7 @@ impl ChatWidget {
+@@ -49,7 +49,7 @@ impl ChatWidget {
      /// rule as normal text.
      pub(super) fn handle_slash_command_dispatch(&mut self, cmd: SlashCommand) {
          self.dispatch_command(cmd);
@@ -926,7 +925,7 @@ index 4523395a3bc2d03f1c5da82201efa4d814f13a73..4c7d21f6ca740694fb6e521f63123aa1
              self.bottom_pane.drain_pending_submission_state();
          }
          self.bottom_pane.record_pending_slash_command_history();
-@@ -328,9 +328,21 @@ impl ChatWidget {
+@@ -372,9 +372,21 @@ impl ChatWidget {
                  self.app_event_tx
                      .send(AppEvent::OpenDesktopThread { thread_id });
              }
@@ -949,7 +948,7 @@ index 4523395a3bc2d03f1c5da82201efa4d814f13a73..4c7d21f6ca740694fb6e521f63123aa1
              }
              SlashCommand::Compact => {
                  if self.blocks_direct_input {
-@@ -697,7 +709,7 @@ impl ChatWidget {
+@@ -730,7 +742,7 @@ impl ChatWidget {
              return;
          }
  
@@ -958,7 +957,7 @@ index 4523395a3bc2d03f1c5da82201efa4d814f13a73..4c7d21f6ca740694fb6e521f63123aa1
              self.dispatch_prepared_command_with_args(
                  cmd,
                  PreparedSlashCommandArgs {
-@@ -1166,7 +1178,9 @@ impl ChatWidget {
+@@ -1200,7 +1212,9 @@ impl ChatWidget {
              }
              _ => self.dispatch_command_from_source(cmd, source),
          }
@@ -969,7 +968,7 @@ index 4523395a3bc2d03f1c5da82201efa4d814f13a73..4c7d21f6ca740694fb6e521f63123aa1
              self.bottom_pane.drain_pending_submission_state();
          }
      }
-@@ -1357,6 +1371,7 @@ impl ChatWidget {
+@@ -1389,6 +1403,7 @@ impl ChatWidget {
                  }
              }
              SlashCommand::Feedback
@@ -977,7 +976,7 @@ index 4523395a3bc2d03f1c5da82201efa4d814f13a73..4c7d21f6ca740694fb6e521f63123aa1
              | SlashCommand::Warnings
              | SlashCommand::Export
              | SlashCommand::New
-@@ -1372,6 +1387,7 @@ impl ChatWidget {
+@@ -1404,6 +1419,7 @@ impl ChatWidget {
              | SlashCommand::Presets
              | SlashCommand::Plan
              | SlashCommand::Goal
@@ -986,20 +985,20 @@ index 4523395a3bc2d03f1c5da82201efa4d814f13a73..4c7d21f6ca740694fb6e521f63123aa1
              | SlashCommand::Btw
              | SlashCommand::Keymap
 diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
-index 95d59ac4b185b0109ab3d88d9b49c32bbf766aac..935a84a070c7efaf90442b7afc3c32f3b32931aa 100644
+index 1dc54cbcb3..ce848de235 100644
 --- a/codex-rs/tui/src/lib.rs
 +++ b/codex-rs/tui/src/lib.rs
-@@ -199,6 +199,7 @@ mod named_session_lookup;
+@@ -201,6 +201,7 @@ mod named_session_lookup;
  mod notifications;
  #[cfg(any(not(debug_assertions), test))]
  mod npm_registry;
 +mod prompt_files;
  pub(crate) mod onboarding;
+ mod open_in_codex;
  mod oss_selection;
- mod pager_overlay;
 diff --git a/codex-rs/tui/src/prompt_files.rs b/codex-rs/tui/src/prompt_files.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..dbbbc8e67131d75b75e7c1cc7b7c1ae8b04e1496
+index 0000000000..ca523929b5
 --- /dev/null
 +++ b/codex-rs/tui/src/prompt_files.rs
 @@ -0,0 +1,407 @@
@@ -1410,9 +1409,8 @@ index 0000000000000000000000000000000000000000..dbbbc8e67131d75b75e7c1cc7b7c1ae8
 +        let oversized = "x".repeat(MAX_USER_INPUT_TEXT_CHARS + 1);
 +        assert!(encode_prompt("large.md", "Large", "codex", &oversized).is_err());
 +    }
-+}
 diff --git a/codex-rs/tui/src/slash_command.rs b/codex-rs/tui/src/slash_command.rs
-index 368d61a92f1d4996819386e68c5022ddfa2bc1d0..6df1c9fcb5770f802c305562b161fa15907511e4 100644
+index 87036b0300..a639bfc033 100644
 --- a/codex-rs/tui/src/slash_command.rs
 +++ b/codex-rs/tui/src/slash_command.rs
 @@ -38,6 +38,7 @@ pub enum SlashCommand {
@@ -1423,7 +1421,7 @@ index 368d61a92f1d4996819386e68c5022ddfa2bc1d0..6df1c9fcb5770f802c305562b161fa15
      Compact,
      Config,
      Recap,
-@@ -96,6 +97,7 @@ impl SlashCommand {
+@@ -98,6 +99,7 @@ impl SlashCommand {
              SlashCommand::Feedback => "send logs to maintainers or save a ZIP",
              SlashCommand::New => "start a new chat during a conversation",
              SlashCommand::Init => "create an AGENTS.md file with instructions for Codex",

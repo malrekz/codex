@@ -1,6 +1,6 @@
 diff --git a/codex-rs/core/src/config/instruction_overrides.rs b/codex-rs/core/src/config/instruction_overrides.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..38ebcb972185e956bd9fca02d2b7ba505be89056
+index 0000000000..38ebcb9721
 --- /dev/null
 +++ b/codex-rs/core/src/config/instruction_overrides.rs
 @@ -0,0 +1,280 @@
@@ -285,10 +285,10 @@ index 0000000000000000000000000000000000000000..38ebcb972185e956bd9fca02d2b7ba50
 +
 +}
 diff --git a/codex-rs/core/src/config/mod.rs b/codex-rs/core/src/config/mod.rs
-index c1811f362debdc6187e29389c5466c450ef0f80b..02ced3b18d875e29e8425b7c025ed86312f9e043 100644
+index fc8423492c..1e86f9a288 100644
 --- a/codex-rs/core/src/config/mod.rs
 +++ b/codex-rs/core/src/config/mod.rs
-@@ -107,6 +107,7 @@ use codex_model_provider_info::OPENAI_PROVIDER_ID;
+@@ -111,6 +111,7 @@ use codex_model_provider_info::OPENAI_PROVIDER_ID;
  use codex_model_provider_info::built_in_model_providers;
  use codex_model_provider_info::merge_configured_model_providers;
  use codex_models_manager::ModelsManagerConfig;
@@ -296,7 +296,7 @@ index c1811f362debdc6187e29389c5466c450ef0f80b..02ced3b18d875e29e8425b7c025ed863
  use codex_prompts::ResolvedModelMessages;
  use codex_protocol::MemoryVersion;
  use codex_protocol::config_types::AltScreenMode;
-@@ -178,6 +179,7 @@ use toml_edit::DocumentMut;
+@@ -185,6 +186,7 @@ use toml_edit::DocumentMut;
  mod auth_keyring;
  pub mod edit;
  mod guardian_policy;
@@ -304,7 +304,7 @@ index c1811f362debdc6187e29389c5466c450ef0f80b..02ced3b18d875e29e8425b7c025ed863
  mod managed_features;
  mod metrics;
  mod network_config;
-@@ -731,6 +733,8 @@ pub struct Config {
+@@ -752,6 +754,8 @@ pub struct Config {
      /// Developer instructions override injected as a separate message.
      pub developer_instructions: Option<String>,
  
@@ -313,7 +313,7 @@ index c1811f362debdc6187e29389c5466c450ef0f80b..02ced3b18d875e29e8425b7c025ed863
      /// Guardian-specific policy config override from requirements.toml or config.toml.
      /// This is inserted into the fixed guardian prompt template under the
      /// `# Policy Configuration` section rather than replacing the whole
-@@ -1834,6 +1838,7 @@ impl Config {
+@@ -1933,6 +1937,7 @@ impl Config {
              }),
              personality: self.personality,
              model_catalog: self.model_catalog.clone(),
@@ -321,7 +321,7 @@ index c1811f362debdc6187e29389c5466c450ef0f80b..02ced3b18d875e29e8425b7c025ed863
          }
      }
  
-@@ -4067,9 +4072,29 @@ impl Config {
+@@ -4222,9 +4227,29 @@ impl Config {
                  .and_then(|config| config.turn_metadata_includes_tool_info)
                  .unwrap_or_default(),
          };
@@ -353,7 +353,7 @@ index c1811f362debdc6187e29389c5466c450ef0f80b..02ced3b18d875e29e8425b7c025ed863
          let rollout_budget = resolve_rollout_budget_config(&cfg, &features)?;
          let current_time_reminder = resolve_current_time_reminder_config(&cfg, &features)?;
          let sleep_tool_mode = cfg
-@@ -4285,13 +4310,26 @@ impl Config {
+@@ -4446,13 +4471,26 @@ impl Config {
              "model instructions file",
          )
          .await?;
@@ -382,7 +382,7 @@ index c1811f362debdc6187e29389c5466c450ef0f80b..02ced3b18d875e29e8425b7c025ed863
          let include_permissions_instructions = cfg.include_permissions_instructions.unwrap_or(true);
          let include_apps_instructions = cfg.include_apps_instructions.unwrap_or(true);
          let include_collaboration_mode_instructions =
-@@ -4388,7 +4426,11 @@ impl Config {
+@@ -4549,7 +4587,11 @@ impl Config {
              "experimental compact prompt file",
          )
          .await?;
@@ -395,7 +395,7 @@ index c1811f362debdc6187e29389c5466c450ef0f80b..02ced3b18d875e29e8425b7c025ed863
          let review_model = override_review_model.or(cfg.review_model);
  
          let check_for_update_on_startup = cfg.check_for_update_on_startup.unwrap_or(true);
-@@ -4648,6 +4690,7 @@ impl Config {
+@@ -4812,6 +4854,7 @@ impl Config {
              notify: cfg.notify,
              base_instructions,
              base_instructions_provenance,
@@ -403,8 +403,8 @@ index c1811f362debdc6187e29389c5466c450ef0f80b..02ced3b18d875e29e8425b7c025ed863
              personality,
              developer_instructions,
              compact_prompt,
-@@ -4799,9 +4842,9 @@ impl Config {
-                         voice: realtime.voice,
+@@ -4964,9 +5007,9 @@ impl Config {
+                         transport: realtime.transport.unwrap_or(defaults.transport),
                      }
                  }),
 -            experimental_realtime_ws_backend_prompt: cfg.experimental_realtime_ws_backend_prompt,
@@ -417,10 +417,10 @@ index c1811f362debdc6187e29389c5466c450ef0f80b..02ced3b18d875e29e8425b7c025ed863
              forced_chatgpt_workspace_id,
              forced_login_method,
 diff --git a/codex-rs/core/src/session/handlers.rs b/codex-rs/core/src/session/handlers.rs
-index 7a914609677b75948368fb0a03a874545b441dc6..eb67dffc6d763e39e598839828f174374b092974 100644
+index 808d950295..3e35bde7c7 100644
 --- a/codex-rs/core/src/session/handlers.rs
 +++ b/codex-rs/core/src/session/handlers.rs
-@@ -20,7 +20,7 @@ use crate::session::turn_input;
+@@ -22,7 +22,7 @@ use crate::session::turn_input;
  use crate::config::Config;
  use crate::context::ContextualUserFragment;
  use crate::context::GuardianApprovedAction;
@@ -429,7 +429,7 @@ index 7a914609677b75948368fb0a03a874545b441dc6..eb67dffc6d763e39e598839828f17437
  use crate::session::spawn_review_thread;
  use crate::tasks::CompactTask;
  use crate::tasks::UserShellCommandMode;
-@@ -491,7 +491,7 @@ pub async fn review(
+@@ -558,7 +558,7 @@ pub async fn review(
      sess.maybe_emit_model_warnings_for_turn(turn_context.as_ref())
          .await;
      #[allow(deprecated)]
@@ -439,10 +439,10 @@ index 7a914609677b75948368fb0a03a874545b441dc6..eb67dffc6d763e39e598839828f17437
              spawn_review_thread(
                  Arc::clone(sess),
 diff --git a/codex-rs/core/src/session/step_settings.rs b/codex-rs/core/src/session/step_settings.rs
-index 3a75062ab55e2d8a7e8ebb447294066a0dcb77cf..90cadce46f042984b852ceb57a7bf4d4794615a5 100644
+index f561c8b548..b9456c4519 100644
 --- a/codex-rs/core/src/session/step_settings.rs
 +++ b/codex-rs/core/src/session/step_settings.rs
-@@ -179,6 +179,7 @@ pub(crate) struct ModelInfoOverrides {
+@@ -204,6 +204,7 @@ pub(crate) struct ModelInfoOverrides {
      pub(crate) auto_compact_token_limit: Option<i64>,
      pub(crate) tool_output_token_limit: Option<usize>,
      pub(crate) base_instructions: Option<String>,
@@ -450,7 +450,7 @@ index 3a75062ab55e2d8a7e8ebb447294066a0dcb77cf..90cadce46f042984b852ceb57a7bf4d4
  }
  
  impl From<ModelsManagerConfig> for ModelInfoOverrides {
-@@ -188,6 +189,7 @@ impl From<ModelsManagerConfig> for ModelInfoOverrides {
+@@ -213,6 +214,7 @@ impl From<ModelsManagerConfig> for ModelInfoOverrides {
              auto_compact_token_limit: config.model_auto_compact_token_limit,
              tool_output_token_limit: config.tool_output_token_limit,
              base_instructions: config.base_instructions,
@@ -458,7 +458,7 @@ index 3a75062ab55e2d8a7e8ebb447294066a0dcb77cf..90cadce46f042984b852ceb57a7bf4d4
          }
      }
  }
-@@ -202,6 +204,7 @@ impl ModelInfoOverrides {
+@@ -227,6 +229,7 @@ impl ModelInfoOverrides {
              model_auto_compact_token_limit: self.auto_compact_token_limit,
              tool_output_token_limit: self.tool_output_token_limit,
              base_instructions: self.base_instructions.clone(),
@@ -467,21 +467,21 @@ index 3a75062ab55e2d8a7e8ebb447294066a0dcb77cf..90cadce46f042984b852ceb57a7bf4d4
              // The models manager already owns its catalog.
              model_catalog: None,
 diff --git a/codex-rs/core/src/session/world_state.rs b/codex-rs/core/src/session/world_state.rs
-index b0a8c7d44c399e0b7f8f9d253e2709a76389f17d..30cc730070f938600979b86d2a60fb0e38a4bb6a 100644
+index 6dcbba9ede..47a4330b0b 100644
 --- a/codex-rs/core/src/session/world_state.rs
 +++ b/codex-rs/core/src/session/world_state.rs
-@@ -285,7 +285,8 @@ impl Session {
+@@ -367,7 +367,8 @@ impl Session {
              world_state.add_section(PermissionsState::new(
-                 &permission_profile,
-                 settings.approval_policy(),
+                 descriptions,
+                 exec_policy.as_ref(),
 -                approval_context,
 +                approval_context
 +                    .with_instruction_overrides(&turn_context.config.instruction_overrides),
-                 exec_policy.as_ref(),
-                 &cwd,
-                 paths.as_ref(),
+                 per_environment,
+             ));
+         } else {
 diff --git a/codex-rs/core/src/tasks/review.rs b/codex-rs/core/src/tasks/review.rs
-index b65b67fbb3809d21e4220bc2ca4d40606ad40414..1ce297494727d1bc5619089102c1852c1b6ff4ac 100644
+index b65792c5db..dfa876ffed 100644
 --- a/codex-rs/core/src/tasks/review.rs
 +++ b/codex-rs/core/src/tasks/review.rs
 @@ -115,7 +115,7 @@ async fn start_review_conversation(
@@ -495,7 +495,7 @@ index b65b67fbb3809d21e4220bc2ca4d40606ad40414..1ce297494727d1bc5619089102c1852c
  
 diff --git a/codex-rs/core/src/tools/instruction_overrides.rs b/codex-rs/core/src/tools/instruction_overrides.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..11254289c3b340d5496bd270194f4a2222c701d7
+index 0000000000..11254289c3
 --- /dev/null
 +++ b/codex-rs/core/src/tools/instruction_overrides.rs
 @@ -0,0 +1,190 @@
@@ -690,7 +690,7 @@ index 0000000000000000000000000000000000000000..11254289c3b340d5496bd270194f4a22
 +    }
 +}
 diff --git a/codex-rs/core/src/tools/mod.rs b/codex-rs/core/src/tools/mod.rs
-index 3bded5593d2c7e206227d42a5a872c3cd58b64df..dfd8b2108507942e3eede916cb5636c447b26928 100644
+index 3bded5593d..dfd8b21085 100644
 --- a/codex-rs/core/src/tools/mod.rs
 +++ b/codex-rs/core/src/tools/mod.rs
 @@ -3,6 +3,7 @@ pub(crate) mod call_trace;
@@ -702,10 +702,10 @@ index 3bded5593d2c7e206227d42a5a872c3cd58b64df..dfd8b2108507942e3eede916cb5636c4
  mod executed_tool_calls;
  pub(crate) mod handlers;
 diff --git a/codex-rs/core/src/tools/spec_plan.rs b/codex-rs/core/src/tools/spec_plan.rs
-index a5851263d2efc1e58a5b0422485dc59d04b999db..bce267ebda3e37703fbb40f22ad5ef0538a78a89 100644
+index ff3214c55d..e04cb0f98f 100644
 --- a/codex-rs/core/src/tools/spec_plan.rs
 +++ b/codex-rs/core/src/tools/spec_plan.rs
-@@ -421,6 +421,7 @@ pub(crate) fn finalize_tool_router(
+@@ -392,6 +392,7 @@ pub(crate) fn finalize_tool_router(
              }
          }
      }
@@ -713,7 +713,7 @@ index a5851263d2efc1e58a5b0422485dc59d04b999db..bce267ebda3e37703fbb40f22ad5ef05
      let tool_search_name = ToolName::plain(TOOL_SEARCH_TOOL_NAME);
      let search_exposure = if model_info.supports_search_tool
          && registry.tool_policy.allows(&tool_search_name)
-@@ -490,6 +491,11 @@ pub(crate) fn finalize_tool_router(
+@@ -458,6 +459,11 @@ pub(crate) fn finalize_tool_router(
              tool_search_handler_cache,
              exposure,
          );
@@ -724,9 +724,9 @@ index a5851263d2efc1e58a5b0422485dc59d04b999db..bce267ebda3e37703fbb40f22ad5ef05
 +        );
      }
  
-     let indirect_prefixes = IndirectNamespacePrefixes::new(
-@@ -499,6 +505,8 @@ pub(crate) fn finalize_tool_router(
-     .map_err(|error| CodexErrorDetails::InvalidRequest(error.to_string()))?;
+     let indirect_prefixes = registry
+@@ -465,6 +471,8 @@ pub(crate) fn finalize_tool_router(
+         .map_err(|error| CodexErrorDetails::InvalidRequest(error.to_string()))?;
      let (code_mode_tool_names, exec_definitions) =
          register_code_mode_executors(turn_context, model_info, &mut registry, &indirect_prefixes);
 +    super::instruction_overrides::install(&mut registry, &turn_context.config.instruction_overrides,
@@ -735,7 +735,7 @@ index a5851263d2efc1e58a5b0422485dc59d04b999db..bce267ebda3e37703fbb40f22ad5ef05
          .config
          .tool_registry
 diff --git a/codex-rs/prompts/src/lib.rs b/codex-rs/prompts/src/lib.rs
-index 4202c4aff252ced926f26ef6ad42497a74fa8813..0c0964c3e15b456343bb50e4229f90c72190c7ab 100644
+index 4202c4aff2..0c0964c3e1 100644
 --- a/codex-rs/prompts/src/lib.rs
 +++ b/codex-rs/prompts/src/lib.rs
 @@ -1,5 +1,6 @@
@@ -764,7 +764,7 @@ index 4202c4aff252ced926f26ef6ad42497a74fa8813..0c0964c3e15b456343bb50e4229f90c7
  pub use review_request::user_facing_hint;
  pub use update_plan_instructions::without_update_plan_instructions;
 diff --git a/codex-rs/prompts/src/permissions_instructions.rs b/codex-rs/prompts/src/permissions_instructions.rs
-index fcdf27d0ef36f37742a21de3addd48ea195ea7e9..9a7c22dec71b00e825bc2a917b0dd8ab239854ee 100644
+index 0a06987780..7f7a8327e8 100644
 --- a/codex-rs/prompts/src/permissions_instructions.rs
 +++ b/codex-rs/prompts/src/permissions_instructions.rs
 @@ -3,6 +3,7 @@
@@ -797,7 +797,7 @@ index fcdf27d0ef36f37742a21de3addd48ea195ea7e9..9a7c22dec71b00e825bc2a917b0dd8ab
          }
      }
  
-@@ -151,12 +159,13 @@ impl PermissionsInstructions {
+@@ -156,12 +164,13 @@ impl PermissionsInstructions {
          }
          append_section(
              &mut text,
@@ -812,7 +812,7 @@ index fcdf27d0ef36f37742a21de3addd48ea195ea7e9..9a7c22dec71b00e825bc2a917b0dd8ab
              ),
          );
          if let Some(writable_roots) =
-@@ -308,6 +317,39 @@ fn append_section(text: &mut String, section: &str) {
+@@ -313,6 +322,39 @@ fn append_section(text: &mut String, section: &str) {
      text.push_str(section);
  }
  
@@ -853,7 +853,7 @@ index fcdf27d0ef36f37742a21de3addd48ea195ea7e9..9a7c22dec71b00e825bc2a917b0dd8ab
      approval_policy: AskForApproval,
      approval_context: ApprovalPromptContext<'_>,
 diff --git a/codex-rs/prompts/src/review_request.rs b/codex-rs/prompts/src/review_request.rs
-index 9e01fe96785491791bdca72094d861df70293110..bf283d1518aff9cfdc3bb13df5887c63e1fde5ae 100644
+index 9e01fe9678..bf283d1518 100644
 --- a/codex-rs/prompts/src/review_request.rs
 +++ b/codex-rs/prompts/src/review_request.rs
 @@ -1,3 +1,5 @@

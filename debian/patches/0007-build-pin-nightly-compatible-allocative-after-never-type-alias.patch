@@ -1,8 +1,8 @@
 diff --git a/codex-rs/Cargo.toml b/codex-rs/Cargo.toml
-index 8d998fccde9da3d345d58f59e65948734844eaeb..0607e66de56703fd225dbd92d71d6525495361d6 100644
+index 7820314824..76e5826849 100644
 --- a/codex-rs/Cargo.toml
 +++ b/codex-rs/Cargo.toml
-@@ -679,6 +679,19 @@ inherits = "test"
+@@ -700,6 +700,21 @@ inherits = "test"
  opt-level = 0
  
  [patch.crates-io]
@@ -12,6 +12,8 @@ index 8d998fccde9da3d345d58f59e65948734844eaeb..0607e66de56703fd225dbd92d71d6525
 +# keeps allocative's 3.20.3 bumpalo floor, matching the release graph.
 +allocative = { git = "https://github.com/facebook/buck2", rev = "84921dd4e8412c984e8acbf159fcfceddb25325c", package = "allocative" }
 +allocative_derive = { git = "https://github.com/facebook/buck2", rev = "84921dd4e8412c984e8acbf159fcfceddb25325c", package = "allocative_derive" }
++# The release parser below uses this revision's typed `&ListRef` API; the old
++# `UnpackList` collection helper is not exported by the pinned Starlark crate.
 +# Keep the matching Starlark crates on Buck2's hashbrown 0.17 pins; the
 +# registry 0.14.2 packages still request hashbrown 0.16 and cannot use the
 +# Allocative implementations supplied by the pinned allocative source.
@@ -21,4 +23,77 @@ index 8d998fccde9da3d345d58f59e65948734844eaeb..0607e66de56703fd225dbd92d71d6525
 +starlark_syntax = { git = "https://github.com/facebook/buck2", rev = "84921dd4e8412c984e8acbf159fcfceddb25325c", package = "starlark_syntax" }
  # Uncomment to debug local changes.
  # ratatui = { path = "../../ratatui" }
- crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "ed1cdab335221515706178d68495bba2aed1924f" }
+ crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "37ca4a27a9424ec5dbe6451f48c339d7b45f8d63" }
+diff --git a/codex-rs/execpolicy/src/parser.rs b/codex-rs/execpolicy/src/parser.rs
+index 79460768ed..9648ec2f33 100644
+--- a/codex-rs/execpolicy/src/parser.rs
++++ b/codex-rs/execpolicy/src/parser.rs
+@@ -10,7 +10,6 @@ use starlark::syntax::AstModule;
+ use starlark::syntax::Dialect;
+ use starlark::values::Value;
+ use starlark::values::list::ListRef;
+-use starlark::values::list::UnpackList;
+ use starlark::values::none::NoneType;
+ use std::cell::RefCell;
+ use std::cell::RefMut;
+@@ -170,10 +169,11 @@ struct PendingExampleValidation {
+     location: Option<ErrorLocation>,
+ }
+ 
+-fn parse_pattern<'v>(pattern: UnpackList<Value<'v>>) -> Result<Vec<PatternToken>> {
++fn parse_pattern<'v>(pattern: &ListRef<'v>) -> Result<Vec<PatternToken>> {
+     let tokens: Vec<PatternToken> = pattern
+-        .items
+-        .into_iter()
++        .content()
++        .iter()
++        .copied()
+         .map(parse_pattern_token)
+         .collect::<Result<_>>()?;
+     if tokens.is_empty() {
+@@ -218,8 +218,13 @@ fn parse_pattern_token<'v>(value: Value<'v>) -> Result<PatternToken> {
+     }
+ }
+ 
+-fn parse_examples<'v>(examples: UnpackList<Value<'v>>) -> Result<Vec<Vec<String>>> {
+-    examples.items.into_iter().map(parse_example).collect()
++fn parse_examples<'v>(examples: &ListRef<'v>) -> Result<Vec<Vec<String>>> {
++    examples
++        .content()
++        .iter()
++        .copied()
++        .map(parse_example)
++        .collect()
+ }
+ 
+ fn parse_literal_absolute_path(raw: &str) -> Result<AbsolutePathBuf> {
+@@ -332,10 +337,10 @@ fn policy_builder<'v, 'a>(eval: &Evaluator<'v, 'a, '_>) -> RefMut<'a, PolicyBuil
+ #[starlark_module]
+ fn policy_builtins(builder: &mut GlobalsBuilder) {
+     fn prefix_rule<'v>(
+-        pattern: UnpackList<Value<'v>>,
++        pattern: &'v ListRef<'v>,
+         decision: Option<&'v str>,
+-        r#match: Option<UnpackList<Value<'v>>>,
+-        not_match: Option<UnpackList<Value<'v>>>,
++        r#match: Option<&'v ListRef<'v>>,
++        not_match: Option<&'v ListRef<'v>>,
+         justification: Option<&'v str>,
+         canonical_matching: Option<bool>,
+         eval: &mut Evaluator<'v, '_, '_>,
+@@ -424,13 +429,13 @@ fn policy_builtins(builder: &mut GlobalsBuilder) {
+ 
+     fn host_executable<'v>(
+         name: &'v str,
+-        paths: UnpackList<Value<'v>>,
++        paths: &'v ListRef<'v>,
+         eval: &mut Evaluator<'v, '_, '_>,
+     ) -> anyhow::Result<NoneType> {
+         validate_host_executable_name(name)?;
+ 
+         let mut parsed_paths = Vec::new();
+-        for value in paths.items {
++        for value in paths.content().iter().copied() {
+             let raw = value.unpack_str().ok_or_else(|| {
+                 Error::InvalidRule(format!(
+                     "host_executable paths must be strings (got {})",

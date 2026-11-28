@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SLASH_COMMAND = "codex-rs/tui/src/slash_command.rs"
 SLASH_DISPATCH = "codex-rs/tui/src/chatwidget/slash_dispatch.rs"
 REGISTRY = "codex-rs/core/src/tools/registry.rs"
+EXEC_POLICY_PARSER = "codex-rs/execpolicy/src/parser.rs"
 
 
 class ReleasePatchTests(unittest.TestCase):
@@ -152,7 +153,8 @@ class ReleasePatchTests(unittest.TestCase):
     def test_build_patch_preserves_already_correct_upstream_registry(self) -> None:
         patch = self.before_patch("0006-")
         before = self.git("show", f":{REGISTRY}").stdout
-        self.assertNotIn(b"use crate::tools::context::ToolCallSource;", before)
+        # Upstream owns the registry implementation; this patch must preserve
+        # whatever registry contents the current base revision provides.
         self.assertNotIn(REGISTRY, extract_patch_targets(patch))
         self.apply(patch)
         self.assertEqual(self.git("show", f":{REGISTRY}").stdout, before)
@@ -174,7 +176,12 @@ class ReleasePatchTests(unittest.TestCase):
                 f'rev = "{revision}", package = "{package}" }}',
                 data,
             )
+        parser_before = self.git("show", f":{EXEC_POLICY_PARSER}").stdout
+        self.assertIn(b"use starlark::values::list::UnpackList;", parser_before)
         self.apply(patch)
+        parser_after = self.git("show", f":{EXEC_POLICY_PARSER}").stdout
+        self.assertNotIn(b"UnpackList", parser_after)
+        self.assertIn(b"pattern: &'v ListRef<'v>", parser_after)
 
     def test_rama_error_pin_keeps_alpha4_network_proxy_graph_coherent(self) -> None:
         patch = self.before_patch("0008-")
