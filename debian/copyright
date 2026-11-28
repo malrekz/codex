@@ -34102,6 +34102,9 @@ Files:     .bazelignore
            debian/patches/0004-goals-select-steering-templates-without-changing-run.patch
            debian/patches/0005-tui-restore-bounded-prompt-picker-without-submitting.patch
            debian/patches/0006-build-rebase-remaining-compiler-and-Bazel-compatibil.patch
+           debian/patches/0007-build-pin-nightly-compatible-allocative-after-never-type-alias.patch
+           debian/patches/0008-build-pin-rama-error-alpha-compatible-with-network-proxy.patch
+           debian/patches/0009-core-refresh-instruction-override-catalog-defaults.patch
            debian/patches/series
            patches/release/verify_prompt_inventory_contract.py
            patches/release/verify_release_bin_contract.py

@@ -14,7 +14,6 @@ codex-message-board-mcp
 codex-network-proxy
 codex-plugin-test-helper
 codex-responses-api-proxy
-codex-stdio-to-uds
 codex-thread-manager-sample
 codex-tui
 codex-voice-host

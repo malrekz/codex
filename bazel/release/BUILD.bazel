@@ -28,7 +28,6 @@ filegroup(
         "//codex-rs/rmcp-client:test_mcp_2026_stdio_server",
         "//codex-rs/rmcp-client:test_stdio_server",
         "//codex-rs/rmcp-client:test_streamable_http_server",
-        "//codex-rs/stdio-to-uds:codex-stdio-to-uds",
         "//codex-rs/thread-manager-sample:codex-thread-manager-sample",
         "//codex-rs/tui:codex-tui",
         "//codex-rs/tui:md-events",
