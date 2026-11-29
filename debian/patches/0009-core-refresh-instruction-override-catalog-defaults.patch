@@ -208,3 +208,30 @@ index 9f151f3db24a297c4b1e3e381170586de5aa3268..052d805a50cf785d219a78541d7146bb
          }
      }
  }
+
+diff --git a/codex-rs/models-manager/src/model_info.rs b/codex-rs/models-manager/src/model_info.rs
+--- a/codex-rs/models-manager/src/model_info.rs
++++ b/codex-rs/models-manager/src/model_info.rs
+@@ -69,7 +69,8 @@
+             &[("{{ personality }}", personality), ("{{personality}}", personality)],
+         );
+         let messages = model.model_messages.get_or_insert_default();
+-        let base = messages.instructions_template.take().unwrap_or_else(|| BASE_INSTRUCTIONS.to_owned());
+-        messages.instructions_template = Some(format!("{}\n\n{custom}", strip_personality_section(base).trim_end()));
++        let mut base = messages.instructions_template.take().unwrap_or_else(|| BASE_INSTRUCTIONS.into());
++        strip_personality_section(&mut base);
++        messages.instructions_template = Some(format!("{}\n\n{custom}", base.trim_end()).into());
+     }
+     model
+
+diff --git a/codex-rs/linux-sandbox/src/seccomp.rs b/codex-rs/linux-sandbox/src/seccomp.rs
+--- a/codex-rs/linux-sandbox/src/seccomp.rs
++++ b/codex-rs/linux-sandbox/src/seccomp.rs
+@@ -164,6 +164,6 @@ fn install_filesystem_landlock_rules_on_current_thread(
+         .create()?
+         .add_rules(landlock::path_beneath_rules(&["/"], access_ro))?
+         .add_rules(landlock::path_beneath_rules(&["/dev/null"], access_rw))?
+-        .set_no_new_privs(true);
++        .no_new_privs(true);
+ 
+     if !writable_roots.is_empty() {
