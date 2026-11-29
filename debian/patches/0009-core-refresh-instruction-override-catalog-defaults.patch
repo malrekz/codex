@@ -1,41 +1,210 @@
 diff --git a/codex-rs/prompts/src/instruction_overrides.rs b/codex-rs/prompts/src/instruction_overrides.rs
-index 9f151f3db24a297c4b1e3e381170586de5aa3268..97383f016f9f81b5090bf33ef2c1cea0ee58e92b 100644
+index 9f151f3db24a297c4b1e3e381170586de5aa3268..052d805a50cf785d219a78541d7146bb8859bac5 100644
 --- a/codex-rs/prompts/src/instruction_overrides.rs
 +++ b/codex-rs/prompts/src/instruction_overrides.rs
-@@ -107,28 +107,28 @@ impl InstructionOverrides {
-             model.model_messages.get_or_insert_default().collaboration_modes.get_or_insert_with(|| CollaborationModeMessages { default: None, plan: None }).plan = Some(value.to_owned());
+@@ -85,155 +85,155 @@
+         // Text overrides do not create or enable the model's token-budget policy.
+         if let Some(budget) = model.model_messages.as_mut().and_then(|messages| messages.token_budget.as_mut()) {
+             if let Some(value) = self.get("token_budget.reminder_instructions_file") {
+-                budget.reminder_message_template = value.to_owned();
++                budget.reminder_message_template = value.into();
+             }
+             if let Some(value) = self.get("token_budget.guidance_instructions_file") {
+-                budget.guidance_message = value.to_owned();
++                budget.guidance_message = value.into();
+             }
+             if let Some(value) = self.get("token_budget.auto_compact_fallback_instructions_file") {
+-                budget.auto_compact_fallback_prompt = value.to_owned();
++                budget.auto_compact_fallback_prompt = value.into();
+             }
+         }
+         if let Some(value) = self.get("persistent_instructions_file") {
+-            model.model_messages.get_or_insert_default().persistent_instructions = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().persistent_instructions = Some(value.into());
+         }
+         if let Some(value) = self.get("content_filter_guidance_instructions_file") {
+-            model.model_messages.get_or_insert_default().content_filter_guidance = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().content_filter_guidance = Some(value.into());
+         }
+         if let Some(value) = self.get("modes.default_instructions_file") {
+-            model.model_messages.get_or_insert_default().collaboration_modes.get_or_insert_with(|| CollaborationModeMessages { default: None, plan: None }).default = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().collaboration_modes.get_or_insert_with(|| CollaborationModeMessages { initial: None, default: None, plan: None }).default = Some(value.into());
+         }
+         if let Some(value) = self.get("modes.plan_instructions_file") {
+-            model.model_messages.get_or_insert_default().collaboration_modes.get_or_insert_with(|| CollaborationModeMessages { default: None, plan: None }).plan = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().collaboration_modes.get_or_insert_with(|| CollaborationModeMessages { initial: None, default: None, plan: None }).plan = Some(value.into());
          }
          if let Some(value) = self.get("permissions.approval_policy_never_instructions_file") {
 -            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None }).never = Some(value.to_owned());
-+            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None, ..Default::default() }).never = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None, ..Default::default() }).never = Some(value.into());
          }
          if let Some(value) = self.get("permissions.approval_policy_unless_trusted_instructions_file") {
 -            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None }).unless_trusted = Some(value.to_owned());
-+            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None, ..Default::default() }).unless_trusted = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None, ..Default::default() }).unless_trusted = Some(value.into());
          }
          if let Some(value) = self.get("permissions.approval_policy_on_request_instructions_file") {
 -            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None }).on_request = Some(value.to_owned());
-+            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None, ..Default::default() }).on_request = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None, ..Default::default() }).on_request = Some(value.into());
          }
          if let Some(value) = self.get("permissions.approval_policy_on_request_auto_review_instructions_file") {
 -            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None }).on_request_auto_review = Some(value.to_owned());
-+            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None, ..Default::default() }).on_request_auto_review = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().approvals.get_or_insert_with(|| ApprovalMessages { on_request: None, on_request_auto_review: None, never: None, unless_trusted: None, ..Default::default() }).on_request_auto_review = Some(value.into());
          }
          if let Some(value) = self.get("permissions.sandbox_mode_danger_full_access_instructions_file") {
 -            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None }).danger_full_access = Some(value.to_owned());
-+            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None, ..Default::default() }).danger_full_access = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None, ..Default::default() }).danger_full_access = Some(value.into());
          }
          if let Some(value) = self.get("permissions.sandbox_mode_workspace_write_instructions_file") {
 -            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None }).workspace_write = Some(value.to_owned());
-+            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None, ..Default::default() }).workspace_write = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None, ..Default::default() }).workspace_write = Some(value.into());
          }
          if let Some(value) = self.get("permissions.sandbox_mode_read_only_instructions_file") {
 -            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None }).read_only = Some(value.to_owned());
-+            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None, ..Default::default() }).read_only = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None, ..Default::default() }).read_only = Some(value.into());
          }
          if let Some(value) = self.get("permissions.approved_prefixes_intro_instructions_file") {
 -            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None }).approved_prefixes = Some(value.to_owned());
-+            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None, ..Default::default() }).approved_prefixes = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().permissions.get_or_insert_with(|| PermissionMessages { danger_full_access: None, workspace_write: None, read_only: None, ..Default::default() }).approved_prefixes = Some(value.into());
          }
          if let Some(value) = self.get("agents.root_instructions_file") {
-             model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().role.get_or_insert_with(|| MultiAgentRoleMessages { root: None, subagent: None }).root = Some(value.to_owned());
+-            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().role.get_or_insert_with(|| MultiAgentRoleMessages { root: None, subagent: None }).root = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().role.get_or_insert_with(|| MultiAgentRoleMessages { root: None, subagent: None }).root = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.subagent_instructions_file") {
+-            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().role.get_or_insert_with(|| MultiAgentRoleMessages { root: None, subagent: None }).subagent = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().role.get_or_insert_with(|| MultiAgentRoleMessages { root: None, subagent: None }).subagent = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.explicit_instructions_file") {
+-            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().mode.get_or_insert_with(|| MultiAgentModeMessages { explicit: None, proactive: None, hint_text: None }).explicit = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().mode.get_or_insert_with(|| MultiAgentModeMessages { explicit: None, proactive: None, hint_text: None }).explicit = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.proactive_instructions_file") {
+-            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().mode.get_or_insert_with(|| MultiAgentModeMessages { explicit: None, proactive: None, hint_text: None }).proactive = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().mode.get_or_insert_with(|| MultiAgentModeMessages { explicit: None, proactive: None, hint_text: None }).proactive = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.hint_instructions_file") {
+-            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().mode.get_or_insert_with(|| MultiAgentModeMessages { explicit: None, proactive: None, hint_text: None }).hint_text = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().multi_agent.get_or_insert_default().mode.get_or_insert_with(|| MultiAgentModeMessages { explicit: None, proactive: None, hint_text: None }).hint_text = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.spawn_agent_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().spawn_agent.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().spawn_agent.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.send_message_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().send_message.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().send_message.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.followup_task_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().followup_task.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().followup_task.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.wait_agent_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().wait_agent.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().wait_agent.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.interrupt_agent_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().interrupt_agent.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().interrupt_agent.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.list_agents_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().list_agents.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().list_agents.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.create_channel_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().create_channel.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().create_channel.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.get_channels_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().get_channels.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().get_channels.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.list_threads_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().list_threads.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().list_threads.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.search_posts_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().search_posts.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().search_posts.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.read_thread_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().read_thread.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().read_thread.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.read_post_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().read_post.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().read_post.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.subscribe_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().subscribe.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().subscribe.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.unsubscribe_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().unsubscribe.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().unsubscribe.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("agents.post_tool_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().post.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().multi_agent.get_or_insert_default().post.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("guardian.policy_instructions_file") {
+-            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).policy = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).policy = Some(value.into());
+         }
+         if let Some(value) = self.get("guardian.policy_template_instructions_file") {
+-            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).policy_template = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).policy_template = Some(value.into());
+         }
+         if let Some(value) = self.get("guardian.node_repl_policy_instructions_file") {
+-            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).node_repl_policy = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).node_repl_policy = Some(value.into());
+         }
+         if let Some(value) = self.get("guardian.rejection_instructions_file") {
+-            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).rejection_instructions = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).rejection_instructions = Some(value.into());
+         }
+         if let Some(value) = self.get("guardian.timeout_instructions_file") {
+-            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).timeout_instructions = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().auto_review.get_or_insert_with(|| AutoReviewMessages { policy: None, policy_template: None, node_repl_policy: None, rejection_instructions: None, timeout_instructions: None }).timeout_instructions = Some(value.into());
+         }
+         if let Some(value) = self.get("guardian.classifier_instructions_file") {
+-            model.model_messages.get_or_insert_default().guardian_v2.get_or_insert_default().classifier_instructions = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().guardian_v2.get_or_insert_default().classifier_instructions = Some(value.into());
+         }
+         if let Some(value) = self.get("tools.request_user_input_async_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().send_user_message_async.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().send_user_message_async.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("tools.code_mode_exec_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().code_mode.get_or_insert_default().exec.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().code_mode.get_or_insert_default().exec.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("tools.code_mode_wait_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().code_mode.get_or_insert_default().wait.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().code_mode.get_or_insert_default().wait.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("tools.code_mode_deferred_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().code_mode.get_or_insert_default().deferred_nested_tools_guidance = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().code_mode.get_or_insert_default().deferred_nested_tools_guidance = Some(value.into());
+         }
+         if let Some(value) = self.get("tools.list_mcp_resources_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().mcp_resources.get_or_insert_default().list_mcp_resources.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().mcp_resources.get_or_insert_default().list_mcp_resources.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("tools.list_mcp_resource_templates_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().mcp_resources.get_or_insert_default().list_mcp_resource_templates.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().mcp_resources.get_or_insert_default().list_mcp_resource_templates.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("tools.read_mcp_resource_instructions_file") {
+-            model.model_messages.get_or_insert_default().tools.get_or_insert_default().mcp_resources.get_or_insert_default().read_mcp_resource.get_or_insert_default().description = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().tools.get_or_insert_default().mcp_resources.get_or_insert_default().read_mcp_resource.get_or_insert_default().description = Some(value.into());
+         }
+         if let Some(value) = self.get("confirmation.browser_use_instructions_file") {
+-            model.model_messages.get_or_insert_default().confirmation_policies.get_or_insert_with(|| ConfirmationPolicies { browser_use: None, computer_use: None }).browser_use = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().confirmation_policies.get_or_insert_with(|| ConfirmationPolicies { browser_use: None, computer_use: None }).browser_use = Some(value.into());
+         }
+         if let Some(value) = self.get("confirmation.computer_use_instructions_file") {
+-            model.model_messages.get_or_insert_default().confirmation_policies.get_or_insert_with(|| ConfirmationPolicies { browser_use: None, computer_use: None }).computer_use = Some(value.to_owned());
++            model.model_messages.get_or_insert_default().confirmation_policies.get_or_insert_with(|| ConfirmationPolicies { browser_use: None, computer_use: None }).computer_use = Some(value.into());
+         }
+     }
+ }
