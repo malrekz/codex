@@ -235,3 +235,142 @@ diff --git a/codex-rs/linux-sandbox/src/seccomp.rs b/codex-rs/linux-sandbox/src/
 +        .no_new_privs(true);
  
      if !writable_roots.is_empty() {
+
+diff --git a/codex-rs/core/src/tools/instruction_overrides.rs b/codex-rs/core/src/tools/instruction_overrides.rs
+--- a/codex-rs/core/src/tools/instruction_overrides.rs
++++ b/codex-rs/core/src/tools/instruction_overrides.rs
+@@ -83,8 +83,7 @@
+         ToolSearchInfo::from_spec(search_text, spec, original.source_info)
+     }
+     fn supports_parallel_tool_calls(&self) -> bool { self.inner.supports_parallel_tool_calls() }
+-    fn handle<'a>(&'a self, invocation: ToolInvocation) -> ToolExecutorFuture<'a>
+-    where ToolInvocation: 'a {
++    fn handle(&self, invocation: ToolInvocation) -> ToolExecutorFuture<'_> {
+         self.inner.handle(invocation)
+     }
+ }
+
+diff --git a/codex-rs/core/src/config/instruction_overrides.rs b/codex-rs/core/src/config/instruction_overrides.rs
+--- a/codex-rs/core/src/config/instruction_overrides.rs
++++ b/codex-rs/core/src/config/instruction_overrides.rs
+@@ -64,35 +64,35 @@
+         let metadata = fs
+             .get_metadata(&uri, GetMetadataOptions { follow_symlinks: false }, None)
+             .await
+-            .map_err(|error| io::Error::new(error.kind(), format!("instruction_overrides.{key} ({path}): cannot inspect file: {error}")))?;
++            .map_err(|error| io::Error::new(error.kind(), format!("instruction_overrides.{key} ({}): cannot inspect file: {error}", path.display())))?;
+         if metadata.is_symlink {
+-            return Err(invalid_path(&key, path, "symlink sources are not allowed"));
++            return Err(invalid_path(&key, path.display(), "symlink sources are not allowed"));
+         }
+         if !metadata.is_file || metadata.size > MAX_FILE_BYTES.min(remaining) as u64 {
+-            return Err(invalid_path(&key, path, "expected a regular file within the per-file and total byte limits"));
++            return Err(invalid_path(&key, path.display(), "expected a regular file within the per-file and total byte limits"));
+         }
+         let canonical = fs
+             .canonicalize(&uri, None)
+             .await
+-            .map_err(|error| io::Error::new(error.kind(), format!("instruction_overrides.{key} ({path}): cannot canonicalize file: {error}")))?;
++            .map_err(|error| io::Error::new(error.kind(), format!("instruction_overrides.{key} ({}): cannot canonicalize file: {error}", path.display())))?;
+         if canonical != uri {
+-            return Err(invalid_path(&key, path, "source path is not canonical"));
++            return Err(invalid_path(&key, path.display(), "source path is not canonical"));
+         }
+         let mut stream = fs.read_file_stream(&uri, None).await
+-            .map_err(|error| io::Error::new(error.kind(), format!("instruction_overrides.{key} ({path}): cannot open file: {error}")))?;
++            .map_err(|error| io::Error::new(error.kind(), format!("instruction_overrides.{key} ({}): cannot open file: {error}", path.display())))?;
+         let mut bytes = Vec::new();
+         while let Some(chunk) = stream.next().await {
+-            let chunk = chunk.map_err(|error| io::Error::new(error.kind(), format!("instruction_overrides.{key} ({path}): cannot read file: {error}")))?;
++            let chunk = chunk.map_err(|error| io::Error::new(error.kind(), format!("instruction_overrides.{key} ({}): cannot read file: {error}", path.display())))?;
+             if chunk.len() > MAX_FILE_BYTES.min(remaining).saturating_sub(bytes.len()) {
+-                return Err(invalid_path(&key, path, "file grew beyond the per-file or total byte limit"));
++                return Err(invalid_path(&key, path.display(), "file grew beyond the per-file or total byte limit"));
+             }
+             bytes.extend_from_slice(&chunk);
+         }
+         remaining -= bytes.len();
+         let text = String::from_utf8(bytes)
+-            .map_err(|_| invalid_path(&key, path, "expected valid UTF-8"))?;
++            .map_err(|_| invalid_path(&key, path.display(), "expected valid UTF-8"))?;
+         validate_text(&key, &text)
+-            .map_err(|error| invalid_path(&key, path, &error.to_string()))?;
++            .map_err(|error| invalid_path(&key, path.display(), &error.to_string()))?;
+         values.insert(key, text);
+     }
+     Ok(InstructionOverrides::from_values(values))
+
+diff --git a/codex-rs/codex-mcp/src/lib.rs b/codex-rs/codex-mcp/src/lib.rs
+--- a/codex-rs/codex-mcp/src/lib.rs
++++ b/codex-rs/codex-mcp/src/lib.rs
+@@ -1,3 +1,5 @@
++#![recursion_limit = "256"]
++
+ pub use auth::McpRequestAuth;
+ pub use auth::McpRequestAuthProvider;
+ pub use binding::McpBinding;
+
+diff --git a/codex-rs/ext/extension-api/src/lib.rs b/codex-rs/ext/extension-api/src/lib.rs
+--- a/codex-rs/ext/extension-api/src/lib.rs
++++ b/codex-rs/ext/extension-api/src/lib.rs
+@@ -1,3 +1,5 @@
++#![recursion_limit = "256"]
++
+ mod capabilities;
+ mod catalog_refresh;
+ mod contributors;
+
+diff --git a/codex-rs/core-plugins/src/lib.rs b/codex-rs/core-plugins/src/lib.rs
+--- a/codex-rs/core-plugins/src/lib.rs
++++ b/codex-rs/core-plugins/src/lib.rs
+@@ -1,3 +1,5 @@
++#![recursion_limit = "256"]
++
+ mod app_mcp_routing;
+ mod artifact_operation;
+ mod catalog;
+
+diff --git a/codex-rs/statsig/src/lib.rs b/codex-rs/statsig/src/lib.rs
+--- a/codex-rs/statsig/src/lib.rs
++++ b/codex-rs/statsig/src/lib.rs
+@@ -1,4 +1,6 @@
+ //! Codex's account-scoped store of Statsig evaluations and its policy-aware HTTP adapter.
++
++#![recursion_limit = "256"]
+ 
+ mod evaluations;
+ mod telemetry;
+
+diff --git a/codex-rs/ext/skills/src/lib.rs b/codex-rs/ext/skills/src/lib.rs
+--- a/codex-rs/ext/skills/src/lib.rs
++++ b/codex-rs/ext/skills/src/lib.rs
+@@ -1,3 +1,5 @@
++#![recursion_limit = "256"]
++
+ mod aliases;
+ pub mod catalog;
+ mod catalog_delta;
+
+diff --git a/codex-rs/core/src/lib.rs b/codex-rs/core/src/lib.rs
+--- a/codex-rs/core/src/lib.rs
++++ b/codex-rs/core/src/lib.rs
+@@ -1,4 +1,6 @@
+ //! Root of the `codex-core` library.
++
++#![recursion_limit = "256"]
+ 
+ // Prevent accidental direct writes to stdout/stderr in library code. All
+ // user-visible output must go through the appropriate abstraction (e.g.,
+
+diff --git a/codex-rs/core/src/responses_metadata.rs b/codex-rs/core/src/responses_metadata.rs
+--- a/codex-rs/core/src/responses_metadata.rs
++++ b/codex-rs/core/src/responses_metadata.rs
+@@ -358,7 +358,7 @@
+         serde_json::to_value(self.turn_metadata_payload()).ok()
+     }
+ 
+-    pub(crate) fn client_metadata(&self, include_internal: bool) -> HashMap<String, String> {
++    pub(crate) fn client_metadata(&self, _include_internal: bool) -> HashMap<String, String> {
+         let mut client_metadata = HashMap::from([
+             (
+                 X_CODEX_INSTALLATION_ID_HEADER.to_string(),
