@@ -299,6 +299,17 @@ diff --git a/codex-rs/core/src/config/instruction_overrides.rs b/codex-rs/core/s
          values.insert(key, text);
      }
      Ok(InstructionOverrides::from_values(values))
+@@ -103,7 +103,7 @@
+     io::Error::new(io::ErrorKind::InvalidInput, format!("instruction_overrides.{key}: {reason}"))
+ }
+ 
+-fn invalid_path(key: &str, path: &impl std::fmt::Display, reason: &str) -> io::Error {
++fn invalid_path(key: &str, path: impl std::fmt::Display, reason: &str) -> io::Error {
+     io::Error::new(
+         io::ErrorKind::InvalidInput,
+         format!("instruction_overrides.{key} ({path}): {reason}"),
+     )
+ }
 
 diff --git a/codex-rs/codex-mcp/src/lib.rs b/codex-rs/codex-mcp/src/lib.rs
 --- a/codex-rs/codex-mcp/src/lib.rs
@@ -374,3 +385,48 @@ diff --git a/codex-rs/core/src/responses_metadata.rs b/codex-rs/core/src/respons
          let mut client_metadata = HashMap::from([
              (
                  X_CODEX_INSTALLATION_ID_HEADER.to_string(),
+
+diff --git a/codex-rs/app-server-transport/src/lib.rs b/codex-rs/app-server-transport/src/lib.rs
+--- a/codex-rs/app-server-transport/src/lib.rs
++++ b/codex-rs/app-server-transport/src/lib.rs
+@@ -1,3 +1,5 @@
++#![recursion_limit = "256"]
++
+ pub mod daemon_recovery;
+ #[cfg(any(windows, test))]
+ mod daemon_shutdown;
+
+diff --git a/codex-rs/ext/agent-message-board/src/lib.rs b/codex-rs/ext/agent-message-board/src/lib.rs
+--- a/codex-rs/ext/agent-message-board/src/lib.rs
++++ b/codex-rs/ext/agent-message-board/src/lib.rs
+@@ -1,5 +1,7 @@
+ //! Constructs configured boards and installs tools over the shared board interface.
+ //! Storage, backend behavior and tool implementations live in `codex-message-board`.
++
++#![recursion_limit = "256"]
+ 
+ mod backend;
+ mod extension;
+
+diff --git a/codex-rs/ext/git-attribution/src/lib.rs b/codex-rs/ext/git-attribution/src/lib.rs
+--- a/codex-rs/ext/git-attribution/src/lib.rs
++++ b/codex-rs/ext/git-attribution/src/lib.rs
+@@ -1,3 +1,5 @@
++#![recursion_limit = "256"]
++
+ mod policy;
+ mod world_state;
+ 
+
+diff --git a/codex-rs/cloud-config/src/lib.rs b/codex-rs/cloud-config/src/lib.rs
+--- a/codex-rs/cloud-config/src/lib.rs
++++ b/codex-rs/cloud-config/src/lib.rs
+@@ -2,6 +2,8 @@
+ //!
+ //! This crate owns transport, caching, and refresh behavior for cloud-delivered
+ //! config data. Parsing and composition remain in `codex-config`.
++
++#![recursion_limit = "256"]
+ 
+ mod backend;
+ mod bundle_loader;
