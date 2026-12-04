@@ -19,6 +19,8 @@ The series is applied in this order and each patch depends on the previous one:
 | `0007` | Pins the Buck2 `allocative`/Starlark packages to one nightly-compatible upstream revision, including the matching `hashbrown` API. |
 | `0008` | Constrains `rama-error` to the `0.3.0-alpha.4` API generation used by the network proxy's other Rama crates when the disposable lock is regenerated. |
 | `0009` | Refreshes instruction-override catalog constructors with upstream protocol defaults so newly added message fields remain preserved. |
+| `0010` | Corrects memory-writer path and error types, checks corrupt-manifest recovery, and raises library recursion limits for nightly Rust. |
+| `0011` | Bounds memory snapshot reads, avoids baseline I/O for unchanged files, uses crash-released locks, and makes generation recovery deterministic. |
 
 The protected Bazel overlay restores the release Starlark archive rule and
 hermetic `dsymutil` shim before a Bazel reconciliation. `release-bins.txt` and
@@ -26,7 +28,7 @@ hermetic `dsymutil` shim before a Bazel reconciliation. `release-bins.txt` and
 discovered non-Windows Cargo binary; only the two Windows sandbox packages are
 excluded.
 
-Patches `0007`, `0008`, and `0009` are applied only to the disposable patched checkout. The registry
+Patches `0007` through `0011` are applied only to the disposable patched checkout. The registry
 `allocative` 0.3.6 source emits both `Allocative for Infallible` and
 `Allocative for !` on nightly, while current Rust treats `Infallible` as the
 never type alias. The selected Buck2 revision
@@ -45,6 +47,33 @@ constraint, Cargo may select stable `rama-error` 0.3.0 for the alpha.4
 Patch `0009` uses `Default` struct update syntax for approval and permission
 catalogs so upstream-added textual message fields remain initialized without
 discarding their defaults.
+Patch `0010` preserves the durable writer's borrowed-path and `io::Result`
+contract, converts errors at the `anyhow::Result` workspace boundary, and
+reports failed quarantine of corrupt manifests rather than discarding the
+error. The library recursion limits are 512 for core, 256 for memory-write,
+and 256 for the MCP extension. These are compiler query limits, not a change
+to the runtime behavior, dependency graph, or release job budget.
+
+Patch `0011` separates the previous valid generation from quarantined
+corrupt manifests, uses a persistent OS-backed lock, and checks changed or
+deleted baseline content against its recorded size and digest. Unchanged
+files no longer require a second baseline-file read. Diff text is bounded
+while it is built, without losing the list of changes, and Tokio I/O features
+are declared directly. Each generation directory is synced once before
+publication. Baseline copies use private permissions independently of the
+source file's recorded mode.
+The old sentinel lock file is reused as a persistent lock inode; do not run
+mixed old and new binaries against the same snapshot store during upgrade.
+An old interrupted generation stored under the ambiguous legacy
+`.corrupt-*` prefix is discarded as a baseline rather than restored;
+memory source files are not changed and will be reconsidered.
+
+The queue was refreshed for upstream mirror
+`0192da5b9ba0973d6582a93de1a396e46d449cc4` (December 4, 2026).
+The review and permissions hunks preserve upstream-adjacent changes, filesystem
+RPC wrappers use qualified protocol types to avoid duplicate imports, and the
+Buck2 dependency pins no longer depend on the exact crossterm revision.
+Patch `0006` no longer modifies the removed cloud-tasks library.
 
 Do not apply individual patches in isolation. A disposable archive of the
 upstream commit must pass strict zero-fuzz checks for every entry:
@@ -54,6 +83,31 @@ git apply --check --whitespace=error debian/patches/<patch>
 git apply --whitespace=error debian/patches/<patch>
 git apply --reverse --check --whitespace=error debian/patches/<patch>
 ```
+
+To check the whole ordered queue against the fetched upstream mirror without
+switching the authored branch, pin the base and run the actual Git-index and
+release source checks:
+
+```sh
+mirror_sha="$(git rev-parse --verify 'gitlab/mcr/main^{commit}')"
+RELEASE_PATCH_TEST_BASE_REF="$mirror_sha" python3 -B scripts/release/test_release_patches.py
+./scripts/release/check_release_patches.sh "$mirror_sha"
+```
+
+A missing explicit ref fails rather than falling back to HEAD. On the target
+host, the same base can be used for Rust validation, using the release's
+nightly selection and bounded Cargo concurrency:
+
+```sh
+RELEASE_BASE_REF="$mirror_sha" RELEASE_RUST_TOOLCHAIN=nightly \
+  RELEASE_JOBS=2 ./scripts/release/validate-rust.sh
+```
+
+The generic reconciled command runner defaults to HEAD for CI and accepts
+`RELEASE_BASE_REF` explicitly. `make test` accepts
+`RELEASE_TEST_BASE_REF` and uses `RELEASE_TOOLCHAIN` and
+`RELEASE_CARGO_JOBS` from the Makefile. After manually integrating the mirror
+and the work branch into mcr/main, run the release build on the target host.
 
 The release build scripts validate, delete, and recreate the fixed release
 checkout for each Makefile build, then apply this series, validate the inventory,

@@ -299,7 +299,7 @@ diff --git a/codex-rs/core/src/config/instruction_overrides.rs b/codex-rs/core/s
          values.insert(key, text);
      }
      Ok(InstructionOverrides::from_values(values))
-@@ -103,7 +103,7 @@
+@@ -103,9 +103,9 @@
      io::Error::new(io::ErrorKind::InvalidInput, format!("instruction_overrides.{key}: {reason}"))
  }
  

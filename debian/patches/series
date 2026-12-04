@@ -7,3 +7,5 @@
 0007-build-pin-nightly-compatible-allocative-after-never-type-alias.patch
 0008-build-pin-rama-error-alpha-compatible-with-network-proxy.patch
 0009-core-refresh-instruction-override-catalog-defaults.patch
+0010-build-fix-memory-write-types-and-library-recursion-limits.patch
+0011-memory-bound-snapshot-io-and-recover-interrupted-generations.patch

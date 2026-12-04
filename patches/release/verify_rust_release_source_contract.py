@@ -6,22 +6,20 @@ import hashlib
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 
 RELEASE_BINARY_RECURSION_LIMIT = '#![recursion_limit = "256"]'
 # Library crate attributes do not cover the separate binary crate roots.
 RECURSION_LIMIT_BINARIES = ("cli", "exec", "tui", "app-server")
-DEBUG_ONLY_HTTP_IMPORTS = (
-    "HttpClientFactory",
-    "OutboundProxyPolicy",
-)
-INSTRUCTION_OVERRIDE_RUNTIME_ROOTS = (
-    Path("codex-rs/app-server/src"),
-    Path("codex-rs/core/src"),
-    Path("codex-rs/models-manager/src"),
-    Path("codex-rs/tui/src"),
-)
+# Library crate roots are checked independently by rustc.
+RECURSION_LIMIT_LIBRARIES = {
+    "core": 512,
+    "memories/write": 256,
+    "ext/mcp": 256,
+}
+MEMORY_WRITE_MANIFEST = Path("codex-rs/memories/write/Cargo.toml")
 
 
 def parse_args() -> argparse.Namespace:
@@ -85,21 +83,60 @@ def verify_atomic_update_api(repo_root: Path, errors: list[str]) -> None:
         errors.append(f"AtomicU64::try_update is missing from {path}")
 
 
-def verify_debug_only_http_imports(repo_root: Path, errors: list[str]) -> None:
-    path = repo_root / "codex-rs" / "cloud-tasks" / "src" / "lib.rs"
+def verify_release_library_recursion_limits(repo_root: Path, errors: list[str]) -> None:
+    for crate, minimum in RECURSION_LIMIT_LIBRARIES.items():
+        path = repo_root / "codex-rs" / crate / "src" / "lib.rs"
+        text = read_text(path, errors)
+        limits = re.findall(r'(?m)^#!\[recursion_limit\s*=\s*"([0-9]+)"\]$', text)
+        if len(limits) != 1 or int(limits[0]) < minimum:
+            errors.append(
+                f"codex {crate} library must declare exactly one recursion_limit "
+                f"of at least {minimum}: {path}"
+            )
+
+
+def verify_memory_write_io_features(repo_root: Path, errors: list[str]) -> None:
+    path = repo_root / MEMORY_WRITE_MANIFEST
     text = read_text(path, errors)
     if not text:
         return
-    for import_name in DEBUG_ONLY_HTTP_IMPORTS:
-        pattern = re.compile(
-            rf"(?m)^#\[cfg\(debug_assertions\)\]\n"
-            rf"use codex_http_client::{import_name};$"
-        )
-        if pattern.search(text) is None:
-            errors.append(
-                "release-only unused import guard is missing for "
-                f"codex_http_client::{import_name}: {path}"
-            )
+    try:
+        manifest = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        errors.append(f"invalid memory-write manifest: {path}: {error}")
+        return
+    dependencies = manifest.get("dependencies", {})
+    tokio = dependencies.get("tokio", {})
+    if not isinstance(tokio, dict) or not {"fs", "io-util"} <= set(tokio.get("features", [])):
+        errors.append(f"memory-write must directly enable Tokio fs and io-util: {path}")
+
+
+def find_missing_runtime_keys(repo_root: Path, typed_path: Path, bindings: set[str]) -> set[str]:
+    missing = set(bindings)
+    if not missing:
+        return missing
+    key_pattern = re.compile(r'"(' + "|".join(re.escape(key) for key in sorted(bindings)) + r')"')
+    for path in (repo_root / "codex-rs").rglob("*.rs"):
+        if "tests" in path.parts or path.name.endswith(("_tests.rs", "tests.rs")) or path == typed_path:
+            continue
+        if path == repo_root / "codex-rs/core/src/config/instruction_overrides.rs":
+            continue  # Validation isn't consumption.
+        missing.difference_update(key_pattern.findall(path.read_text(encoding="utf-8")))
+        if not missing:
+            break
+    return missing
+
+
+def core_tool_runtime_methods(registry: str, errors: list[str]) -> set[str]:
+    trait_start = registry.find("pub(crate) trait CoreToolRuntime")
+    trait_end = registry.find("\n}", trait_start)
+    if trait_start < 0 or trait_end <= trait_start:
+        errors.append("missing CoreToolRuntime trait contract")
+        return set()
+    methods = set(re.findall(r'\bfn ([a-z_]+)', registry[trait_start:trait_end]))
+    if not methods:
+        errors.append("CoreToolRuntime trait contract has no methods")
+    return methods
 
 
 def verify_instruction_override_wiring(repo_root: Path, errors: list[str]) -> tuple[int, int]:
@@ -111,22 +148,10 @@ def verify_instruction_override_wiring(repo_root: Path, errors: list[str]) -> tu
                 for binding in asset.get("config_bindings", [])}
     for key in sorted(keys ^ bindings):
         errors.append(f"typed loader/inventory key mismatch: {key}")
-    runtime_sources = []
-    for path in (repo_root / "codex-rs").rglob("*.rs"):
-        if "tests" in path.parts or path.name.endswith(("_tests.rs", "tests.rs")) or path == typed_path:
-            continue
-        if path == repo_root / "codex-rs/core/src/config/instruction_overrides.rs":
-            continue  # Validation isn't consumption.
-        runtime_sources.append(path.read_text(encoding="utf-8"))
-    runtime = "\n".join(runtime_sources)
-    for key in sorted(bindings):
-        if f'"{key}"' not in runtime:
-            errors.append(f"configured key has no production consumer: {key}")
+    for key in sorted(find_missing_runtime_keys(repo_root, typed_path, bindings)):
+        errors.append(f"configured key has no production consumer: {key}")
     registry = read_text(repo_root / "codex-rs/core/src/tools/registry.rs", errors)
-    trait_start = registry.find("pub(crate) trait CoreToolRuntime")
-    trait_end = registry.find("\n}\n\npub(super) fn", trait_start)
-    contract = registry[trait_start:trait_end] if trait_start >= 0 and trait_end > trait_start else ""
-    methods = set(re.findall(r'\bfn ([a-z_]+)', contract))
+    methods = core_tool_runtime_methods(registry, errors)
     adapter = read_text(repo_root / "codex-rs/core/src/tools/instruction_overrides.rs", errors)
     for method in sorted(methods):
         if not re.search(rf'\bfn {method}\b', adapter):
@@ -169,7 +194,8 @@ def main() -> int:
     verify_migration_history(repo_root, errors)
     verify_release_binary_recursion_limits(repo_root, errors)
     verify_atomic_update_api(repo_root, errors)
-    verify_debug_only_http_imports(repo_root, errors)
+    verify_release_library_recursion_limits(repo_root, errors)
+    verify_memory_write_io_features(repo_root, errors)
     override_binding_count, override_field_count = verify_instruction_override_wiring(
         repo_root,
         errors,

@@ -90,7 +90,7 @@ class RustToolchainTest(unittest.TestCase):
         self.executable(self.ambient / "cc", 'print("cc (release fixture) 1.0")\n')
         self.log = self.root / "commands.jsonl"
         self.env = dict(os.environ)
-        for key in ("RELEASE_RUST_TOOLCHAIN", "RUSTC_BOOTSTRAP"):
+        for key in ("RELEASE_RUST_TOOLCHAIN", "RELEASE_BASE_REF", "RUSTC_BOOTSTRAP"):
             self.env.pop(key, None)
         self.env.update(
             PATH=str(self.ambient) + os.pathsep + os.defpath,
@@ -277,7 +277,10 @@ class RustToolchainTest(unittest.TestCase):
 import os, pathlib, shutil, subprocess, sys
 repo = pathlib.Path(__file__).resolve().parents[2]
 worktree = pathlib.Path(sys.argv[sys.argv.index("--worktree-dir") + 1])
-subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", str(worktree), "HEAD"], check=True, capture_output=True)
+base = sys.argv[sys.argv.index("--base-ref") + 1]
+if len(base) != 40 and len(base) != 64:
+    raise SystemExit("fixture requires a pinned commit")
+subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", str(worktree), base], check=True, capture_output=True)
 (worktree / "codex-rs/Cargo.toml").write_text('[workspace]\nmembers = []\n', encoding='utf-8')
 (worktree / "codex-rs/Cargo.lock").write_text('version = 4\n', encoding='utf-8')
 ''')
@@ -304,6 +307,41 @@ subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "workt
         self.assertEqual(calls[1]["args"], ["check"])
         for record in calls:
             self.assert_pinned(record)
+        self.assertEqual(list(self.disk_cache.glob("reconcile-run.*")), [])
+
+    def test_reconciled_explicit_base_is_pinned_before_checkout(self) -> None:
+        self.install_reconcile_fixture()
+        base = subprocess.check_output(
+            ["git", "-C", str(self.repo), "rev-parse", "HEAD"], encoding="utf-8"
+        ).strip()
+        subprocess.run(["git", "-C", str(self.repo), "branch", "mirror", base],
+                       check=True, capture_output=True, timeout=30)
+        subprocess.run(
+            ["git", "-C", str(self.repo), "-c", "user.name=Fixture",
+             "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty",
+             "-qm", "advance authored branch"],
+            check=True, capture_output=True, timeout=30,
+        )
+        result = subprocess.run(
+            [str(self.scripts / "run_in_reconciled_worktree.sh"),
+             "git", "rev-parse", "HEAD"],
+            env=self.env | {"RELEASE_BASE_REF": "mirror"},
+            encoding="utf-8", capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), base)
+        self.assertEqual(list(self.disk_cache.glob("reconcile-run.*")), [])
+
+    def test_reconciled_missing_base_ref_fails_before_toolchain_or_checkout(self) -> None:
+        self.install_reconcile_fixture()
+        result = subprocess.run(
+            [str(self.scripts / "run_in_reconciled_worktree.sh"), "cargo", "check"],
+            env=self.env | {"RELEASE_BASE_REF": "missing-mirror"},
+            encoding="utf-8", capture_output=True, check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing reconciliation base ref", result.stderr)
+        self.assertFalse(self.log.exists())
         self.assertEqual(list(self.disk_cache.glob("reconcile-run.*")), [])
 
     def test_reconciled_command_failure_and_cleanup(self) -> None:

@@ -436,6 +436,53 @@ class RustReleaseSourceContractTest(unittest.TestCase):
                     self.assertIn(str(path), errors[0])
             path.write_text(self.source, encoding="utf-8")
 
+    def test_memory_write_io_features_must_be_direct_dependencies(self) -> None:
+        manifest = self.root / rust_source_contract.MEMORY_WRITE_MANIFEST
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        for features, valid in (
+            ('["fs", "io-util"]', True),
+            ('["fs"]', False),
+            ('["io-util"]', False),
+        ):
+            with self.subTest(features=features):
+                manifest.write_text(
+                    f'[dependencies]\ntokio = {{ workspace = true, features = {features} }}\n',
+                    encoding="utf-8",
+                )
+                errors: list[str] = []
+                rust_source_contract.verify_memory_write_io_features(self.root, errors)
+                self.assertEqual(not errors, valid)
+
+    def test_runtime_consumer_scan_excludes_validation_and_tests(self) -> None:
+        typed = self.root / "codex-rs/config/src/instruction_overrides.rs"
+        validator = self.root / "codex-rs/core/src/config/instruction_overrides.rs"
+        test = self.root / "codex-rs/core/src/tools/prompt_tests.rs"
+        runtime = self.root / "codex-rs/core/src/tools/runtime.rs"
+        for path, value in (
+            (typed, '"typed"'),
+            (validator, '"validation"'),
+            (test, '"test"'),
+            (runtime, '"valid" "unrelated.prefix"'),
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(value, encoding="utf-8")
+        bindings = {"typed", "validation", "test", "valid", "unrelated"}
+        missing = rust_source_contract.find_missing_runtime_keys(self.root, typed, bindings)
+        self.assertEqual(missing, bindings - {"valid"})
+
+    def test_tool_runtime_contract_cannot_silently_disappear(self) -> None:
+        errors: list[str] = []
+        methods = rust_source_contract.core_tool_runtime_methods(
+            "pub(crate) trait CoreToolRuntime {\n    fn foo(&self);\n}\n\nimpl Other {}\n",
+            errors,
+        )
+        self.assertEqual(methods, {"foo"})
+        self.assertEqual(errors, [])
+        for registry in ("", "pub(crate) trait CoreToolRuntime {\n}\n"):
+            errors = []
+            self.assertEqual(rust_source_contract.core_tool_runtime_methods(registry, errors), set())
+            self.assertEqual(len(errors), 1)
+
     def test_rejects_missing_binary_root(self) -> None:
         for path in self.paths:
             with self.subTest(path=path.relative_to(self.root)):

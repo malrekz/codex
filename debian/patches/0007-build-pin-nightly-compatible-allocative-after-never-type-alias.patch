@@ -1,8 +1,7 @@
 diff --git a/codex-rs/Cargo.toml b/codex-rs/Cargo.toml
-index 7820314824..76e5826849 100644
 --- a/codex-rs/Cargo.toml
 +++ b/codex-rs/Cargo.toml
-@@ -700,6 +700,21 @@ inherits = "test"
+@@ -700,5 +700,20 @@ inherits = "test"
  opt-level = 0
  
  [patch.crates-io]
@@ -23,7 +22,6 @@ index 7820314824..76e5826849 100644
 +starlark_syntax = { git = "https://github.com/facebook/buck2", rev = "84921dd4e8412c984e8acbf159fcfceddb25325c", package = "starlark_syntax" }
  # Uncomment to debug local changes.
  # ratatui = { path = "../../ratatui" }
- crossterm = { git = "https://github.com/openai-oss-forks/crossterm", rev = "37ca4a27a9424ec5dbe6451f48c339d7b45f8d63" }
 diff --git a/codex-rs/execpolicy/src/parser.rs b/codex-rs/execpolicy/src/parser.rs
 index 79460768ed..9648ec2f33 100644
 --- a/codex-rs/execpolicy/src/parser.rs

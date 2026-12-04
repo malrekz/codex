@@ -1,0 +1,183 @@
+diff --git a/codex-rs/core/src/lib.rs b/codex-rs/core/src/lib.rs
+--- a/codex-rs/core/src/lib.rs
++++ b/codex-rs/core/src/lib.rs
+@@ -1,6 +1,6 @@
+ //! Root of the `codex-core` library.
+ 
+-#![recursion_limit = "256"]
++#![recursion_limit = "512"]
+ 
+ // Prevent accidental direct writes to stdout/stderr in library code. All
+ // user-visible output must go through the appropriate abstraction (e.g.,
+diff --git a/codex-rs/ext/mcp/src/lib.rs b/codex-rs/ext/mcp/src/lib.rs
+--- a/codex-rs/ext/mcp/src/lib.rs
++++ b/codex-rs/ext/mcp/src/lib.rs
+@@ -1,4 +1,6 @@
++#![recursion_limit = "256"]
++
+ use codex_core::config::Config;
+ use codex_extension_api::ExtensionFuture;
+ use codex_extension_api::ExtensionRegistryBuilder;
+ use codex_extension_api::McpServerContribution;
+diff --git a/codex-rs/memories/write/src/durable.rs b/codex-rs/memories/write/src/durable.rs
+--- a/codex-rs/memories/write/src/durable.rs
++++ b/codex-rs/memories/write/src/durable.rs
+@@ -8,10 +8,7 @@
+ use std::path::{Path, PathBuf};
+ use tokio::io::AsyncWriteExt;
+ 
+-#[cfg(unix)]
+-use std::os::unix::fs::OpenOptionsExt;
+-
+ pub(crate) const MAX_DURABLE_BYTES: usize = 64 * 1024 * 1024;
+ 
+ pub(crate) async fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+     if bytes.len() > MAX_DURABLE_BYTES {
+diff --git a/codex-rs/memories/write/src/lib.rs b/codex-rs/memories/write/src/lib.rs
+--- a/codex-rs/memories/write/src/lib.rs
++++ b/codex-rs/memories/write/src/lib.rs
+@@ -2,9 +2,11 @@
+ //!
+ //! This crate owns the startup memory pipeline, file-backed memory artifact
+ //! helpers, Phase 1 and Phase 2 prompt rendering, extension pruning, and
+ //! workspace diffing.
+ 
++#![recursion_limit = "256"]
++
+ mod control;
+ mod durable;
+ mod extensions;
+ mod guard;
+diff --git a/codex-rs/memories/write/src/snapshot_store.rs b/codex-rs/memories/write/src/snapshot_store.rs
+--- a/codex-rs/memories/write/src/snapshot_store.rs
++++ b/codex-rs/memories/write/src/snapshot_store.rs
+@@ -214,10 +214,24 @@
+                 Ok(manifest)
+             }
+             Err(error) => {
+-                let corrupt = self.store.join(format!(".corrupt-{}", std::process::id()));
+-                let _ = tokio::fs::rename(self.store.join(GENERATION_NAME), corrupt).await;
+-                Ok(SnapshotManifest { version: MANIFEST_VERSION, root_id: self.root_id.clone(), files: BTreeMap::new() })
+-                    .with_context(|| format!("recover corrupt memory snapshot manifest: {error}"))
++                let stamp = SystemTime::now()
++                    .duration_since(UNIX_EPOCH)
++                    .unwrap_or_default()
++                    .as_nanos();
++                let corrupt = self.store.join(format!(".corrupt-{}-{stamp}", std::process::id()));
++                tokio::fs::rename(self.store.join(GENERATION_NAME), &corrupt)
++                    .await
++                    .with_context(|| {
++                        format!(
++                            "quarantine corrupt memory snapshot manifest at {}: {error}",
++                            corrupt.display()
++                        )
++                    })?;
++                Ok(SnapshotManifest {
++                    version: MANIFEST_VERSION,
++                    root_id: self.root_id.clone(),
++                    files: BTreeMap::new(),
++                })
+             }
+         }
+     }
+@@ -284,7 +298,7 @@
+     for path in paths {
+         match (old.files.get(&path), current.get(&path)) {
+             (None, Some(now)) => { changes.push(SnapshotChange { status: SnapshotChangeStatus::Added, path: path.clone() }); unified.push_str(&unified_diff(&path, &[], &now.bytes)); }
+-            (Some(before), None) => {
++            (Some(_), None) => {
+                 let bytes = tokio::fs::read(old_generation.join("files").join(&path)).await.unwrap_or_default();
+                 changes.push(SnapshotChange { status: SnapshotChangeStatus::Deleted, path: path.clone() }); unified.push_str(&unified_diff(&path, &bytes, &[]));
+             }
+diff --git a/codex-rs/memories/write/src/storage.rs b/codex-rs/memories/write/src/storage.rs
+--- a/codex-rs/memories/write/src/storage.rs
++++ b/codex-rs/memories/write/src/storage.rs
+@@ -52,7 +52,7 @@
+ 
+     if retained.is_empty() {
+         body.push_str("No raw memories yet.\n");
+-        return write_atomic_text(raw_memories_file(root), &body).await;
++        return write_atomic_text(&raw_memories_file(root), &body).await;
+     }
+ 
+     body.push_str("Merged stage-1 raw memories (stable ascending thread-id order):\n\n");
+@@ -75,7 +75,7 @@
+         body.push_str("\n\n");
+     }
+ 
+-    write_atomic_text(raw_memories_file(root), &body).await
++    write_atomic_text(&raw_memories_file(root), &body).await
+ }
+ 
+ async fn prune_rollout_summaries(root: &Path, keep: &HashSet<String>) -> std::io::Result<()> {
+diff --git a/codex-rs/memories/write/src/workspace.rs b/codex-rs/memories/write/src/workspace.rs
+--- a/codex-rs/memories/write/src/workspace.rs
++++ b/codex-rs/memories/write/src/workspace.rs
+@@ -1,9 +1,11 @@
+ use anyhow::Context;
+ use codex_protocol::MemoryVersion;
+-use std::path::Path;
+-
+-use crate::durable::write_atomic_text;
+-use crate::snapshot_store::{SnapshotChange, SnapshotChangeStatus, SnapshotDiff, SnapshotStore};
++#[cfg(windows)]
++use std::os::windows::fs::FileTypeExt;
++use std::path::Path;
++
++use crate::durable::write_atomic_text;
++use crate::snapshot_store::{SnapshotDiff, SnapshotStore};
+ 
+ pub use crate::snapshot_store::{SnapshotChange as WorkspaceChange, SnapshotChangeStatus as WorkspaceChangeStatus, SnapshotDiff as WorkspaceDiff};
+ 
+@@ -27,7 +29,9 @@
+ /// Writes the bounded phase-two diff artifact without adding it to the snapshot.
+ pub async fn write_workspace_diff(root: &Path, diff: &SnapshotDiff) -> anyhow::Result<()> {
+     let path = root.join(crate::workspace_diff::FILENAME);
+-    write_atomic_text(&path, &render_workspace_diff_file(diff)).await
++    write_atomic_text(&path, &render_workspace_diff_file(diff))
++        .await
++        .with_context(|| format!("write memory workspace diff file {}", path.display()))
+ }
+ 
+ /// Marks the current memory root as the new app-owned snapshot generation.
+diff --git a/codex-rs/memories/write/src/workspace_tests.rs b/codex-rs/memories/write/src/workspace_tests.rs
+--- a/codex-rs/memories/write/src/workspace_tests.rs
++++ b/codex-rs/memories/write/src/workspace_tests.rs
+@@ -1,5 +1,7 @@
+ use super::*;
++use crate::snapshot_store::SnapshotChange;
++use crate::snapshot_store::SnapshotChangeStatus;
+ use pretty_assertions::assert_eq;
+ use std::fs;
+ use tempfile::TempDir;
+ 
+@@ -24,9 +26,12 @@
+     let root = home.path().join("memories");
+     prepare_memory_workspace(&root).await?;
+     fs::write(root.join("MEMORY.md"), "memory")?;
+     let before = memory_workspace_diff(&root).await?;
+     assert!(before.has_changes());
++    write_workspace_diff(&root, &before).await?;
++    let rendered = fs::read_to_string(root.join(crate::workspace_diff::FILENAME))?;
++    assert!(rendered.contains("- added MEMORY.md"));
+     reset_memory_workspace_baseline(&root).await?;
+     assert!(!root.join(crate::workspace_diff::FILENAME).exists());
+     assert!(!root.join(".git").exists());
+     assert_eq!(memory_workspace_diff(&root).await?.changes, Vec::new());
+@@ -97,7 +102,15 @@
+     reset_memory_workspace_baseline(&root).await?;
+     let store = crate::snapshot_store::SnapshotStore::new(&root)?;
+     fs::write(store.store_path().join("generation/manifest.json"), b"not-json")?;
+-    assert!(memory_workspace_diff(&root).await.is_ok());
++    let diff = memory_workspace_diff(&root).await?;
++    assert_eq!(
++        diff.changes,
++        vec![SnapshotChange {
++            status: SnapshotChangeStatus::Added,
++            path: "MEMORY.md".to_string(),
++        }]
++    );
++    assert!(!store.store_path().join("generation").exists());
+     fs::create_dir_all(store.store_path().join(".generation-interrupted/files"))?;
+     reset_memory_workspace_baseline(&root).await?;
+     assert!(store.store_path().join("generation/manifest.json").is_file());

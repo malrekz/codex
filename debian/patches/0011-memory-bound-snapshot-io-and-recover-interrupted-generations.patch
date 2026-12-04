@@ -1,0 +1,562 @@
+diff --git a/codex-rs/memories/write/Cargo.toml b/codex-rs/memories/write/Cargo.toml
+--- a/codex-rs/memories/write/Cargo.toml
++++ b/codex-rs/memories/write/Cargo.toml
+@@ -36,7 +36,7 @@
+ serde = { workspace = true, features = ["derive"] }
+ serde_json = { workspace = true }
+ sha2 = { workspace = true }
+-tokio = { workspace = true, features = ["fs", "rt", "sync", "time"] }
++tokio = { workspace = true, features = ["fs", "io-util", "rt", "sync", "time"] }
+ tracing = { workspace = true, features = ["log"] }
+ uuid = { workspace = true, features = ["v4", "v5"] }
+ 
+diff --git a/codex-rs/memories/write/src/durable.rs b/codex-rs/memories/write/src/durable.rs
+--- a/codex-rs/memories/write/src/durable.rs
++++ b/codex-rs/memories/write/src/durable.rs
+@@ -6,6 +6,7 @@
+ 
+ use std::io;
+ use std::path::{Path, PathBuf};
++use uuid::Uuid;
+ use tokio::io::AsyncWriteExt;
+ 
+ pub(crate) const MAX_DURABLE_BYTES: usize = 64 * 1024 * 1024;
+@@ -35,11 +36,15 @@
+     }
+     .await
+     {
++        drop(file);
+         let _ = tokio::fs::remove_file(&temporary).await;
+         return Err(error);
+     }
+     drop(file);
+-    tokio::fs::rename(&temporary, path).await?;
++    if let Err(error) = tokio::fs::rename(&temporary, path).await {
++        let _ = tokio::fs::remove_file(&temporary).await;
++        return Err(error);
++    }
+     sync_directory(parent).await
+ }
+ 
+@@ -75,7 +80,12 @@
+ }
+ 
+ fn temporary_sibling(path: &Path) -> PathBuf {
+-    path.with_file_name(format!(".{}.tmp-{}", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()))
++    // A previous interrupted write must never block future writes in this process.
++    path.with_file_name(format!(
++        ".{}.tmp-{}",
++        path.file_name().unwrap_or_default().to_string_lossy(),
++        Uuid::new_v4()
++    ))
+ }
+ 
+ async fn reject_symlink_parent(parent: &Path) -> io::Result<()> {
+diff --git a/codex-rs/memories/write/src/snapshot_store.rs b/codex-rs/memories/write/src/snapshot_store.rs
+--- a/codex-rs/memories/write/src/snapshot_store.rs
++++ b/codex-rs/memories/write/src/snapshot_store.rs
+@@ -3,18 +3,21 @@
+ use anyhow::{Context, Result, bail, ensure};
+ use serde::{Deserialize, Serialize};
+ use sha2::{Digest, Sha256};
+-use std::collections::BTreeMap;
+-use std::fs::{self, File, OpenOptions};
+-use std::io::Write;
++use std::borrow::Cow;
++use std::collections::{BTreeMap, BTreeSet};
++use std::fs::{self, File, OpenOptions, TryLockError};
+ #[cfg(unix)]
+ use std::os::unix::fs::OpenOptionsExt;
+ use std::path::{Component, Path, PathBuf};
+ use std::time::{SystemTime, UNIX_EPOCH};
++use tokio::io::{AsyncReadExt, AsyncWriteExt};
+ 
+ const MANIFEST_VERSION: u32 = 1;
+ const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+ const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+ const GENERATION_NAME: &str = "generation";
++const PREVIOUS_GENERATION: &str = ".previous-generation";
++const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+ 
+ #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+ pub struct SnapshotFile {
+@@ -67,14 +70,9 @@
+     }
+ }
+ 
++// Keep a stable inode; the OS releases this lock even when a process dies.
+ struct SnapshotLock {
+-    path: PathBuf,
+-}
+-
+-impl Drop for SnapshotLock {
+-    fn drop(&mut self) {
+-        let _ = fs::remove_file(&self.path);
+-    }
++    _file: File,
+ }
+ 
+ #[derive(Debug, Clone)]
+@@ -127,30 +125,33 @@
+     }
+ 
+     pub async fn recover(&self) -> Result<()> {
+-        reject_symlink_components(&self.store)?;
+-        tokio::fs::create_dir_all(&self.store)
+-            .await
+-            .with_context(|| format!("create snapshot store {}", self.store.display()))?;
++        let _lock = self.lock()?;
++        self.recover_locked().await
++    }
++
++    async fn recover_locked(&self) -> Result<()> {
+         let generation = self.store.join(GENERATION_NAME);
+-        if !tokio::fs::try_exists(&generation).await? {
+-            let mut backups = tokio::fs::read_dir(&self.store).await?;
+-            while let Some(entry) = backups.next_entry().await? {
+-                let name = entry.file_name().to_string_lossy().into_owned();
+-                if name.starts_with(".corrupt-") && entry.file_type().await?.is_dir() {
+-                    tokio::fs::rename(entry.path(), &generation).await?;
+-                    break;
+-                }
++        let previous = self.store.join(PREVIOUS_GENERATION);
++        reject_symlink_components(&generation)?;
++        reject_symlink_components(&previous)?;
++        if tokio::fs::try_exists(&previous).await? {
++            if tokio::fs::try_exists(&generation).await? {
++                tokio::fs::remove_dir_all(&previous).await?;
++            } else {
++                tokio::fs::rename(&previous, &generation).await?;
+             }
++            sync_directory(&self.store).await?;
+         }
+         let mut entries = tokio::fs::read_dir(&self.store).await?;
+         while let Some(entry) = entries.next_entry().await? {
+             let name = entry.file_name();
+             let name = name.to_string_lossy();
++            // Quarantined invalid manifests are not interrupted valid generations.
+             if name.starts_with(".generation-") || name.starts_with(".corrupt-") {
+                 let metadata = entry.file_type().await?;
+                 if metadata.is_dir() {
+                     tokio::fs::remove_dir_all(entry.path()).await?;
+-                } else if metadata.is_file() {
++                } else if metadata.is_file() || metadata.is_symlink() {
+                     tokio::fs::remove_file(entry.path()).await?;
+                 }
+             }
+@@ -158,8 +159,10 @@
+         Ok(())
+     }
+ 
++
+     pub async fn diff(&self) -> Result<SnapshotDiff> {
+         let _lock = self.lock()?;
++        self.recover_locked().await?;
+         let old = self.load_manifest().await?;
+         let current = self.scan_current().await?;
+         Ok(build_diff(&old, &current, &self.store.join(GENERATION_NAME)).await?)
+@@ -167,40 +170,52 @@
+ 
+     pub async fn reset(&self) -> Result<()> {
+         let _lock = self.lock()?;
++        self.recover_locked().await?;
+         let current = self.scan_current().await?;
+-        tokio::fs::create_dir_all(&self.store).await?;
+         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+         let temporary = self.store.join(format!(".generation-{}-{}", std::process::id(), stamp));
+         tokio::fs::create_dir_all(temporary.join("files")).await?;
+         let mut files = BTreeMap::new();
++        let mut directories = BTreeSet::from([temporary.clone(), temporary.join("files")]);
+         for (relative, file) in &current {
+             let path = checked_relative(&temporary.join("files").join(relative), &temporary.join("files"))?;
+             if let Some(parent) = path.parent() {
+                 tokio::fs::create_dir_all(parent).await?;
++                for directory in parent.ancestors().take_while(|entry| entry.starts_with(&temporary)) {
++                    directories.insert(directory.to_path_buf());
++                }
+             }
+-            write_durable(&path, &file.bytes, file.metadata.mode).await?;
++            // The original mode is metadata, not the permissions of private copies.
++            write_durable(&path, &file.bytes).await?;
+             files.insert(relative.clone(), file.metadata.clone());
+         }
+         let manifest = SnapshotManifest { version: MANIFEST_VERSION, root_id: self.root_id.clone(), files };
+         let manifest_bytes = serde_json::to_vec(&manifest)?;
+-        write_durable(&temporary.join("manifest.json"), &manifest_bytes, 0o600).await?;
++        ensure!(manifest_bytes.len() as u64 <= MAX_MANIFEST_BYTES, "snapshot manifest exceeds size limit");
++        write_durable(&temporary.join("manifest.json"), &manifest_bytes).await?;
++        // Flush each directory once, children before parents, before publishing.
++        for directory in directories.iter().rev() {
++            sync_directory(directory).await?;
++        }
+         let old = self.store.join(GENERATION_NAME);
+-        let backup = self.store.join(format!(".corrupt-{}", stamp));
++        let backup = self.store.join(PREVIOUS_GENERATION);
+         if tokio::fs::try_exists(&old).await? {
+             tokio::fs::rename(&old, &backup).await?;
++            sync_directory(&self.store).await?;
+         }
+         tokio::fs::rename(&temporary, &old).await?;
++        sync_directory(&self.store).await?;
+         if tokio::fs::try_exists(&backup).await? {
+             tokio::fs::remove_dir_all(backup).await?;
++            sync_directory(&self.store).await?;
+         }
+-        sync_directory(&self.store)?;
+         Ok(())
+     }
+ 
+     async fn load_manifest(&self) -> Result<SnapshotManifest> {
+         let path = self.store.join(GENERATION_NAME).join("manifest.json");
+-        let bytes = match tokio::fs::read(&path).await {
+-            Ok(bytes) => bytes,
++        let bytes = match tokio::fs::symlink_metadata(&path).await {
++            Ok(_) => read_bounded(&path, MAX_MANIFEST_BYTES).await?.0,
+             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                 return Ok(SnapshotManifest { version: MANIFEST_VERSION, root_id: self.root_id.clone(), files: BTreeMap::new() });
+             }
+@@ -259,7 +274,7 @@
+                 ensure!(file_type.is_file(), "special file in memory root: {}", path.display());
+                 let relative = path.strip_prefix(&self.root)?.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+                 validate_relative(&relative)?;
+-                let (bytes, mode) = read_bounded(&path).await?;
++                let (bytes, mode) = read_bounded(&path, MAX_FILE_BYTES).await?;
+                 total = total.checked_add(bytes.len() as u64).context("memory snapshot aggregate size overflow")?;
+                 ensure!(total <= MAX_TOTAL_BYTES, "memory snapshot exceeds aggregate size limit");
+                 let metadata = SnapshotFile { size: bytes.len() as u64, mode, sha256: digest_bytes(&bytes) };
+@@ -270,21 +285,32 @@
+     }
+ 
+     fn lock(&self) -> Result<SnapshotLock> {
++        reject_symlink_components(&self.store)?;
+         fs::create_dir_all(&self.store)?;
+         let path = self.store.join(".lock");
++        match fs::symlink_metadata(&path) {
++            Ok(metadata) => ensure!(
++                metadata.is_file() && !metadata.file_type().is_symlink(),
++                "invalid snapshot lock: {}",
++                path.display()
++            ),
++            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
++            Err(error) => return Err(error.into()),
++        }
+         let mut options = OpenOptions::new();
+-        options.create_new(true).write(true);
++        options.read(true).write(true).create(true).truncate(false);
+         #[cfg(unix)]
+         options.mode(0o600);
+-        let file = options.open(&path);
+-        match file {
+-            Ok(mut file) => { file.write_all(b"codex-memory-snapshot\n")?; file.sync_all()?; Ok(SnapshotLock { path }) }
+-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => bail!("memory snapshot store is busy: {}", path.display()),
+-            Err(error) => Err(error.into()),
++        let file = options.open(&path)?;
++        match file.try_lock() {
++            Ok(()) => Ok(SnapshotLock { _file: file }),
++            Err(TryLockError::WouldBlock) => bail!("memory snapshot store is busy: {}", path.display()),
++            Err(TryLockError::Error(error)) => Err(error.into()),
+         }
+     }
+ }
+ 
++
+ async fn build_diff(
+     old: &SnapshotManifest,
+     current: &BTreeMap<String, CurrentFile>,
+@@ -296,35 +322,94 @@
+     paths.sort();
+     paths.dedup();
+     for path in paths {
+-        match (old.files.get(&path), current.get(&path)) {
+-            (None, Some(now)) => { changes.push(SnapshotChange { status: SnapshotChangeStatus::Added, path: path.clone() }); unified.push_str(&unified_diff(&path, &[], &now.bytes)); }
+-            (Some(_), None) => {
+-                let bytes = tokio::fs::read(old_generation.join("files").join(&path)).await.unwrap_or_default();
+-                changes.push(SnapshotChange { status: SnapshotChangeStatus::Deleted, path: path.clone() }); unified.push_str(&unified_diff(&path, &bytes, &[]));
+-            }
++        let (status, before_bytes, after_bytes) = match (old.files.get(&path), current.get(&path)) {
++            (None, Some(now)) => (SnapshotChangeStatus::Added, Cow::Borrowed(&[][..]), now.bytes.as_slice()),
++            (Some(before), None) => (
++                SnapshotChangeStatus::Deleted,
++                Cow::Owned(read_baseline_file(old_generation, &path, before).await?),
++                &[][..],
++            ),
+             (Some(before), Some(now)) => {
+-                let old_bytes = tokio::fs::read(old_generation.join("files").join(&path)).await.unwrap_or_default();
+-                let status = if before.mode != now.metadata.mode && before.sha256 == now.metadata.sha256 { SnapshotChangeStatus::ModeChanged } else { SnapshotChangeStatus::Modified };
+-                if before.sha256 != now.metadata.sha256 || before.mode != now.metadata.mode {
+-                    changes.push(SnapshotChange { status, path: path.clone() });
+-                    unified.push_str(&unified_diff(&path, &old_bytes, &now.bytes));
++                if before == &now.metadata {
++                    // Comparing the current hash and mode is sufficient; avoid baseline I/O.
++                    continue;
+                 }
++                if before.sha256 == now.metadata.sha256 && before.size == now.metadata.size {
++                    (SnapshotChangeStatus::ModeChanged, Cow::Borrowed(now.bytes.as_slice()), now.bytes.as_slice())
++                } else {
++                    (
++                        SnapshotChangeStatus::Modified,
++                        Cow::Owned(read_baseline_file(old_generation, &path, before).await?),
++                        now.bytes.as_slice(),
++                    )
++                }
+             }
+-            (None, None) => {}
+-        }
++            (None, None) => continue,
++        };
++        changes.push(SnapshotChange { status, path: path.clone() });
++        append_unified_diff(&mut unified, &path, &before_bytes, after_bytes);
+     }
+     Ok(SnapshotDiff { changes, unified_diff: unified })
+ }
+ 
+-fn unified_diff(path: &str, old: &[u8], new: &[u8]) -> String {
+-    let old = String::from_utf8_lossy(old);
+-    let new = String::from_utf8_lossy(new);
+-    let mut output = format!("--- a/{path}\n+++ b/{path}\n@@\n");
+-    for line in old.lines() { output.push('-'); output.push_str(line); output.push('\n'); }
+-    for line in new.lines() { output.push('+'); output.push_str(line); output.push('\n'); }
+-    output
++async fn read_baseline_file(
++    generation: &Path,
++    relative: &str,
++    expected: &SnapshotFile,
++) -> Result<Vec<u8>> {
++    let path = generation.join("files").join(relative);
++    reject_symlink_components(&path)?;
++    let (bytes, _) = read_bounded(&path, MAX_FILE_BYTES).await
++        .with_context(|| format!("read snapshot baseline {}", path.display()))?;
++    ensure!(
++        bytes.len() as u64 == expected.size && digest_bytes(&bytes) == expected.sha256,
++        "snapshot baseline content does not match manifest: {}",
++        path.display()
++    );
++    Ok(bytes)
+ }
+ 
++
++// Retain at most MAX_BYTES plus one UTF-8 character. The workspace renderer
++// recognizes the extra character and emits its existing truncation marker.
++fn append_diff_part(output: &mut String, part: &str) {
++    let limit = crate::workspace_diff::MAX_BYTES;
++    if output.len() > limit {
++        return;
++    }
++    let remaining = limit - output.len();
++    if part.len() <= remaining {
++        output.push_str(part);
++    } else {
++        let mut end = remaining + 1;
++        while !part.is_char_boundary(end) {
++            end += 1;
++        }
++        output.push_str(&part[..end]);
++    }
++}
++
++fn append_unified_diff(output: &mut String, path: &str, old: &[u8], new: &[u8]) {
++    if output.len() > crate::workspace_diff::MAX_BYTES {
++        return;
++    }
++    append_diff_part(output, &format!("--- a/{path}\n+++ b/{path}\n@@\n"));
++    for (prefix, bytes) in [("-", old), ("+", new)] {
++        if output.len() > crate::workspace_diff::MAX_BYTES {
++            break;
++        }
++        let text = String::from_utf8_lossy(bytes);
++        for line in text.lines() {
++            if output.len() > crate::workspace_diff::MAX_BYTES {
++                break;
++            }
++            append_diff_part(output, prefix);
++            append_diff_part(output, line);
++            append_diff_part(output, "\n");
++        }
++    }
++}
++
+ fn validate_manifest(manifest: &SnapshotManifest) -> Result<()> {
+     let mut total = 0_u64;
+     for (path, file) in &manifest.files {
+@@ -366,28 +451,51 @@
+     Ok(path.to_path_buf())
+ }
+ 
+-async fn read_bounded(path: &Path) -> Result<(Vec<u8>, u32)> {
++async fn read_bounded(path: &Path, limit: u64) -> Result<(Vec<u8>, u32)> {
+     let first = tokio::fs::symlink_metadata(path).await?;
+     ensure!(first.is_file() && !first.file_type().is_symlink(), "invalid snapshot source: {}", path.display());
+-    ensure!(first.len() <= MAX_FILE_BYTES, "memory file exceeds size limit: {}", path.display());
+-    let bytes = tokio::fs::read(path).await?;
++    ensure!(first.len() <= limit, "snapshot file exceeds size limit: {}", path.display());
++    let file = tokio::fs::File::open(path).await?;
++    let opened = file.metadata().await?;
++    ensure!(opened.is_file() && opened.len() == first.len(), "snapshot file changed while opening: {}", path.display());
++    let mut bytes = Vec::with_capacity(first.len() as usize);
++    file.take(limit + 1).read_to_end(&mut bytes).await?;
+     let second = tokio::fs::symlink_metadata(path).await?;
+-    ensure!(first.len() == second.len() && bytes.len() as u64 == second.len(), "memory file changed while reading: {}", path.display());
++    ensure!(
++        second.is_file() && !second.file_type().is_symlink()
++            && bytes.len() as u64 <= limit
++            && first.len() == second.len()
++            && bytes.len() as u64 == second.len()
++            && first.modified()? == second.modified()?
++            && mode_of(&first) == mode_of(&second),
++        "snapshot file changed while reading: {}",
++        path.display()
++    );
+     Ok((bytes, mode_of(&first)))
+ }
+ 
++
+ fn mode_of(metadata: &std::fs::Metadata) -> u32 {
+     #[cfg(unix)] { use std::os::unix::fs::MetadataExt; metadata.mode() & 0o777 }
+     #[cfg(not(unix))] { if metadata.permissions().readonly() { 0o444 } else { 0o644 } }
+ }
+ 
+-async fn write_durable(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+-    let mut options = OpenOptions::new(); options.write(true).create_new(true);
++async fn write_durable(path: &Path, bytes: &[u8]) -> Result<()> {
++    let mut options = tokio::fs::OpenOptions::new();
++    options.write(true).create_new(true);
+     #[cfg(unix)]
+-    options.mode(mode & 0o777);
+-    let mut file = options.open(path)?; file.write_all(bytes)?; file.sync_all()?; Ok(())
++    options.mode(0o600);
++    let mut file = options.open(path).await?;
++    file.write_all(bytes).await?;
++    file.flush().await?;
++    file.sync_all().await?;
++    Ok(())
+ }
+ 
+-fn sync_directory(path: &Path) -> Result<()> {
+-    let file = File::open(path)?; file.sync_all()?; Ok(())
++async fn sync_directory(path: &Path) -> Result<()> {
++    #[cfg(unix)]
++    tokio::fs::File::open(path).await?.sync_all().await?;
++    #[cfg(not(unix))]
++    let _ = path;
++    Ok(())
+ }
+diff --git a/codex-rs/memories/write/src/workspace_tests.rs b/codex-rs/memories/write/src/workspace_tests.rs
+--- a/codex-rs/memories/write/src/workspace_tests.rs
++++ b/codex-rs/memories/write/src/workspace_tests.rs
+@@ -111,13 +111,116 @@
+         }]
+     );
+     assert!(!store.store_path().join("generation").exists());
++    prepare_memory_workspace(&root).await?;
++    assert!(!store.store_path().join("generation").exists(), "quarantined manifest must not be restored");
+     fs::create_dir_all(store.store_path().join(".generation-interrupted/files"))?;
+     reset_memory_workspace_baseline(&root).await?;
+     assert!(store.store_path().join("generation/manifest.json").is_file());
++    assert!(!store.store_path().join(".generation-interrupted").exists());
+     Ok(())
+ }
+ 
+ #[tokio::test]
++async fn interrupted_reset_restores_only_previous_generation() -> anyhow::Result<()> {
++    let home = TempDir::new()?;
++    let root = home.path().join("memories");
++    prepare_memory_workspace(&root).await?;
++    fs::write(root.join("MEMORY.md"), "first")?;
++    reset_memory_workspace_baseline(&root).await?;
++    let store = crate::snapshot_store::SnapshotStore::new(&root)?;
++    fs::rename(
++        store.store_path().join("generation"),
++        store.store_path().join(".previous-generation"),
++    )?;
++    fs::create_dir_all(store.store_path().join(".corrupt-unrelated"))?;
++    prepare_memory_workspace(&root).await?;
++    assert!(!memory_workspace_diff(&root).await?.has_changes());
++    assert!(!store.store_path().join(".previous-generation").exists());
++    assert!(!store.store_path().join(".corrupt-unrelated").exists());
++    Ok(())
++}
++
++#[tokio::test]
++async fn unchanged_files_do_not_read_baseline_but_changed_files_validate_it() -> anyhow::Result<()> {
++    let home = TempDir::new()?;
++    let root = home.path().join("memories");
++    prepare_memory_workspace(&root).await?;
++    fs::write(root.join("MEMORY.md"), "first")?;
++    reset_memory_workspace_baseline(&root).await?;
++    let store = crate::snapshot_store::SnapshotStore::new(&root)?;
++    fs::write(store.store_path().join("generation/files/MEMORY.md"), "wrong")?;
++    assert!(!memory_workspace_diff(&root).await?.has_changes());
++    fs::write(root.join("MEMORY.md"), "second")?;
++    let error = memory_workspace_diff(&root).await.expect_err("changed file requires valid baseline");
++    assert!(error.to_string().contains("does not match manifest"));
++    Ok(())
++}
++
++#[tokio::test]
++async fn large_diff_is_bounded_before_rendering_without_losing_statuses() -> anyhow::Result<()> {
++    let home = TempDir::new()?;
++    let root = home.path().join("memories");
++    prepare_memory_workspace(&root).await?;
++    let limit = crate::workspace_diff::MAX_BYTES;
++    fs::write(root.join("a.md"), "é".repeat(limit / 2 + 16))?;
++    fs::write(root.join("b.md"), "second")?;
++    let diff = memory_workspace_diff(&root).await?;
++    assert_eq!(diff.changes.len(), 2);
++    assert_eq!(diff.changes[0].path, "a.md");
++    assert_eq!(diff.changes[1].path, "b.md");
++    assert!(diff.unified_diff.len() > limit);
++    assert!(diff.unified_diff.len() <= limit + 4);
++    let rendered = render_workspace_diff_file(&diff);
++    assert!(rendered.contains("[workspace diff truncated at 4194304 bytes]"));
++    assert!(rendered.contains("- added b.md"));
++    Ok(())
++}
++
++#[tokio::test]
++async fn snapshot_lock_is_released_without_removing_the_lock_file() -> anyhow::Result<()> {
++    let home = TempDir::new()?;
++    let root = home.path().join("memories");
++    prepare_memory_workspace(&root).await?;
++    let store = crate::snapshot_store::SnapshotStore::new(&root)?;
++    let lock_path = store.store_path().join(".lock");
++    let file = fs::OpenOptions::new().read(true).write(true).open(&lock_path)?;
++    file.try_lock().expect("lock fixture");
++    let error = store.diff().await.expect_err("another owner must hold the lock");
++    assert!(error.to_string().contains("busy"));
++    drop(file);
++    assert!(!store.diff().await?.has_changes());
++    assert!(lock_path.is_file());
++    Ok(())
++}
++
++#[cfg(unix)]
++#[tokio::test]
++async fn snapshot_copies_are_private_and_mode_changes_remain_visible() -> anyhow::Result<()> {
++    use std::os::unix::fs::PermissionsExt;
++
++    let home = TempDir::new()?;
++    let root = home.path().join("memories");
++    prepare_memory_workspace(&root).await?;
++    let path = root.join("MEMORY.md");
++    fs::write(&path, "first")?;
++    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
++    reset_memory_workspace_baseline(&root).await?;
++    let store = crate::snapshot_store::SnapshotStore::new(&root)?;
++    let copy = store.store_path().join("generation/files/MEMORY.md");
++    assert_eq!(fs::metadata(copy)?.permissions().mode() & 0o777, 0o600);
++    fs::set_permissions(&path, fs::Permissions::from_mode(0o640))?;
++    let diff = memory_workspace_diff(&root).await?;
++    assert_eq!(
++        diff.changes,
++        vec![SnapshotChange {
++            status: SnapshotChangeStatus::ModeChanged,
++            path: "MEMORY.md".to_string(),
++        }]
++    );
++    Ok(())
++}
++
++#[tokio::test]
+ async fn nested_v2_memory_roots_use_codex_home_store_and_do_not_collide() -> anyhow::Result<()> {
+     let home = TempDir::new()?;
+     let v2_root = home.path().join("memories_v2/project-a");
