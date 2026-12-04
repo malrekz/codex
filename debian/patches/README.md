@@ -21,6 +21,8 @@ The series is applied in this order and each patch depends on the previous one:
 | `0009` | Refreshes instruction-override catalog constructors with upstream protocol defaults so newly added message fields remain preserved. |
 | `0010` | Corrects memory-writer path and error types, checks corrupt-manifest recovery, and raises library recursion limits for nightly Rust. |
 | `0011` | Bounds memory snapshot reads, avoids baseline I/O for unchanged files, uses crash-released locks, and makes generation recovery deterministic. |
+| `0012` | Makes UI plugin IPC frame types explicit in production, transport tests, and the plugin helper fixture. |
+| `0013` | Uses the workspace AWS-LC TLS provider for the TCP tunnel and shares the production client builder with its HTTP/2 and QUIC tests. |
 
 The protected Bazel overlay restores the release Starlark archive rule and
 hermetic `dsymutil` shim before a Bazel reconciliation. `release-bins.txt` and
@@ -28,7 +30,7 @@ hermetic `dsymutil` shim before a Bazel reconciliation. `release-bins.txt` and
 discovered non-Windows Cargo binary; only the two Windows sandbox packages are
 excluded.
 
-Patches `0007` through `0011` are applied only to the disposable patched checkout. The registry
+Patches `0007` through `0013` are applied only to the disposable patched checkout. The registry
 `allocative` 0.3.6 source emits both `Allocative for Infallible` and
 `Allocative for !` on nightly, while current Rust treats `Infallible` as the
 never type alias. The selected Buck2 revision
@@ -68,6 +70,19 @@ An old interrupted generation stored under the ambiguous legacy
 `.corrupt-*` prefix is discarded as a baseline rather than restored;
 memory source files are not changed and will be reconsidered.
 
+Patch `0012` removes ambiguous `.into()` conversions at concrete
+length-delimited IPC sinks. Tokio-util 0.7.20 added support for additional
+frame input types, and the release lockfile regeneration can select this
+newer version. The reported E0282 is resolved by explicitly using the
+existing `tokio_util::bytes::Bytes` type. The readiness handshake uses
+`Bytes::from_static`, and serialized packets use `Bytes::from(Vec<u8>)`.
+No wire format, queue capacity, sandbox policy, or dependency version is
+changed. Patch `0013` selects the workspace's already enabled AWS-LC
+Rustls provider rather than the deprecated Ring provider. Native trust roots,
+certificate checks, protocol configuration, and dependency features are
+preserved. Existing HTTP/2 and QUIC tests use the shared production TLS
+client builder.
+
 The queue was refreshed for upstream mirror
 `0192da5b9ba0973d6582a93de1a396e46d449cc4` (December 4, 2026).
 The review and permissions hunks preserve upstream-adjacent changes, filesystem
@@ -102,6 +117,24 @@ nightly selection and bounded Cargo concurrency:
 RELEASE_BASE_REF="$mirror_sha" RELEASE_RUST_TOOLCHAIN=nightly \
   RELEASE_JOBS=2 ./scripts/release/validate-rust.sh
 ```
+
+For a focused release-profile type check of the affected packages and their
+test-only targets before the full release build, use the same pinned base and
+the disk-backed validation cache (override this cache path if necessary):
+
+```sh
+RELEASE_BASE_REF="$mirror_sha" RELEASE_RUST_TOOLCHAIN=nightly \
+  CARGO_BUILD_JOBS=2 \
+  CARGO_TARGET_DIR=/pool/cache/mcramer/codex/rust-validation-target \
+  ./scripts/release/run_in_reconciled_worktree.sh cargo check \
+    --manifest-path codex-rs/Cargo.toml --release --all-targets \
+    -p codex-code-mode-runtime -p codex-plugin-host -p codex-tcp-tunnel
+```
+
+This checks types without release linking, although native dependency build
+scripts still run. The full validator also checks and tests those packages.
+The production build remains unchanged and is not preceded by a redundant
+Cargo check.
 
 The generic reconciled command runner defaults to HEAD for CI and accepts
 `RELEASE_BASE_REF` explicitly. `make test` accepts
