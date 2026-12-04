@@ -6,6 +6,10 @@ REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)"
 source "${SCRIPT_DIR}/common.sh"
 require_cmd rustup
 require_cmd python3
+# Match Makefile release selection; a validation override remains explicit.
+export RELEASE_RUST_TOOLCHAIN="${RELEASE_RUST_TOOLCHAIN:-${RELEASE_TOOLCHAIN:-${RUSTUP_TOOLCHAIN:-nightly}}}"
+export CARGO_BUILD_JOBS="${RELEASE_CARGO_JOBS:-${RELEASE_JOBS:-${CARGO_BUILD_JOBS:-2}}}"
+[[ "${CARGO_BUILD_JOBS}" =~ ^[1-9][0-9]*$ ]] || die "Cargo jobs must be a positive integer"
 if [ "$#" -eq 0 ]; then
   exec "${SCRIPT_DIR}/run_in_reconciled_worktree.sh" \
     bash scripts/release/validate-rust.sh --reconciled
@@ -22,21 +26,28 @@ export CARGO_PROFILE_RELEASE_INCREMENTAL=false
 export CARGO_PROFILE_RELEASE_OPT_LEVEL="${RELEASE_CARGO_OPT_LEVEL:-3}"
 export CARGO_PROFILE_RELEASE_LTO="${RELEASE_CARGO_LTO:-thin}"
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${RELEASE_CARGO_CODEGEN_UNITS:-1}"
+export CARGO_PROFILE_RELEASE_DEBUG="${RELEASE_CARGO_DEBUG:-none}"
+export RELEASE_TARGET_CPU="${RELEASE_TARGET_CPU:-native}"
 cd -- "${REPO_ROOT}"
-python3 patches/release/verify_release_bin_contract.py --repo-root .
+python3 patches/release/verify_release_bin_contract.py --repo-root . --backend cargo
 python3 patches/release/verify_rust_release_source_contract.py --repo-root .
 python3 scripts/release/test_memory_sql.py
+python3 scripts/release/verify_runtime_no_mcr.py --repo-root .
+python3 scripts/release/verify_memory_no_git_baseline.py --repo-root .
 cd codex-rs
 cargo_cmd=(python3 "${SCRIPT_DIR}/rust_toolchain.py" --repo-root "${REPO_ROOT}" -- cargo)
 python3 "${SCRIPT_DIR}/rust_toolchain.py" --repo-root "${REPO_ROOT}" --check --check-linker
 # Isolate the reported transitive dependency failure before the full checks.
 "${cargo_cmd[@]}" check --target "${CARGO_BUILD_TARGET}" --lib -p allocative
 "${cargo_cmd[@]}" check --target "${CARGO_BUILD_TARGET}" \
-  -p codex-cli -p codex-state -p codex-models-manager -p codex-prompts -p codex-config
+  -p codex-cli -p codex-state -p codex-models-manager -p codex-prompts -p codex-config \
+  -p codex-memories-write -p codex-mcp-extension
 # Include integration tests as well as library tests for changed subsystems.
 "${cargo_cmd[@]}" test --target "${CARGO_BUILD_TARGET}" \
   -p codex-config -p codex-prompts -p codex-models-manager -p codex-state \
-  -p codex-memories-extension -p codex-memories-write -p codex-goal-extension -p codex-core -p codex-tui
+  -p codex-memories-extension -p codex-memories-write -p codex-goal-extension -p codex-core \
+  -p codex-mcp-extension -p codex-tui
+mkdir -p -- "${CARGO_TARGET_DIR}"
 schema="$(mktemp "${CARGO_TARGET_DIR}/config-schema.XXXXXX.json")"
 trap 'rm -f -- "${schema}"' EXIT
 "${cargo_cmd[@]}" run --target "${CARGO_BUILD_TARGET}" \

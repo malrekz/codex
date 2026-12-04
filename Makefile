@@ -112,6 +112,8 @@ DEBIAN_SBUILD_FLAGS_ARG ?= $(subst $(SPACE),$(TAB),$(strip $(DEBIAN_SBUILD_FLAGS
 APTLY_CHANNEL ?= stable
 TEST_BOOTSTRAP_COMMAND ?= command -v cargo-nextest >/dev/null 2>&1 || cargo install --locked cargo-nextest
 RECONCILED_WORKTREE_RUNNER ?= ./scripts/release/run_in_reconciled_worktree.sh
+# CI may check out only HEAD; callers can explicitly select a mirror revision.
+RELEASE_TEST_BASE_REF ?= HEAD
 
 PACKAGE_VERSION := $(shell dpkg-parsechangelog -SVersion 2>/dev/null || printf '0.0.0')
 STAGE_BUNDLE_BASENAME ?= $(RUST_BINARY)-$(PACKAGE_VERSION)-$(RUST_TARGET)
@@ -126,6 +128,9 @@ verify:
 
 test:
 	RELEASE_CACHE_ROOT="$(RELEASE_CACHE_ROOT)" \
+		RELEASE_BASE_REF="$(RELEASE_TEST_BASE_REF)" \
+		RELEASE_RUST_TOOLCHAIN="$(RELEASE_TOOLCHAIN)" \
+		CARGO_BUILD_JOBS="$(RELEASE_CARGO_JOBS)" \
 		CI_TEST_BOOTSTRAP_COMMAND="$${CI_TEST_BOOTSTRAP_COMMAND:-$(TEST_BOOTSTRAP_COMMAND)}" \
 		"$(RECONCILED_WORKTREE_RUNNER)" \
 		bash -c 'cd codex-rs && bash -c "$$CI_TEST_BOOTSTRAP_COMMAND" && just test -p $(RUST_PACKAGE)'

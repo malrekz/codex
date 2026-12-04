@@ -12,58 +12,40 @@ source "${SCRIPT_DIR}/common.sh"
 require_release_overlay_root
 cd "${REPO_ROOT}"
 
-base_ref="${1:-HEAD}"
-
-if ! git rev-parse --verify --quiet "${base_ref}^{commit}" >/dev/null; then
-  if [ "${base_ref}" != "HEAD" ]; then
-    echo "warning: ${base_ref} not found; falling back to HEAD" >&2
-  fi
-  base_ref="HEAD"
-fi
+[ "$#" -le 1 ] || die "usage: scripts/release/check_release_patches.sh [base-ref]"
+requested_base_ref="${1:-HEAD}"
+base_ref="$(git rev-parse --verify --quiet --end-of-options "${requested_base_ref}^{commit}")" \
+  || die "missing patch-check base ref: ${requested_base_ref}"
 
 verify_release_patch_target_hygiene
 verify_release_patch_memory_integrity
 
-echo "Validating release patches against the post-sync base ${base_ref}."
+echo "Validating release patches against ${requested_base_ref} (${base_ref})."
 
 patches=()
 enforce_independent_apply="${RELEASE_PATCH_ENFORCE_INDEPENDENT_APPLY:-0}"
 load_release_patch_series
 patches=("${RELEASE_PATCHES[@]}")
 
-if [ "${#patches[@]}" -eq 0 ]; then
-  echo "No release patches found under ${PATCH_RELEASE_DIR}/"
-  exit 0
-fi
+[ "${#patches[@]}" -gt 0 ] || die "release patch series is empty"
 
-tmp_worktree="$(create_release_scratch_dir "patch-check")"
-target_cache_dir="${CARGO_TARGET_DIR:-}"
-owns_target_cache_dir=0
-if [ -z "${target_cache_dir}" ]; then
-  target_cache_dir="$(create_release_scratch_dir "patch-check-target")"
-  owns_target_cache_dir=1
-fi
-case "${target_cache_dir}" in
-  /tmp|/tmp/*)
-    die "patch-check Cargo target directory must be disk-backed, not ${target_cache_dir}"
-    ;;
-esac
-require_release_external_path "${target_cache_dir}"
+# Source-only validation does not need a Cargo target directory.
+tmp_worktree=""
 independent_worktree=""
 cleanup() {
-  if [ -n "${tmp_worktree:-}" ] && [ -d "${tmp_worktree}" ]; then
+  local rc=$?
+  if [ -n "${tmp_worktree}" ] && [ -d "${tmp_worktree}" ]; then
     remove_release_scratch_worktree "${tmp_worktree}"
   fi
-  if [ -n "${independent_worktree:-}" ] && [ -d "${independent_worktree}" ]; then
+  if [ -n "${independent_worktree}" ] && [ -d "${independent_worktree}" ]; then
     remove_release_scratch_worktree "${independent_worktree}"
   fi
-  if [ "${owns_target_cache_dir}" = "1" ] && [ -n "${target_cache_dir:-}" ] && [ -d "${target_cache_dir}" ]; then
-    if python3 -B "${REPO_ROOT}/scripts/release/release_safety.py" external "${target_cache_dir}"; then
-      rm -rf -- "${target_cache_dir}"
-    fi
-  fi
+  return "${rc}"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+tmp_worktree="$(create_release_scratch_dir "patch-check")"
 
 if [ "${enforce_independent_apply}" = "1" ]; then
   echo "Verifying independent patch applicability in a clean worktree (${base_ref})..."
@@ -78,13 +60,18 @@ else
 fi
 
 echo "Reconciling ordered patch application in a clean worktree (${base_ref})..."
-CARGO_TARGET_DIR="${target_cache_dir}" \
-  "${REPO_ROOT}/scripts/release/reconcile.sh" \
+"${REPO_ROOT}/scripts/release/reconcile.sh" \
     --base-ref "${base_ref}" \
     --worktree-dir "${tmp_worktree}" \
     --skip-generated-artifacts \
     --keep-worktree >/dev/null
 
+
+echo "Verifying instruction inventory and model-facing surfaces after ordered patch application..."
+python3 -B "${tmp_worktree}/${RELEASE_VERIFY_DIR}/verify_prompt_inventory_contract.py" \
+  --repo-root "${tmp_worktree}" --source-only
+python3 -B "${tmp_worktree}/scripts/release/scan_instruction_surfaces.py" \
+  --repo-root "${tmp_worktree}"
 
 echo "Verifying migration numeric versions are unique after ordered patch application..."
 python3 "${tmp_worktree}/${RELEASE_VERIFY_DIR}/verify_unique_migration_versions.py" \
@@ -98,7 +85,9 @@ echo "Verifying Rust release source contracts after ordered patch application...
 python3 "${tmp_worktree}/${RELEASE_VERIFY_DIR}/verify_rust_release_source_contract.py" \
   --repo-root "${tmp_worktree}"
 
-python3 "${tmp_worktree}/scripts/release/test_memory_sql.py"
+python3 -B "${tmp_worktree}/scripts/release/test_memory_sql.py"
+python3 -B "${tmp_worktree}/scripts/release/verify_runtime_no_mcr.py" --repo-root "${tmp_worktree}"
+python3 -B "${tmp_worktree}/scripts/release/verify_memory_no_git_baseline.py" --repo-root "${tmp_worktree}"
 
 echo "Patch/source checks do not compile Rust; run validate-rust.sh separately."
 

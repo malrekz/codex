@@ -16,6 +16,7 @@ Usage: scripts/release/run_in_reconciled_worktree.sh <command> [args...]
 
 Create a temporary reconciled worktree rooted at the current release overlay,
 then run the provided command from that worktree root.
+Set RELEASE_BASE_REF to select an immutable commit or branch (default: HEAD).
 EOF
 }
 
@@ -33,6 +34,10 @@ refresh_cargo_metadata() {
     --manifest-path "${manifest_path}" --format-version 1 >/dev/null
 }
 
+requested_base_ref="${RELEASE_BASE_REF:-HEAD}"
+base_commit="$(git -C "${REPO_ROOT}" rev-parse --verify --quiet --end-of-options "${requested_base_ref}^{commit}")" \
+  || die "missing reconciliation base ref: ${requested_base_ref}"
+
 WORKTREE_DIR="$(create_release_scratch_dir "reconcile-run")"
 cleanup() {
   local rc=$?
@@ -41,10 +46,12 @@ cleanup() {
   fi
   return "${rc}"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 "${REPO_ROOT}/scripts/release/reconcile.sh" \
-  --base-ref HEAD \
+  --base-ref "${base_commit}" \
   --keep-worktree \
   --skip-generated-artifacts \
   --worktree-dir "${WORKTREE_DIR}" >/dev/null

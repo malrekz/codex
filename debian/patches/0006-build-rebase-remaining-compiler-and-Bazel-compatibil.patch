@@ -72,21 +72,6 @@ index 172eb1ac0d3a766979cdaf2b1a7208cfd24ac2a5..6be2386ab8b1bc5522abfc73c2f16280
  use clap::Args;
  use clap::CommandFactory;
  use clap::Parser;
-diff --git a/codex-rs/cloud-tasks/src/lib.rs b/codex-rs/cloud-tasks/src/lib.rs
-index 864e9e067c2578d08c5f2b01c405b4b060e4f386..4c41c259747494782a7e93608da68731d503c090 100644
---- a/codex-rs/cloud-tasks/src/lib.rs
-+++ b/codex-rs/cloud-tasks/src/lib.rs
-@@ -15,6 +15,10 @@ use codex_cloud_tasks_client::TaskStatus;
- use codex_git_utils::current_branch_name;
- use codex_git_utils::default_branch_name;
- use codex_http_client::ClientRouteClass;
-+#[cfg(debug_assertions)]
-+use codex_http_client::HttpClientFactory;
-+#[cfg(debug_assertions)]
-+use codex_http_client::OutboundProxyPolicy;
- use codex_http_client::RouteAwareClientPool;
- use codex_login::CodexAuth;
- use codex_login::default_client::get_codex_user_agent;
 diff --git a/codex-rs/exec/src/main.rs b/codex-rs/exec/src/main.rs
 index 69d432acc0908303dd44ff5371ecb5797c00d1d1..6a35bb3184e7a3a850f42928867b228e9400fda0 100644
 --- a/codex-rs/exec/src/main.rs

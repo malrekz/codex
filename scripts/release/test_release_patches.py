@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the real Debian queue against HEAD using disposable Git indexes.
+"""Exercise the real Debian queue against a selected base using disposable Git indexes.
 
 No checkout, branch, real index, compiler, remote, or GitOps installation is
 modified. These are patch integration tests, not Rust compilation tests.
@@ -18,6 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_contract import extract_patch_targets, resolve_patch_series
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "patches/release"))
+from verify_rust_release_source_contract import (
+    RECURSION_LIMIT_LIBRARIES,
+    verify_release_library_recursion_limits,
+)
 SLASH_COMMAND = "codex-rs/tui/src/slash_command.rs"
 SLASH_DISPATCH = "codex-rs/tui/src/chatwidget/slash_dispatch.rs"
 REGISTRY = "codex-rs/core/src/tools/registry.rs"
@@ -48,7 +53,11 @@ class ReleasePatchTests(unittest.TestCase):
         self.target_paths = sorted({path for patch in self.patches for path in extract_patch_targets(patch)})
         self.source_before = self.source_snapshot()
         self.env["GIT_INDEX_FILE"] = str(self.temp / "index")
-        self.git("read-tree", "HEAD")
+        base_ref = os.environ.get("RELEASE_PATCH_TEST_BASE_REF") or "HEAD"
+        self.base_commit = os.fsdecode(
+            self.git("rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}").stdout
+        ).strip()
+        self.git("read-tree", self.base_commit)
 
     def tearDown(self) -> None:
         self.assertEqual(self.git("rev-parse", "HEAD").stdout, self.head)
@@ -102,6 +111,29 @@ class ReleasePatchTests(unittest.TestCase):
                     self.apply(patch, strict=strict, reverse=True)
                 self.assertEqual(self.git("write-tree").stdout, base)
         self.assertEqual(*results)
+
+    def test_library_recursion_limit_guard_checks_patched_roots(self) -> None:
+        self.apply(self.before_patch("0010-"))
+        for crate in RECURSION_LIMIT_LIBRARIES:
+            relative = f"codex-rs/{crate}/src/lib.rs"
+            target = self.temp / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(self.git("show", f":{relative}").stdout)
+        errors: list[str] = []
+        verify_release_library_recursion_limits(self.temp, errors)
+        self.assertEqual(errors, [])
+
+        core = self.temp / "codex-rs/core/src/lib.rs"
+        original = core.read_text(encoding="utf-8")
+        attr = f'#![recursion_limit = "{RECURSION_LIMIT_LIBRARIES["core"]}"]'
+        self.assertIn(attr, original)
+        for invalid in ("", '#![recursion_limit = "128"]', f"{attr}\n{attr}"):
+            with self.subTest(invalid=invalid):
+                core.write_text(original.replace(attr, invalid, 1), encoding="utf-8")
+                errors = []
+                verify_release_library_recursion_limits(self.temp, errors)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("codex core library", errors[0])
 
     def test_prompt_rebase_preserves_every_existing_slash_command(self) -> None:
         patch = self.before_patch("0005-")

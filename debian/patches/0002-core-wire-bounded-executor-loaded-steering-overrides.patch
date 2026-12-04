@@ -417,18 +417,15 @@ index fc8423492c..1e86f9a288 100644
              forced_chatgpt_workspace_id,
              forced_login_method,
 diff --git a/codex-rs/core/src/session/handlers.rs b/codex-rs/core/src/session/handlers.rs
-index 808d950295..3e35bde7c7 100644
 --- a/codex-rs/core/src/session/handlers.rs
 +++ b/codex-rs/core/src/session/handlers.rs
-@@ -22,7 +22,7 @@ use crate::session::turn_input;
+@@ -22,5 +22,5 @@ use crate::session::turn_input;
  use crate::config::Config;
  use crate::context::ContextualUserFragment;
  use crate::context::GuardianApprovedAction;
 -use crate::review_prompts::resolve_review_request;
 +use crate::review_prompts::resolve_review_request_with_overrides;
  use crate::session::spawn_review_thread;
- use crate::tasks::CompactTask;
- use crate::tasks::UserShellCommandMode;
 @@ -558,7 +558,7 @@ pub async fn review(
      sess.maybe_emit_model_warnings_for_turn(turn_context.as_ref())
          .await;
@@ -764,7 +761,6 @@ index 4202c4aff2..0c0964c3e1 100644
  pub use review_request::user_facing_hint;
  pub use update_plan_instructions::without_update_plan_instructions;
 diff --git a/codex-rs/prompts/src/permissions_instructions.rs b/codex-rs/prompts/src/permissions_instructions.rs
-index 0a06987780..7f7a8327e8 100644
 --- a/codex-rs/prompts/src/permissions_instructions.rs
 +++ b/codex-rs/prompts/src/permissions_instructions.rs
 @@ -3,6 +3,7 @@
@@ -797,7 +793,7 @@ index 0a06987780..7f7a8327e8 100644
          }
      }
  
-@@ -156,12 +164,13 @@ impl PermissionsInstructions {
+@@ -156,11 +164,12 @@ impl PermissionsInstructions {
          }
          append_section(
              &mut text,
@@ -811,7 +807,6 @@ index 0a06987780..7f7a8327e8 100644
 +                approval_context.instruction_overrides,
              ),
          );
-         if let Some(writable_roots) =
 @@ -313,6 +322,39 @@ fn append_section(text: &mut String, section: &str) {
      text.push_str(section);
  }

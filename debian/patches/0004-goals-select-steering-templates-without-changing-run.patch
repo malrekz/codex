@@ -707,35 +707,22 @@ index 81db59d536..2e6598a1d4 100644
      SetThreadGoalDraft {
          thread_id: ThreadId,
 diff --git a/codex-rs/tui/src/app_server_session/fs.rs b/codex-rs/tui/src/app_server_session/fs.rs
-index c0c862544d..6f195db29d 100644
 --- a/codex-rs/tui/src/app_server_session/fs.rs
 +++ b/codex-rs/tui/src/app_server_session/fs.rs
-@@ -9,6 +9,11 @@ use codex_app_server_client::TypedRequestError;
- use codex_app_server_protocol::ClientRequest;
- use codex_app_server_protocol::FsCreateDirectoryParams;
- use codex_app_server_protocol::FsCreateDirectoryResponse;
-+use codex_app_server_protocol::FsGetMetadataParams;
-+use codex_app_server_protocol::FsGetMetadataResponse;
-+use codex_app_server_protocol::FsReadDirectoryEntry;
-+use codex_app_server_protocol::FsReadDirectoryParams;
-+use codex_app_server_protocol::FsReadDirectoryResponse;
- use codex_app_server_protocol::FsReadFileParams;
- use codex_app_server_protocol::FsReadFileResponse;
- use codex_app_server_protocol::FsRemoveParams;
-@@ -156,6 +161,40 @@ impl AppServerFileSystem {
+@@ -156,6 +156,40 @@ impl AppServerFileSystem {
          .map(drop)
      }
  
 +    pub(crate) async fn fs_get_metadata_path(
 +        &self,
 +        path: &AppServerPath,
-+    ) -> Result<FsGetMetadataResponse> {
++    ) -> Result<codex_app_server_protocol::FsGetMetadataResponse> {
 +        self.request_fs_path(
 +            "fs/getMetadata",
 +            path,
 +            |request_id, path| ClientRequest::FsGetMetadata {
 +                request_id,
-+                params: FsGetMetadataParams { path },
++                params: codex_app_server_protocol::FsGetMetadataParams { path },
 +            },
 +            || json!({ "path": path.as_str() }),
 +        )
@@ -745,14 +732,14 @@ index c0c862544d..6f195db29d 100644
 +    pub(crate) async fn fs_read_directory_path(
 +        &self,
 +        path: &AppServerPath,
-+    ) -> Result<Vec<FsReadDirectoryEntry>> {
-+        let response: FsReadDirectoryResponse = self
++    ) -> Result<Vec<codex_app_server_protocol::FsReadDirectoryEntry>> {
++        let response: codex_app_server_protocol::FsReadDirectoryResponse = self
 +            .request_fs_path(
 +                "fs/readDirectory",
 +                path,
 +                |request_id, path| ClientRequest::FsReadDirectory {
 +                    request_id,
-+                    params: FsReadDirectoryParams { path },
++                    params: codex_app_server_protocol::FsReadDirectoryParams { path },
 +                },
 +                || json!({ "path": path.as_str() }),
 +            )
