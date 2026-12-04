@@ -1,0 +1,99 @@
+diff --git a/codex-rs/code-mode-runtime/src/ui/workers.rs b/codex-rs/code-mode-runtime/src/ui/workers.rs
+--- a/codex-rs/code-mode-runtime/src/ui/workers.rs
++++ b/codex-rs/code-mode-runtime/src/ui/workers.rs
+@@ -30,6 +30,7 @@
+ use futures::executor::block_on;
+ use tokio::sync::OwnedSemaphorePermit;
+ use tokio::sync::Semaphore;
++use tokio_util::bytes::Bytes;
+ 
+ // Every instance reserves space for its turns and one close; output also reserves
+ // one slot for a rejected open.
+@@ -51,7 +52,7 @@
+         .name("ui-plugin-output".into())
+         .spawn(move || {
+             let mut writer = blocking_writer(io::stdout().lock());
+-            if let Err(error) = block_on(writer.send(codex_plugin_host::READY.to_vec().into())) {
++            if let Err(error) = block_on(writer.send(Bytes::from_static(codex_plugin_host::READY))) {
+                 fatal(error);
+             }
+             for output in outgoing_rx {
+@@ -62,7 +63,7 @@
+                 for packet in &output.packets {
+                     let bytes =
+                         serde_json::to_vec(packet).unwrap_or_else(|error| fatal(error.into()));
+-                    if let Err(error) = block_on(writer.send(bytes.into())) {
++                    if let Err(error) = block_on(writer.send(Bytes::from(bytes))) {
+                         fatal(error);
+                     }
+                 }
+diff --git a/codex-rs/code-mode-runtime/src/ui/transport_tests.rs b/codex-rs/code-mode-runtime/src/ui/transport_tests.rs
+--- a/codex-rs/code-mode-runtime/src/ui/transport_tests.rs
++++ b/codex-rs/code-mode-runtime/src/ui/transport_tests.rs
+@@ -6,6 +6,7 @@
+ use futures::StreamExt;
+ use futures::executor::block_on;
+ use pretty_assertions::assert_eq;
++use tokio_util::bytes::Bytes;
+ 
+ #[test]
+ fn a_full_instance_output_does_not_block_peers_or_the_executor() {
+@@ -58,12 +59,20 @@
+     let mut bytes = Vec::new();
+     {
+         let mut output = blocking_writer(&mut bytes);
++        block_on(output.send(Bytes::from_static(codex_plugin_host::READY)))?;
+         for payload in payloads {
+-            block_on(output.send(payload.to_vec().into()))?;
++            block_on(output.send(Bytes::from(payload.to_vec())))?;
+         }
+     }
+-    assert_eq!(bytes, b"\x03\0\0\0abc\0\0\0\0\x03\0\0\0hi\0");
++    let mut expected = (codex_plugin_host::READY.len() as u32).to_le_bytes().to_vec();
++    expected.extend_from_slice(codex_plugin_host::READY);
++    expected.extend_from_slice(b"\x03\0\0\0abc\0\0\0\0\x03\0\0\0hi\0");
++    assert_eq!(bytes, expected);
+     let mut input = blocking_reader(bytes.as_slice());
++    assert_eq!(
++        block_on(input.next()).unwrap()?.as_ref(),
++        codex_plugin_host::READY
++    );
+     for payload in payloads {
+         assert_eq!(block_on(input.next()).unwrap()?.as_ref(), payload);
+     }
+diff --git a/codex-rs/plugin-host/tests/fixtures/plugin_process.rs b/codex-rs/plugin-host/tests/fixtures/plugin_process.rs
+--- a/codex-rs/plugin-host/tests/fixtures/plugin_process.rs
++++ b/codex-rs/plugin-host/tests/fixtures/plugin_process.rs
+@@ -6,6 +6,7 @@
+ use futures::executor::block_on;
+ use futures::io::AllowStdIo;
+ use std::io::Write;
++use tokio_util::bytes::Bytes;
+ use tokio_util::codec::FramedRead;
+ use tokio_util::codec::FramedWrite;
+ use tokio_util::compat::FuturesAsyncReadCompatExt;
+@@ -34,7 +35,7 @@
+         }
+     }
+     if std::env::args().any(|arg| arg == "--descendant") {
+-        block_on(output.send(b"descendant-ready".as_slice().into()))?;
++        block_on(output.send(Bytes::from_static(b"descendant-ready")))?;
+         loop {
+             std::thread::park();
+         }
+@@ -55,12 +56,13 @@
+         AllowStdIo::new(std::io::stdin().lock()).compat(),
+         framing::codec(),
+     );
+-    block_on(output.send(codex_plugin_host::READY.into()))?;
++    block_on(output.send(Bytes::from_static(codex_plugin_host::READY)))?;
+     #[cfg(unix)]
+     {
+         // SAFETY: getpgrp reads this process's group identifier.
+         let group = unsafe { libc::getpgrp() };
+-        block_on(output.send(serde_json::to_vec(&(std::process::id(), group))?.into()))?;
++        let bytes = serde_json::to_vec(&(std::process::id(), group))?;
++        block_on(output.send(Bytes::from(bytes)))?;
+     }
+     let mut descendants = Vec::new();
+     while let Some(message) = block_on(input.next()) {

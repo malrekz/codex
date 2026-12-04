@@ -1,0 +1,46 @@
+diff --git a/codex-rs/tcp-tunnel/src/lib.rs b/codex-rs/tcp-tunnel/src/lib.rs
+--- a/codex-rs/tcp-tunnel/src/lib.rs
++++ b/codex-rs/tcp-tunnel/src/lib.rs
+@@ -145,8 +145,14 @@
+         "no native TLS roots: {:?}",
+         native.errors
+     );
++    tls_config_with_roots(roots)
++}
++
++fn tls_config_with_roots(roots: rustls::RootCertStore) -> Result<rustls::ClientConfig> {
++    // Match the workspace's TLS provider, including its broader certificate
++    // signature support. Select it explicitly when both features are enabled.
+     Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
+-        rustls::crypto::ring::default_provider(),
++        rustls::crypto::aws_lc_rs::default_provider(),
+     ))
+     .with_safe_default_protocol_versions()?
+     .with_root_certificates(roots)
+diff --git a/codex-rs/tcp-tunnel/src/http2_tests.rs b/codex-rs/tcp-tunnel/src/http2_tests.rs
+--- a/codex-rs/tcp-tunnel/src/http2_tests.rs
++++ b/codex-rs/tcp-tunnel/src/http2_tests.rs
+@@ -30,8 +30,8 @@
+ pub(crate) fn tls_configs() -> Result<(rustls::ServerConfig, rustls::ClientConfig)> {
+     let CertifiedKey { cert, signing_key } =
+         generate_simple_self_signed(vec!["127.0.0.1".to_string()])?;
+-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+-    let mut server = rustls::ServerConfig::builder_with_provider(provider.clone())
++    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
++    let mut server = rustls::ServerConfig::builder_with_provider(provider)
+         .with_safe_default_protocol_versions()?
+         .with_no_client_auth()
+         .with_single_cert(
+@@ -41,10 +41,8 @@
+     server.alpn_protocols = vec![b"h3".to_vec(), b"h2".to_vec()];
+     let mut roots = rustls::RootCertStore::empty();
+     roots.add(cert.der().clone())?;
+-    let mut client = rustls::ClientConfig::builder_with_provider(provider)
+-        .with_safe_default_protocol_versions()?
+-        .with_root_certificates(roots)
+-        .with_no_client_auth();
++    // Use the production client builder with a deterministic test root.
++    let mut client = crate::tls_config_with_roots(roots)?;
+     client.alpn_protocols = vec![b"h2".to_vec()];
+     Ok((server, client))
+ }

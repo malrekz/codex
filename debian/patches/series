@@ -9,3 +9,5 @@
 0009-core-refresh-instruction-override-catalog-defaults.patch
 0010-build-fix-memory-write-types-and-library-recursion-limits.patch
 0011-memory-bound-snapshot-io-and-recover-interrupted-generations.patch
+0012-build-disambiguate-plugin-ipc-frame-payloads.patch
+0013-tls-use-workspace-crypto-provider-for-tcp-tunnel.patch

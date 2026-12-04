@@ -41,12 +41,14 @@ python3 "${SCRIPT_DIR}/rust_toolchain.py" --repo-root "${REPO_ROOT}" --check --c
 "${cargo_cmd[@]}" check --target "${CARGO_BUILD_TARGET}" --lib -p allocative
 "${cargo_cmd[@]}" check --target "${CARGO_BUILD_TARGET}" \
   -p codex-cli -p codex-state -p codex-models-manager -p codex-prompts -p codex-config \
-  -p codex-memories-write -p codex-mcp-extension
+  -p codex-memories-write -p codex-mcp-extension \
+  -p codex-code-mode-runtime -p codex-plugin-host -p codex-tcp-tunnel
 # Include integration tests as well as library tests for changed subsystems.
 "${cargo_cmd[@]}" test --target "${CARGO_BUILD_TARGET}" \
   -p codex-config -p codex-prompts -p codex-models-manager -p codex-state \
   -p codex-memories-extension -p codex-memories-write -p codex-goal-extension -p codex-core \
-  -p codex-mcp-extension -p codex-tui
+  -p codex-mcp-extension -p codex-tui \
+  -p codex-code-mode-runtime -p codex-plugin-host -p codex-tcp-tunnel
 mkdir -p -- "${CARGO_TARGET_DIR}"
 schema="$(mktemp "${CARGO_TARGET_DIR}/config-schema.XXXXXX.json")"
 trap 'rm -f -- "${schema}"' EXIT

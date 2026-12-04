@@ -135,6 +135,57 @@ class ReleasePatchTests(unittest.TestCase):
                 self.assertEqual(len(errors), 1)
                 self.assertIn("codex core library", errors[0])
 
+    def test_plugin_ipc_and_tls_fixes_preserve_wire_and_dependency_contracts(self) -> None:
+        patch = self.before_patch("0012-")
+        unchanged_paths = (
+            "codex-rs/plugin-host/src/framing.rs",
+            "codex-rs/plugin-host/src/process.rs",
+            "codex-rs/code-mode-runtime/Cargo.toml",
+            "codex-rs/plugin-host/Cargo.toml",
+            "codex-rs/tcp-tunnel/Cargo.toml",
+            "codex-rs/Cargo.toml",
+        )
+        before = {
+            path: self.git("show", f":{path}").stdout for path in unchanged_paths
+        }
+        self.apply(patch)
+        for path, static_payload, owned_payload in (
+            (
+                "codex-rs/code-mode-runtime/src/ui/workers.rs",
+                b"writer.send(Bytes::from_static(codex_plugin_host::READY))",
+                b"writer.send(Bytes::from(bytes))",
+            ),
+            (
+                "codex-rs/plugin-host/tests/fixtures/plugin_process.rs",
+                b"output.send(Bytes::from_static(codex_plugin_host::READY))",
+                b"output.send(Bytes::from(bytes))",
+            ),
+        ):
+            with self.subTest(path=path):
+                data = self.git("show", f":{path}").stdout
+                self.assertIn(b"use tokio_util::bytes::Bytes;", data)
+                self.assertIn(static_payload, data)
+                self.assertIn(owned_payload, data)
+        self.assertIn(
+            b"expected.extend_from_slice(codex_plugin_host::READY);",
+            self.git(
+                "show", ":codex-rs/code-mode-runtime/src/ui/transport_tests.rs",
+            ).stdout,
+        )
+
+        tls_patch = self.patches[self.patches.index(patch) + 1]
+        self.assertTrue(tls_patch.name.startswith("0013-"))
+        self.apply(tls_patch)
+        for path in ("codex-rs/tcp-tunnel/src/lib.rs", "codex-rs/tcp-tunnel/src/http2_tests.rs"):
+            with self.subTest(path=path):
+                data = self.git("show", f":{path}").stdout
+                self.assertIn(b"rustls::crypto::aws_lc_rs::default_provider()", data)
+                self.assertNotIn(b"rustls::crypto::ring::default_provider()", data)
+                self.assertIn(b"tls_config_with_roots(roots)", data)
+        for path, original in before.items():
+            with self.subTest(unchanged_path=path):
+                self.assertEqual(self.git("show", f":{path}").stdout, original)
+
     def test_prompt_rebase_preserves_every_existing_slash_command(self) -> None:
         patch = self.before_patch("0005-")
         before = self.git("show", f":{SLASH_COMMAND}").stdout

@@ -121,3 +121,38 @@ baseline checks, without allocating an unused Cargo target cache. Source
 verification also checks direct Tokio I/O features and fails if the tool
 runtime trait contract cannot be located. The new Python and Rust test cases
 remain to be run as part of complete-checkout validation.
+
+## December 4, 2026: plugin IPC compilation failure and TLS deprecation
+
+The new authored baseline was `1d108d8157bc84d349465aa491df9fecd4c0a569`
+(the prior work merged into mcr/main); the upstream target remains
+`0192da5b9ba0973d6582a93de1a396e46d449cc4`.
+The supplied codex.log reports one E0282 in the UI plugin READY send and a
+Rustls Ring provider deprecation in tcp-tunnel. Tokio-util 0.7.20 introduced
+additional length-delimited frame input types, which explains the ambiguity
+if selected by the unlocked resolver; the log does not identify its exact
+resolved version.
+
+Patch 0012 fixes all concrete framed plugin writers, including the test
+helper, with explicit Bytes payloads and extends the existing wire-format
+test. Patch 0013 uses the already enabled AWS-LC provider and the production
+TLS builder in the existing HTTP/2 and QUIC tests. No Cargo dependency pin,
+manifest, lockfile, release optimization setting, or parallelism is changed.
+
+Validation performed:
+- Retrieved all five affected files at both immutable base revisions and
+  checked exact forward and reverse hunk contexts with expected resulting
+  contents. The earlier eleven patches do not touch these targets.
+- Verified that the two local patch files have the same SHA-256 hashes as
+  the committed GitLab blobs; actual Git strict index/worktree apply and
+  reversal passed on five hunk-context fixtures for each base's offsets,
+  restoring the original Git index tree. Unchanged regions of the fixtures
+  were padding, not a complete checkout.
+- The previous authored base and new merged main have identical codex-rs
+  tree and MODULE.bazel blob IDs. The upstream mirror SHA did not change.
+
+The complete release-patch integration suite now has a focused IPC/TLS
+regression that also protects the original framing and dependency manifests.
+The Rust validation script explicitly checks and tests the three affected
+packages. Full source-checkout application, Rust compilation, Rust tests,
+TLS/QUIC negotiation and final release linking still require the target host.
