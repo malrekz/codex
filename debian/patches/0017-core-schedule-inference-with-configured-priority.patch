@@ -416,19 +416,20 @@ diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.
 +    let mut stream = match stream_request(prompt, preempt.clone())
          .or_cancel(&cancellation_token)
          .await?
-@@ -3223,4 +3227,11 @@
+@@ -3223,4 +3227,12 @@
                  SamplingInterrupt::unregister(&sess, &turn_context).await;
              }
 +            if admission_preempted.load(Ordering::Relaxed) && !cancellation_token.is_cancelled() {
 +                return Ok(SamplingRequestResult {
 +                    needs_follow_up: true,
++                    worker_self_stop: false,
 +                    mailbox_preempted: false,
 +                    last_agent_message: AssistantMessages::default(),
 +                });
 +            }
              return Err(error);
          }
-@@ -3829,6 +3840,18 @@
+@@ -3829,6 +3841,19 @@
                      pending_assessment = None;
                      includes_reasoning = step_context.settings.model_info.use_responses_lite;
 -                    stream = match stream_request(prompt).or_cancel(&cancellation_token).await {
@@ -442,6 +443,7 @@ diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.
 +                        {
 +                            break Ok(SamplingRequestResult {
 +                                needs_follow_up: true,
++                                worker_self_stop: false,
 +                                mailbox_preempted: *draining_for_mailbox,
 +                                last_agent_message,
 +                            });

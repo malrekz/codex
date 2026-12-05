@@ -113,7 +113,10 @@ APTLY_CHANNEL ?= stable
 TEST_BOOTSTRAP_COMMAND ?= command -v cargo-nextest >/dev/null 2>&1 || cargo install --locked cargo-nextest
 RECONCILED_WORKTREE_RUNNER ?= ./scripts/release/run_in_reconciled_worktree.sh
 # CI may check out only HEAD; callers can explicitly select a mirror revision.
+# Use the same selection for make verify and make test unless the caller
+# explicitly requests a different patch-only verification base.
 RELEASE_TEST_BASE_REF ?= HEAD
+RELEASE_PATCH_TEST_BASE_REF ?= $(RELEASE_TEST_BASE_REF)
 
 PACKAGE_VERSION := $(shell dpkg-parsechangelog -SVersion 2>/dev/null || printf '0.0.0')
 STAGE_BUNDLE_BASENAME ?= $(RUST_BINARY)-$(PACKAGE_VERSION)-$(RUST_TARGET)
@@ -124,7 +127,8 @@ STAGE_CHECKSUM_PATH ?= $(STAGE_BUNDLE_PATH).sha256
 	package-build package-install package-clean publish-gitlab-bundle
 
 verify:
-	./scripts/release/verify_packaging.sh
+	RELEASE_PATCH_TEST_BASE_REF="$(RELEASE_PATCH_TEST_BASE_REF)" \
+		./scripts/release/verify_packaging.sh
 
 test:
 	RELEASE_CACHE_ROOT="$(RELEASE_CACHE_ROOT)" \

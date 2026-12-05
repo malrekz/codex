@@ -238,10 +238,26 @@ The production build remains unchanged and is not preceded by a redundant
 Cargo check.
 
 The generic reconciled command runner defaults to HEAD for CI and accepts
-`RELEASE_BASE_REF` explicitly. `make test` accepts
-`RELEASE_TEST_BASE_REF` and uses `RELEASE_TOOLCHAIN` and
-`RELEASE_CARGO_JOBS` from the Makefile. After manually integrating the mirror
-and the work branch into mcr/main, run the release build on the target host.
+`RELEASE_BASE_REF` explicitly. Both `make verify` and `make test` accept
+`RELEASE_TEST_BASE_REF`; the former passes it to the disposable-index patch
+suite, and the latter to the reconciled Rust test checkout. HEAD remains the
+default for shallow CI checkouts. An explicit `RELEASE_PATCH_TEST_BASE_REF`
+still overrides the patch-only verification base. Rust tests use
+`RELEASE_TOOLCHAIN` and `RELEASE_CARGO_JOBS` from the Makefile.
+
+To verify and test against the intended immutable merge base without
+silently checking a different upstream tree, select the same revision:
+
+```sh
+make verify RELEASE_TEST_BASE_REF="$mirror_sha"
+make test RELEASE_TEST_BASE_REF="$mirror_sha"
+RELEASE_BASE_REF="$mirror_sha" RELEASE_JOBS=2 ./scripts/release/validate-rust.sh
+```
+
+These entry points exercise different verification layers; the full Rust
+validator remains necessary for merge readiness. After manually integrating
+the mirror and the work branch into mcr/main, run the release build on the
+target host.
 
 The release build scripts validate, delete, and recreate the fixed release
 checkout for each Makefile build, then apply this series, validate the inventory,

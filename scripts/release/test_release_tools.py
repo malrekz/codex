@@ -167,6 +167,46 @@ class ReleaseToolsTest(unittest.TestCase):
         self.assertEqual(packages["alpha"]["version"], "1.2.3")
         self.assertEqual(packages["registry-package"]["version"], "9.9.9")
 
+    def test_make_verify_and_test_share_selected_base(self) -> None:
+        environment = os.environ.copy()
+        for name in (
+            "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES",
+            "RELEASE_TEST_BASE_REF", "RELEASE_PATCH_TEST_BASE_REF", "RELEASE_BASE_REF",
+        ):
+            environment.pop(name, None)
+
+        def dry_run(target: str, *assignments: str) -> str:
+            result = subprocess.run(
+                ["make", "--no-print-directory", "-n", target, *assignments],
+                cwd=ROOT,
+                env=environment,
+                check=True,
+                capture_output=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            return result.stdout
+
+        # A shallow CI checkout may have only HEAD. An explicitly pinned
+        # validation base must reach both paths, without executing a build.
+        revision = "0123456789abcdef0123456789abcdef01234567"
+        for base, assignments in (
+            ("HEAD", ()),
+            (revision, (f"RELEASE_TEST_BASE_REF={revision}",)),
+        ):
+            with self.subTest(base=base):
+                self.assertIn(
+                    f'RELEASE_PATCH_TEST_BASE_REF="{base}"', dry_run("verify", *assignments)
+                )
+                self.assertIn(f'RELEASE_BASE_REF="{base}"', dry_run("test", *assignments))
+
+        # Keep the existing explicit patch-only override available.
+        self.assertIn(
+            'RELEASE_PATCH_TEST_BASE_REF="HEAD"',
+            dry_run("verify", f"RELEASE_TEST_BASE_REF={revision}",
+                    "RELEASE_PATCH_TEST_BASE_REF=HEAD"),
+        )
+
     def test_make_compilation_backend_routing(self) -> None:
         environment = os.environ.copy()
         environment.pop("COMP", None)

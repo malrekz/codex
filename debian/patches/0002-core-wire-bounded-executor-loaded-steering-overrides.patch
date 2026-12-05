@@ -492,10 +492,9 @@ index b65792c5db..dfa876ffed 100644
  
 diff --git a/codex-rs/core/src/tools/instruction_overrides.rs b/codex-rs/core/src/tools/instruction_overrides.rs
 new file mode 100644
-index 0000000000..11254289c3
 --- /dev/null
 +++ b/codex-rs/core/src/tools/instruction_overrides.rs
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,200 @@
 +//! Text-only runtime adapters. Routing, hooks, policies, schemas and results are delegated.
 +//! Wrapping before search and Code Mode planning gives every view the same session snapshot.
 +use crate::function_tool::FunctionCallError;
@@ -601,7 +600,13 @@ index 0000000000..11254289c3
 +    // Deliberately invalidate shared spec/Code Mode caches for the few overridden tools.
 +    // The wrapped runtime may be shared by sessions with different operator text.
 +    fn immutable_spec(&self) -> Option<&Arc<ToolSpec>> { None }
-+    fn cached_code_mode_definitions(&self, _: Option<usize>) -> Option<&[codex_code_mode::ToolDefinition]> { None }
++    fn cached_code_mode_definitions(
++        &self,
++        _schema_options: codex_tools::CodeModeSchemaOptions,
++        _catalog_format: codex_code_mode::ToolCatalogFormat,
++    ) -> Option<&[codex_code_mode::ToolDefinition]> {
++        None
++    }
 +    fn wait_until_ready<'a>(&'a self, session: &'a Arc<Session>) -> Option<BoxFuture<'a, ()>> {
 +        self.inner.wait_until_ready(session)
 +    }
@@ -620,7 +625,11 @@ index 0000000000..11254289c3
 +    fn pre_tool_use_cwd(&self, invocation: &ToolInvocation) -> Result<Option<PathUri>, FunctionCallError> {
 +        self.inner.pre_tool_use_cwd(invocation)
 +    }
-+    fn with_updated_hook_input(&self, invocation: ToolInvocation, updated_input: Value) -> Result<ToolInvocation, FunctionCallError> {
++    fn with_updated_hook_input(
++        &self,
++        invocation: &ToolInvocation,
++        updated_input: Value,
++    ) -> Result<ToolPayload, FunctionCallError> {
 +        self.inner.with_updated_hook_input(invocation, updated_input)
 +    }
 +    fn create_diff_consumer(&self) -> Option<Box<dyn ToolArgumentDiffConsumer>> { self.inner.create_diff_consumer() }
