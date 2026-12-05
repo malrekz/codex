@@ -23,6 +23,10 @@ The series is applied in this order and each patch depends on the previous one:
 | `0011` | Bounds memory snapshot reads, avoids baseline I/O for unchanged files, uses crash-released locks, and makes generation recovery deterministic. |
 | `0012` | Makes UI plugin IPC frame types explicit in production, transport tests, and the plugin helper fixture. |
 | `0013` | Uses the workspace AWS-LC TLS provider for the TCP tunnel and shares the production client builder with its HTTP/2 and QUIC tests. |
+| `0014` | Completes the sample Config initializer, raises app-server and queue library recursion limits, and restricts a snapshot accessor to tests. |
+| `0015` | Typed native inference configuration, validated capacity relationships, user/managed scope, and Rust-generated schema defaults. |
+| `0016` | Resolves inference policy into the runtime Config and sample initializer, with strict-config load coverage. |
+| `0017` | Shares configured admission across sessions and detached work, with weighted FIFO fairness, reserved slots, congestion-aware opt-in priority and cancellation/stream lifecycle tests. |
 
 The protected Bazel overlay restores the release Starlark archive rule and
 hermetic `dsymutil` shim before a Bazel reconciliation. `release-bins.txt` and
@@ -30,7 +34,7 @@ hermetic `dsymutil` shim before a Bazel reconciliation. `release-bins.txt` and
 discovered non-Windows Cargo binary; only the two Windows sandbox packages are
 excluded.
 
-Patches `0007` through `0013` are applied only to the disposable patched checkout. The registry
+Patches `0007` through `0017` are applied only to the disposable patched checkout. The registry
 `allocative` 0.3.6 source emits both `Allocative for Infallible` and
 `Allocative for !` on nightly, while current Rust treats `Infallible` as the
 never type alias. The selected Buck2 revision
@@ -82,6 +86,87 @@ Rustls provider rather than the deprecated Ring provider. Native trust roots,
 certificate checks, protocol configuration, and dependency features are
 preserved. Existing HTTP/2 and QUIC tests use the shared production TLS
 client builder.
+
+## Inference scheduling and priority
+
+Configure the native tables in the base Codex home configuration
+(`$CODEX_HOME/config.toml`, normally `~/.codex/config.toml`).
+See [inference.example.toml](inference.example.toml):
+
+```toml
+[inference]
+enabled = true
+max_in_flight = 8
+reserved_interactive = 2
+background_limit = 2
+queue_limit = 128
+congestion_threshold_ms = 250
+
+[inference.adaptive_priority]
+enabled = false
+```
+
+All keys are optional. The example shows the defaults. Explicit values are
+validated before runtime startup, including capacity relationships:
+
+| Key | Valid values |
+| --- | --- |
+| `inference.enabled` | Boolean |
+| `inference.max_in_flight` | 3–128 |
+| `inference.reserved_interactive` | 1 through max_in_flight minus 1 |
+| `inference.background_limit` | 1 through unreserved capacity |
+| `inference.queue_limit` | 1–4096 per lane |
+| `inference.congestion_threshold_ms` | 1–60000 |
+| `inference.adaptive_priority.enabled` | Boolean; opt-in |
+
+Omitted reserved/background defaults shrink if the total/shared capacity
+is smaller. Invalid explicit values, invalid types, unknown keys and
+invalid capacity relationships are rejected, not silently clamped.
+
+The base user config and normal system/managed config layers own this policy.
+Project configs, profile-v2 files and ordinary session overrides cannot set
+inference policy. A thread cannot change the runtime's global capacity or opt
+into premium charges. Restart Codex to apply edits. The thread manager
+captures the validated startup policy and shares one admission domain with
+sessions, delegates and detached memory work. Multiple live managers for the
+same resolved Codex home share it within the process; independent embedded
+homes are isolated. No environment-variable configuration is used.
+
+Separate interactive, agent and background FIFO lanes use weighted admission
+(4:2:1), with reserved interactive slots and bounded background concurrency.
+Each eligible nonempty lane gets an opportunity within a cycle when existing
+requests finish or cancel. Guardian review and connection-only prewarming
+remain exempt to avoid blocking dependency-critical operations. The durable
+user-message queue is unchanged. Admission is held across HTTP/WebSocket
+fallback and released on raw terminal events, error, EOF or drop, before
+downstream settlement. Queued steering reclaims stale requests.
+
+Congestion means the shared capacity is occupied or local wait exceeds the
+configured threshold. Adaptive priority requires explicitly enabling
+`[inference.adaptive_priority]` with `enabled = true`, managed Fast Mode,
+and existing OpenAI provider/model tier support. The first eligible decision
+is pinned for the turn; unset/default tiers may then be promoted to priority,
+while explicitly selected nonstandard tiers are preserved. Detached memory
+extraction does not inherit premium tiers while scheduling is active.
+Memory consolidation retains its own configured tier. No reasoning-effort
+reduction, model substitution or provider rate-limit bypass is performed.
+The provider remains responsible for authorization, billing and scheduling;
+priority service does not guarantee faster upstream responses.
+
+Set `[inference].enabled = false` and restart to disable local admission and
+adaptive escalation. Set only `[inference.adaptive_priority].enabled = false`
+to retain local fairness without automatic premium routing.
+
+The Rust schema generator derives the tables and their scalar defaults from
+the typed runtime policy. The release build generates `config.schema.json`
+and the commented `.mcr/COMPLETED/config.toml` from the patched source.
+The Rust validation runner regenerates the disposable checkout fixture before
+running schema tests, then compares it against independent derivation.
+The authoring tree is not modified. A direct test run on a patched source
+tree that has not been through the generator still needs the schema fixture
+to be regenerated by the trusted Rust tool.
+
+## Patch application and validation
 
 The queue was refreshed for upstream mirror
 `0192da5b9ba0973d6582a93de1a396e46d449cc4` (December 4, 2026).

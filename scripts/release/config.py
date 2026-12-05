@@ -256,6 +256,13 @@ def example_value(
     if placeholder is not None:
         return json.dumps(placeholder)
 
+    # Inference policy's schema defaults are derived from the validated
+    # runtime policy. Keep the generated example safe and representative,
+    # rather than emitting false/0/minimum values for the new tables.
+    default = schema.get("default")
+    if path[:1] == ("inference",) and type(default) in (bool, int):
+        return json.dumps(default)
+
     enum_values = schema.get("enum")
     if isinstance(enum_values, list) and enum_values:
         return json.dumps(enum_values[0])

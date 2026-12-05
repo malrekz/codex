@@ -113,7 +113,7 @@ class ReleasePatchTests(unittest.TestCase):
         self.assertEqual(*results)
 
     def test_library_recursion_limit_guard_checks_patched_roots(self) -> None:
-        self.apply(self.before_patch("0010-"))
+        self.apply(self.before_patch("0014-"))
         for crate in RECURSION_LIMIT_LIBRARIES:
             relative = f"codex-rs/{crate}/src/lib.rs"
             target = self.temp / relative
@@ -184,6 +184,59 @@ class ReleasePatchTests(unittest.TestCase):
                 self.assertIn(b"tls_config_with_roots(roots)", data)
         for path, original in before.items():
             with self.subTest(unchanged_path=path):
+                self.assertEqual(self.git("show", f":{path}").stdout, original)
+
+    def test_inference_scheduler_preserves_dependencies_and_durable_queue(self) -> None:
+        patch = self.before_patch("0014-")
+        self.apply(patch)
+        sample = self.git("show", ":codex-rs/thread-manager-sample/src/main.rs").stdout
+        self.assertIn(b"instruction_overrides: Default::default(),", sample)
+        unchanged = (
+            "codex-rs/Cargo.toml",
+            "codex-rs/Cargo.lock",
+            "codex-rs/core/Cargo.toml",
+            "codex-rs/ext/queue/src/service.rs",
+        )
+        before = {path: self.git("show", f":{path}").stdout for path in unchanged}
+        for patch in self.patches[self.patches.index(patch) + 1:]:
+            self.apply(patch)
+        client = self.git("show", ":codex-rs/core/src/client.rs").stdout
+        scheduler = self.git(
+            "show", ":codex-rs/core/src/client/inference_scheduler.rs"
+        ).stdout
+        tests = self.git(
+            "show", ":codex-rs/core/src/client/inference_scheduler_tests.rs"
+        ).stdout
+        turn = self.git("show", ":codex-rs/core/src/session/turn.rs").stdout
+        self.assertIn(b"mod inference_scheduler;", client)
+        self.assertIn(b"track_provider_stream(self.stream, sampling_turn, self.admission)", client)
+        self.assertIn(b"self.admit_class(class, preemption)", client)
+        self.assertIn(b"open_model_response_with_preemption", turn)
+        config = self.git("show", ":codex-rs/config/src/inference.rs").stdout
+        config_toml = self.git("show", ":codex-rs/config/src/config_toml.rs").stdout
+        schema = self.git("show", ":codex-rs/config/src/schema.rs").stdout
+        manager = self.git("show", ":codex-rs/core/src/thread_manager.rs").stdout
+        session = self.git("show", ":codex-rs/core/src/session/session.rs").stdout
+        memory = self.git("show", ":codex-rs/memories/write/src/runtime.rs").stdout
+        sample = self.git("show", ":codex-rs/thread-manager-sample/src/main.rs").stdout
+        self.assertIn(b"pub inference: Option<crate::inference::InferenceToml>", config_toml)
+        self.assertIn(b"pub adaptive_priority: Option<AdaptivePriorityToml>", config)
+        self.assertIn(b"add_inference_defaults(&mut schema)", schema)
+        self.assertIn(b"config.inference,", manager)
+        self.assertIn(b"InferenceScheduler::for_home", manager)
+        self.assertIn(b"get::<crate::client::InferenceScheduler>()", session)
+        self.assertIn(b"configure_model_client_inference(model_client)", memory)
+        self.assertIn(b"inference: bootstrap.config_toml.resolve_inference()?", sample)
+        self.assertIn(b"config.adaptive_priority_enabled()", scheduler)
+        self.assertNotIn(b"std::env::", scheduler)
+        self.assertNotIn(b"CODEX_INFERENCE_", scheduler)
+        self.assertNotIn(b"CODEX_ADAPTIVE_PRIORITY", scheduler)
+        self.assertIn(b"same_home_shares_one_startup_policy", tests)
+        self.assertIn(b"default_policy_never_escalates_to_premium", tests)
+        self.assertIn(b"weighted_fifo_admits_each_eligible_lane", tests)
+        self.assertIn(b"provider_stream_releases_admission", tests)
+        for path, original in before.items():
+            with self.subTest(path=path):
                 self.assertEqual(self.git("show", f":{path}").stdout, original)
 
     def test_prompt_rebase_preserves_every_existing_slash_command(self) -> None:

@@ -1,0 +1,13 @@
+# Copy the desired tables to the base Codex home config.toml.
+# All keys are optional; restart Codex after changing the policy.
+[inference]
+enabled = true
+max_in_flight = 8
+reserved_interactive = 2
+background_limit = 2
+queue_limit = 128
+congestion_threshold_ms = 250
+
+[inference.adaptive_priority]
+# Enable explicitly only when premium routing and its possible cost are wanted.
+enabled = false

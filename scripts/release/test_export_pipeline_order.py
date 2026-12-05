@@ -45,6 +45,15 @@ class ExportPipelineOrderTests(unittest.TestCase):
         self.assertIn('--output-file "${COMPLETED_DIR}/config.toml"', main[config:])
         self.assertIn('require_release_authoring_root', main[:main.index('reset')])
 
+    def test_rust_validation_generates_fixture_before_schema_tests(self) -> None:
+        script = (ROOT / "scripts/release/validate-rust.sh").read_text(encoding="utf-8")
+        generation = script.index('-- --out "${REPO_ROOT}/codex-rs/core/config.schema.json"')
+        tests = script.index('"${cargo_cmd[@]}" test --target')
+        comparison = script.index('python3 - core/config.schema.json "${schema}"')
+        self.assertLess(generation, tests)
+        self.assertLess(tests, comparison)
+        self.assertLess(script.index('require_release_detached_root'), generation)
+
     def test_fake_pipeline_records_export_before_contracts_schema_and_compilers(self) -> None:
         events: list[str] = []
 

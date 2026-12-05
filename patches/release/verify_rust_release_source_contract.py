@@ -18,6 +18,8 @@ RECURSION_LIMIT_LIBRARIES = {
     "core": 512,
     "memories/write": 256,
     "ext/mcp": 256,
+    "app-server": 512,
+    "ext/queue": 256,
 }
 MEMORY_WRITE_MANIFEST = Path("codex-rs/memories/write/Cargo.toml")
 
