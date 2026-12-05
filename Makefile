@@ -133,7 +133,8 @@ test:
 		CARGO_BUILD_JOBS="$(RELEASE_CARGO_JOBS)" \
 		CI_TEST_BOOTSTRAP_COMMAND="$${CI_TEST_BOOTSTRAP_COMMAND:-$(TEST_BOOTSTRAP_COMMAND)}" \
 		"$(RECONCILED_WORKTREE_RUNNER)" \
-		bash -c 'cd codex-rs && bash -c "$$CI_TEST_BOOTSTRAP_COMMAND" && just test -p $(RUST_PACKAGE)'
+		bash -c 'python3 scripts/release/refresh_app_server_schema.py --repo-root "$PWD" --target "$1" --jobs "$2" && cd codex-rs && bash -c "$CI_TEST_BOOTSTRAP_COMMAND" && just test -p $(RUST_PACKAGE)' \
+		bash "$(RELEASE_TARGET)" "$(RELEASE_CARGO_JOBS)"
 
 build:
 	"$(RELEASE_BUILD_SCRIPT)" $(RELEASE_BUILD_ARGS)

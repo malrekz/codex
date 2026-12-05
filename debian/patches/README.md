@@ -27,6 +27,10 @@ The series is applied in this order and each patch depends on the previous one:
 | `0015` | Typed native inference configuration, validated capacity relationships, user/managed scope, and Rust-generated schema defaults. |
 | `0016` | Resolves inference policy into the runtime Config and sample initializer, with strict-config load coverage. |
 | `0017` | Shares configured admission across sessions and detached work, with weighted FIFO fairness, reserved slots, congestion-aware opt-in priority and cancellation/stream lifecycle tests. |
+| `0018` | Creates project goal files through a bounded, exclusive host RPC; Unix staged publication and file/directory synchronization, Windows exclusive creation with file flush, and bounded picker reads. |
+| `0019` | Shares bounded, no-follow reads, safe directory creation, exclusive creation and file-only removal across the goal and prompt pickers. |
+| `0020` | Bounds host directory enumeration to 512 entries using Unix descriptors and Windows directory handles; rejects oversized listings before returning results. |
+| `0021` | Opens picker action menus without filesystem I/O, retains compact validated summaries, and isolates unavailable files. |
 
 The protected Bazel overlay restores the release Starlark archive rule and
 hermetic `dsymutil` shim before a Bazel reconciliation. `release-bins.txt` and
@@ -34,7 +38,7 @@ hermetic `dsymutil` shim before a Bazel reconciliation. `release-bins.txt` and
 discovered non-Windows Cargo binary; only the two Windows sandbox packages are
 excluded.
 
-Patches `0007` through `0017` are applied only to the disposable patched checkout. The registry
+Patches `0007` through `0021` are applied only to the disposable patched checkout. The registry
 `allocative` 0.3.6 source emits both `Allocative for Infallible` and
 `Allocative for !` on nightly, while current Rust treats `Infallible` as the
 never type alias. The selected Buck2 revision
@@ -318,6 +322,60 @@ is build/audit output and is never read by runtime Codex.
 
 ## Memory and goal storage
 
+Patch `0018` retains the seven goal picker actions and Markdown format. New
+goals use `fs/createFile` rather than the overwrite-capable `fs/writeFile`.
+The app-server local host filesystem is the only supported backend; an older
+remote app-server or an unsupported backend must return an error, never fall
+back to replacement. The parent must already exist and paths containing
+symlinks/reparse points are rejected. Unix publishes fully written files with
+no-replace hard links, synchronizes the file and containing directory, and
+ignores only reserved UUID-shaped staging names when listing goals. Filesystems
+without hard-link support fail rather than weaken the guarantees. Windows uses
+exclusive creation, denies sharing during write/flush, and removes an incomplete
+file by handle on ordinary I/O failure; it does not promise atomic visibility
+after an abrupt power loss. Creation counts directory entries without decoding
+every stored goal. The entry-count preflight is not a transactional quota.
+
+Patch `0019` extends the same create-only operation to saved prompts under
+`$CODEX_HOME/.prompt/<project>/`. The two pickers share a 1 MiB decoded-file
+limit, enforced against the opened regular file both before allocation and
+during reading, plus no-follow directory creation and nonrecursive file-only
+removal. Goal metadata must match the current project. Existing general
+filesystem RPCs retain their original semantics for attachments, feedback,
+and unrelated consumers.
+
+Patch `0020` adds `fs/listBoundedDirectory`, limiting examined entries to
+512 on the host. Unix enumerates opened directory descriptors; Windows
+uses no-reparse directory handles and fixed-size record buffers. Non-Unicode
+names are counted but not lossily converted into actionable filenames.
+Listing fails rather than returning a partial result when the limit is
+exceeded. Older app-servers must support all five persistent storage RPCs;
+the TUI does not fall back to permissive filesystem operations. The
+creation capacity check is still a preflight, not a transactional quota.
+The Unix deletion primitive does not provide an identity compare-and-delete
+operation for a racing replacement, but it never follows a symlink target
+or recursively removes a directory.
+
+Patch `0021` makes the top-level `/goal` and `/prompt` menus independent
+of saved-file I/O; the available-count labels are removed from those menus.
+Select/Delete enumerate and validate saved files one at a time, retaining
+only display summaries rather than instruction/prompt bodies. Invalid,
+unreadable, or non-regular Markdown entries are displayed as unavailable,
+without disabling the remaining entries. Unrelated non-Markdown entries are
+not shown but still count toward the host directory limit. Selection
+re-reads and validates the current file, not stale cached contents.
+
+Cargo release builds, `make test`, and `scripts/release/validate-rust.sh` now run
+`scripts/release/refresh_app_server_schema.py` in the detached checkout before
+compiling protocol consumers. The helper uses the pinned Rust launcher and the
+upstream schema-writer test for stable and experimental modes, honors the
+configured Cargo compiler job limit, stages both exports before installation,
+and preserves unchanged file timestamps within the reconciled checkout. The
+Bazel overlay follows the mirror's on-demand schema generator and embeds the
+cacheable generated bundles. The validation script additionally runs protocol
+fixture comparisons and targeted filesystem and app-server RPC regressions.
+Generated artifacts remain unmodified in the authoring checkout.
+
 Memory roots remain user-content directories. Patch `0003` removes the memory
 subsystem’s Git baseline repository, Git objects, Git commands, submodules, and
 automatic `.git` creation. `codex-rs/memories/write/src/snapshot_store.rs`
@@ -333,7 +391,8 @@ Patch `0004` stores Markdown goals below
 `$CODEX_HOME/.goals/<canonical-project>/`. The project name is derived from the
 canonical current root; goal files carry bounded JSON metadata in a Markdown
 comment and preserve the instruction body. Directory entries are revalidated
-through `FsReadDirectory`, `FsGetMetadata`, and `FsReadFile` before read/delete.
+through the directory listing and the bounded/no-follow storage RPCs before
+read/delete.
 The bare `/goal` composer offers exactly `New goal`, `Select goal`, `Delete goal`,
 `Resume recent goal`, `Edit recent goal`, `Save recent goal`, and `Clear recent
 goal`. Existing `/goal <instructions>`, `/goal resume`, `/goal clear`, pause,

@@ -2949,6 +2949,54 @@
       "notes": "Registered by the static model-facing surface scanner."
     },
     {
+      "target": "registered/const/handlers_mod__LEGACY_ENVIRONMENT_ID_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/tools/handlers/mod.rs",
+      "symbol": "LEGACY_ENVIRONMENT_ID_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_tools_handlers_mod_rs_legacy_environment_id_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/handlers_mod__LEGACY_ENVIRONMENT_ID_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/tools/handlers/mod.rs",
+        "byte_length": 24709
+      },
+      "notes": "Model-facing environment_id parameter description; preserve the upstream tool schema and do not expose an override for this parameter."
+    },
+    {
+      "target": "registered/const/handlers_mod__ENVIRONMENT_ID_DESCRIPTION.md",
+      "kind": "const",
+      "config_bindings": [],
+      "source": "codex-rs/core/src/tools/handlers/mod.rs",
+      "symbol": "ENVIRONMENT_ID_DESCRIPTION",
+      "canonical_selector": "instructions.registered.codex_rs_core_src_tools_handlers_mod_rs_environment_id_description",
+      "aliases": [],
+      "actual_config_key": null,
+      "binding_kind": null,
+      "source_kind": "embedded_const",
+      "role": "static",
+      "override_permission": "registry_only",
+      "export_policy": "source_reference_only",
+      "destination": "registered/const/handlers_mod__ENVIRONMENT_ID_DESCRIPTION.md",
+      "operator_authored": false,
+      "placeholder": false,
+      "exclusion_reason": null,
+      "source_identity": {
+        "path": "codex-rs/core/src/tools/handlers/mod.rs",
+        "byte_length": 24709
+      },
+      "notes": "Model-facing environment_id parameter description; preserve the upstream tool schema and do not expose an override for this parameter."
+    },
+    {
       "target": "registered/const/wait_for_environment__DEFAULT_ENVIRONMENT_ID_DESCRIPTION.md",
       "kind": "const",
       "config_bindings": [],
@@ -4263,6 +4311,11 @@
       "pattern": "codex-rs/core/src/realtime_conversation.rs",
       "symbol": "HISTORY_RECOVERY_MESSAGE",
       "reason": "Realtime lifecycle error/status text delivered as a protocol event; it is not model-facing instruction content."
+    },
+    {
+      "pattern": "codex-rs/guardian-context/src/preparation/transcript.rs",
+      "symbol": "TRANSCRIPT_MESSAGE",
+      "reason": "TruncationObservation component identifier used for transcript omission accounting; not model-facing instruction text."
     }
   ]
 }

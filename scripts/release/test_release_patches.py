@@ -113,6 +113,90 @@ class ReleasePatchTests(unittest.TestCase):
                 self.assertEqual(self.git("write-tree").stdout, base)
         self.assertEqual(*results)
 
+    def test_persistent_storage_uses_bounded_exclusive_host_rpc(self) -> None:
+        self.apply(self.before_patch("0021-"))
+
+        def source(path: str) -> bytes:
+            return self.git("show", f":codex-rs/{path}").stdout
+
+        common = source("app-server-protocol/src/protocol/common.rs")
+        dispatcher = source("app-server/src/message_processor.rs")
+        session = source("tui/src/app_server_session/fs.rs")
+        for variant, method in (
+            ("FsCreateFile", "fs/createFile"),
+            ("FsReadBoundedFile", "fs/readBoundedFile"),
+            ("FsEnsureDirectory", "fs/ensureDirectory"),
+            ("FsRemoveFile", "fs/removeFile"),
+            ("FsListBoundedDirectory", "fs/listBoundedDirectory"),
+        ):
+            with self.subTest(method=method):
+                self.assertIn(f'{variant} => "{method}"'.encode(), common)
+                self.assertIn(f"ClientRequest::{variant} {{ params, .. }}".encode(), dispatcher)
+                self.assertIn(f"ClientRequest::{variant} {{".encode(), session)
+
+        for module in ("project_goals.rs", "prompt_files.rs"):
+            content = source(f"tui/src/{module}")
+            for required in (
+                b".fs_create_file_exclusive_path(",
+                b".fs_read_bounded_file_path(",
+                b".fs_ensure_directory_path(",
+                b".fs_remove_file_path(",
+                b".fs_list_bounded_directory_path(",
+            ):
+                self.assertIn(required, content, module)
+            for unsafe_fallback in (
+                b".fs_write_file_path(",
+                b".fs_read_file_path(",
+                b".fs_create_directory_all_path(",
+                b".fs_remove_path(",
+                b".fs_read_directory_path(",
+                b".fs_get_metadata_path(",
+            ):
+                self.assertNotIn(unsafe_fallback, content, module)
+        read = source("exec-server/src/local_file_system_read.rs")
+        self.assertIn(b"file.take(max_bytes + 1)", read)
+        self.assertIn(b"if metadata.len() > max_bytes", read)
+        self.assertIn(b"if bytes.len() as u64 > max_bytes", read)
+        unix = source("exec-server/src/no_follow/unix.rs")
+        remove = unix.split(b"pub(super) async fn remove_file(", 1)[1].split(
+            b"pub(super) async fn remove(", 1
+        )[0]
+        self.assertIn(b"AtFlags::SYMLINK_NOFOLLOW", remove)
+        self.assertIn(b"unlinkat(&directory, &leaf, AtFlags::empty())", remove)
+        self.assertNotIn(b"AtFlags::REMOVEDIR", remove)
+        self.assertNotIn(b"fn fs_get_metadata_path(", session)
+        self.assertNotIn(b"fn fs_read_directory_path(", session)
+
+        protocol = source("app-server-protocol/src/protocol/v2/fs.rs")
+        self.assertIn(b"MAX_PERSISTENT_DIRECTORY_ENTRIES: usize = 512", protocol)
+        self.assertIn(b"pub entry_count: u32", protocol)
+        no_follow = source("exec-server/src/no_follow/mod.rs")
+        self.assertIn(b"if self.count >= self.max_entries", no_follow)
+        self.assertIn(b"_cancel_on_drop = cancelled.clone().drop_guard()", no_follow)
+        self.assertIn(b"rustix::fs::Dir::new(fd)", unix)
+        windows = source("exec-server/src/no_follow/windows.rs")
+        self.assertIn(b"FileFullDirectoryInfo", windows)
+        self.assertIn(b"fn append_directory_batch(", windows)
+        for module, name, menu in (
+            ("project_goals.rs", "ProjectGoalSummary", "goal"),
+            ("prompt_files.rs", "ProjectPromptSummary", "prompt"),
+        ):
+            content = source(f"tui/src/{module}")
+            summary = content.split(f"struct {name} {{".encode(), 1)[1].split(b"}", 1)[0]
+            self.assertNotIn(b"instructions:", summary)
+            self.assertNotIn(b"content:", summary)
+            self.assertIn(b"disabled_reason:", summary)
+            self.assertIn(f"Result<Vec<{name}>>".encode(), content)
+            action_module = "thread_goal_actions.rs" if menu == "goal" else "prompt_actions.rs"
+            open_name = "open_thread_goal_menu" if menu == "goal" else "open_project_prompt_menu"
+            action = source(f"tui/src/app/{action_module}")
+            opening = action.split(f"fn {open_name}(".encode(), 1)[1].split(
+                b"pub(super) async fn handle_project_", 1
+            )[0]
+            self.assertNotIn(b".await", opening)
+            self.assertNotIn(b"list_server_", opening)
+            self.assertNotIn(b".file_system()", opening)
+
     def test_library_recursion_limit_guard_checks_patched_roots(self) -> None:
         self.apply(self.before_patch("0014-"))
         for crate in RECURSION_LIMIT_LIBRARIES:

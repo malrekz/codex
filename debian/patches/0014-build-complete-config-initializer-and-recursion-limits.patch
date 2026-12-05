@@ -63,3 +63,32 @@ diff --git a/codex-rs/agent-message-board-host/src/lib.rs b/codex-rs/agent-messa
  #![deny(clippy::print_stdout, clippy::print_stderr)]
  
  use chrono::DateTime;
+diff --git a/codex-rs/exec/src/lib.rs b/codex-rs/exec/src/lib.rs
+--- a/codex-rs/exec/src/lib.rs
++++ b/codex-rs/exec/src/lib.rs
+@@ -4,5 +4,5 @@
+ // For both modes, any other output must be written to stderr.
+-#![recursion_limit = "256"]
++#![recursion_limit = "512"]
+ #![deny(clippy::print_stdout)]
+ 
+ mod approval_warning;
+diff --git a/codex-rs/exec-server-cli/src/lib.rs b/codex-rs/exec-server-cli/src/lib.rs
+--- a/codex-rs/exec-server-cli/src/lib.rs
++++ b/codex-rs/exec-server-cli/src/lib.rs
+@@ -2,4 +2,6 @@
+ //! Internal sandbox and filesystem re-exec modes always dispatch before argument parsing.
+ 
++#![recursion_limit = "256"]
++
+ use clap::CommandFactory;
+ use clap::Parser;
+diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
+--- a/codex-rs/tui/src/lib.rs
++++ b/codex-rs/tui/src/lib.rs
+@@ -3,4 +3,4 @@
+ // alternate‑screen mode starts; that file opts‑out locally via `allow`.
+-#![recursion_limit = "256"]
++#![recursion_limit = "512"]
+ #![deny(clippy::print_stdout, clippy::print_stderr)]
+ #![deny(clippy::disallowed_methods)]

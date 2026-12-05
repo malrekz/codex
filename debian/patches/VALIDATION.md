@@ -235,3 +235,64 @@ the complete rustc/sccache invocation, so the precise origin of that nonfatal
 warning cannot be verified; sccache and optimization settings are preserved.
 Full Rust compilation, full-tree Git-index validation and regression test
 execution remain target-host obligations.
+
+## Continuation: shared persistent goal and prompt storage
+
+Authored task baseline: `251c1188a1dc1ff31fafce38929ac2852f9fa857`.
+Upstream mirror: `0192da5b9ba0973d6582a93de1a396e46d449cc4`.
+Patch 0019 applies the exclusive creation operation from 0018 to prompts as
+well as goals and adds explicit bounded-read, no-follow directory creation,
+and file-only deletion RPCs. The existing general filesystem operations are
+preserved. Exact forward and reverse hunk contexts were checked for all
+14 sections at both source revisions after the preceding owning patches.
+The schema staging validator requires all four storage RPCs and both schema
+bundles. The release Rust validator selects the new RPC regression and the
+existing bounded-reader tests; the disposable-index regression protects
+picker routing and nonrecursive removal. These are added tests, not executed
+results. Full Git apply, Rust compilation, protocol schema generation,
+Cargo/Bazel builds, and runtime tests remain target-host obligations.
+
+## Continuation: bounded directory enumeration and lightweight pickers
+
+Authored task baseline: `251c1188a1dc1ff31fafce38929ac2852f9fa857`.
+Upstream mirror: `0192da5b9ba0973d6582a93de1a396e46d449cc4`.
+Patch 0020 adds the fifth storage RPC, a bounded no-follow directory listing.
+Patch 0021 uses compact summaries and defers saved-file I/O until selection
+or deletion is requested. Top-level available-count labels are intentionally
+removed. Malformed files are isolated as disabled rows. The strict patch
+integration suite now checks all five RPC routes, the host limit, and the
+absence of full bodies in picker summaries. Added RPC tests cover the exact
+512-entry boundary and overflow, non-Unicode names on Linux, and no-follow
+symlink behavior; Windows-specific tests cover record parsing and reparse
+classification. The Rust validator includes the new RPC regression.
+Exact forward and reverse contexts were checked for all 14 sections of
+0020 and all eight sections of 0021 against both source revisions after
+preceding patches. This is source-level validation, not an executed build.
+The Windows tests require a Windows runner; full Git apply, Rust compilation,
+protocol generation, Cargo/Bazel builds, and regression execution remain
+pending. No measured latency or memory benchmark is claimed.
+
+## December 5, 2026: promoted upstream instruction inventory
+
+Promoted main: `215ca1298b2b24b1af8f6c575efe9dabc1853a48`.
+The supplied fails log confirms all 17 locally selected patches applied and
+instruction generator validation passed; the surface scanner then rejected
+two environment-ID parameter descriptions and one transcript component ID.
+Rust compilation had not begun. The promoted codex-rs tree ID matches the
+previously pinned upstream mirror `0192da5b9ba0973d6582a93de1a396e46d449cc4`.
+The work branch's original task baseline is retained. The immutable promotion
+and work diffs have no overlapping changed paths.
+
+The two real model-facing parameter descriptions are registered static,
+source-backed constants with no override binding. TRANSCRIPT_MESSAGE is
+classified only at its source path and symbol as truncation metadata. No
+scanner rules or release gate have been weakened. Packaging verification runs
+the fixture regressions; full-source scanning remains in the patched checkout.
+
+An isolated Python reproduction using the unchanged scanner (SHA-256
+verified against GitLab), exact upstream declaration fixtures and the relevant
+registry entries reproduced the three original findings, passed with the
+corrected inventory, and continued to reject a neighboring unregistered
+constant. The fixture did not use the report writer or a complete checkout.
+The full inventory, full Git patch integration, Rust compilation, generated
+schema artifacts, and release build remain to be verified on the target host.

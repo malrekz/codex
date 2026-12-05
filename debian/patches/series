@@ -15,3 +15,7 @@
 0015-config-add-native-inference-policy.patch
 0016-core-resolve-inference-policy-from-config.patch
 0017-core-schedule-inference-with-configured-priority.patch
+0018-goals-create-files-exclusively-and-durably.patch
+0019-tui-share-bounded-no-follow-goal-and-prompt-storage.patch
+0020-fs-bound-persistent-directory-enumeration.patch
+0021-tui-load-picker-bodies-only-on-selection.patch
