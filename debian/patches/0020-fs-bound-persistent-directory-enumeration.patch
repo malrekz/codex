@@ -1,0 +1,668 @@
+diff --git a/codex-rs/app-server-protocol/src/protocol/v2/fs.rs b/codex-rs/app-server-protocol/src/protocol/v2/fs.rs
+--- a/codex-rs/app-server-protocol/src/protocol/v2/fs.rs
++++ b/codex-rs/app-server-protocol/src/protocol/v2/fs.rs
+@@ -129,6 +129,28 @@
+ #[ts(export_to = "v2/")]
+ pub struct FsRemoveFileResponse {}
+ 
++/// Maximum number of entries examined by the bounded storage listing RPC.
++pub const MAX_PERSISTENT_DIRECTORY_ENTRIES: usize = 512;
++
++/// Enumerate direct children through an opened, non-symlink host directory.
++/// Exceeding the entry limit fails the request rather than returning a partial list.
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct FsListBoundedDirectoryParams {
++    pub path: AbsolutePathBuf,
++}
++
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct FsListBoundedDirectoryResponse {
++    /// Count of all examined children, including non-Unicode names not returned.
++    pub entry_count: u32,
++    /// Names that can be represented without lossy conversion; links are not followed.
++    pub entries: Vec<FsReadDirectoryEntry>,
++}
++
+ /// Create a directory on the host filesystem.
+ #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+ #[serde(rename_all = "camelCase")]
+diff --git a/codex-rs/app-server-protocol/src/protocol/common.rs b/codex-rs/app-server-protocol/src/protocol/common.rs
+--- a/codex-rs/app-server-protocol/src/protocol/common.rs
++++ b/codex-rs/app-server-protocol/src/protocol/common.rs
+@@ -1102,6 +1102,11 @@
+         serialization: None,
+         response: v2::FsReadBoundedFileResponse,
+     },
++    FsListBoundedDirectory => "fs/listBoundedDirectory" {
++        params: v2::FsListBoundedDirectoryParams,
++        serialization: None,
++        response: v2::FsListBoundedDirectoryResponse,
++    },
+     FsEnsureDirectory => "fs/ensureDirectory" {
+         params: v2::FsEnsureDirectoryParams,
+         serialization: None,
+diff --git a/codex-rs/app-server/src/request_processors/fs_processor.rs b/codex-rs/app-server/src/request_processors/fs_processor.rs
+--- a/codex-rs/app-server/src/request_processors/fs_processor.rs
++++ b/codex-rs/app-server/src/request_processors/fs_processor.rs
+@@ -131,6 +131,29 @@
+         })
+     }
+ 
++    pub(crate) async fn list_bounded_directory(
++        &self,
++        params: codex_app_server_protocol::FsListBoundedDirectoryParams,
++    ) -> Result<codex_app_server_protocol::FsListBoundedDirectoryResponse, JSONRPCErrorError> {
++        let path = PathUri::from_abs_path(&params.path);
++        let (entry_count, entries) = self.file_system()?
++            .list_host_directory_bounded(
++                &path,
++                codex_app_server_protocol::MAX_PERSISTENT_DIRECTORY_ENTRIES,
++            )
++            .await
++            .map_err(map_fs_error)?;
++        Ok(codex_app_server_protocol::FsListBoundedDirectoryResponse {
++            entry_count: u32::try_from(entry_count)
++                .map_err(|_| internal_error("directory entry count overflow"))?,
++            entries: entries.into_iter().map(|entry| FsReadDirectoryEntry {
++                file_name: entry.file_name,
++                is_directory: entry.is_directory,
++                is_file: entry.is_file,
++            }).collect(),
++        })
++    }
++
+     pub(crate) async fn ensure_directory(
+         &self,
+         params: codex_app_server_protocol::FsEnsureDirectoryParams,
+diff --git a/codex-rs/app-server/src/message_processor.rs b/codex-rs/app-server/src/message_processor.rs
+--- a/codex-rs/app-server/src/message_processor.rs
++++ b/codex-rs/app-server/src/message_processor.rs
+@@ -1391,6 +1391,11 @@
+                 .read_bounded_file(params)
+                 .await
+                 .map(|response| Some(response.into())),
++            ClientRequest::FsListBoundedDirectory { params, .. } => self
++                .fs_processor
++                .list_bounded_directory(params)
++                .await
++                .map(|response| Some(response.into())),
+             ClientRequest::FsEnsureDirectory { params, .. } => self
+                 .fs_processor
+                 .ensure_directory(params)
+diff --git a/codex-rs/file-system/src/lib.rs b/codex-rs/file-system/src/lib.rs
+--- a/codex-rs/file-system/src/lib.rs
++++ b/codex-rs/file-system/src/lib.rs
+@@ -738,6 +738,21 @@
+         })
+     }
+ 
++    /// Enumerate a bounded host directory without following any path component.
++    /// The count includes non-Unicode entries omitted from the returned names.
++    fn list_host_directory_bounded<'a>(
++        &'a self,
++        _path: &'a PathUri,
++        _max_entries: usize,
++    ) -> ExecutorFileSystemFuture<'a, (usize, Vec<ReadDirectoryEntry>)> {
++        Box::pin(async {
++            Err(io::Error::new(
++                io::ErrorKind::Unsupported,
++                "bounded host directory listing is not supported by this filesystem",
++            ))
++        })
++    }
++
+     /// Remove one regular host file, never a directory tree.
+     fn remove_host_file<'a>(
+         &'a self,
+diff --git a/codex-rs/exec-server/src/local_file_system.rs b/codex-rs/exec-server/src/local_file_system.rs
+--- a/codex-rs/exec-server/src/local_file_system.rs
++++ b/codex-rs/exec-server/src/local_file_system.rs
+@@ -351,6 +351,17 @@
+         })
+     }
+ 
++    fn list_host_directory_bounded<'a>(
++        &'a self,
++        path: &'a PathUri,
++        max_entries: usize,
++    ) -> ExecutorFileSystemFuture<'a, (usize, Vec<ReadDirectoryEntry>)> {
++        Box::pin(async move {
++            let path = path.to_abs_path()?;
++            no_follow::list_directory_bounded(path.as_path(), max_entries).await
++        })
++    }
++
+     fn remove_host_file<'a>(
+         &'a self,
+         path: &'a PathUri,
+diff --git a/codex-rs/exec-server/src/no_follow/mod.rs b/codex-rs/exec-server/src/no_follow/mod.rs
+--- a/codex-rs/exec-server/src/no_follow/mod.rs
++++ b/codex-rs/exec-server/src/no_follow/mod.rs
+@@ -132,6 +132,65 @@
+     imp::create_directory(path.to_path_buf(), recursive).await
+ }
+ 
++/// Owns the enumeration count independently of representable names.
++struct BoundedDirectoryEntries {
++    count: usize,
++    max_entries: usize,
++    entries: Vec<crate::ReadDirectoryEntry>,
++}
++
++impl BoundedDirectoryEntries {
++    fn new(max_entries: usize) -> Self {
++        Self {
++            count: 0,
++            max_entries,
++            entries: Vec::new(),
++        }
++    }
++
++    fn count_entry(&mut self, cancelled: &tokio_util::sync::CancellationToken) -> io::Result<()> {
++        if cancelled.is_cancelled() {
++            return Err(io::Error::other("directory listing cancelled"));
++        }
++        if self.count >= self.max_entries {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidInput,
++                format!("persistent directory exceeds the {}-entry limit", self.max_entries),
++            ));
++        }
++        self.count += 1;
++        Ok(())
++    }
++
++    fn push(&mut self, file_name: String, is_directory: bool, is_file: bool) {
++        self.entries.push(crate::ReadDirectoryEntry {
++            file_name,
++            is_directory,
++            is_file,
++        });
++    }
++
++    fn finish(self) -> (usize, Vec<crate::ReadDirectoryEntry>) {
++        (self.count, self.entries)
++    }
++}
++
++pub(crate) async fn list_directory_bounded(
++    path: &Path,
++    max_entries: usize,
++) -> io::Result<(usize, Vec<crate::ReadDirectoryEntry>)> {
++    let path = path.to_path_buf();
++    let cancelled = tokio_util::sync::CancellationToken::new();
++    let _cancel_on_drop = cancelled.clone().drop_guard();
++    tokio::task::spawn_blocking(move || {
++        let mut listing = BoundedDirectoryEntries::new(max_entries);
++        imp::list_directory_sync(&path, &mut listing, &cancelled)?;
++        Ok(listing.finish())
++    })
++    .await
++    .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
++}
++
+ pub(crate) async fn remove_file(path: &Path) -> io::Result<()> {
+     imp::remove_file(path.to_path_buf()).await
+ }
+diff --git a/codex-rs/exec-server/src/no_follow/unix.rs b/codex-rs/exec-server/src/no_follow/unix.rs
+--- a/codex-rs/exec-server/src/no_follow/unix.rs
++++ b/codex-rs/exec-server/src/no_follow/unix.rs
+@@ -455,6 +455,48 @@
+     .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
+ }
+ 
++/// Enumerate an opened directory, never a separately resolved pathname.
++pub(super) fn list_directory_sync(
++    path: &Path,
++    listing: &mut super::BoundedDirectoryEntries,
++    cancelled: &tokio_util::sync::CancellationToken,
++) -> io::Result<()> {
++    let mut directory = root()?;
++    for component in components(path)? {
++        directory = open_directory(&directory, &component)?;
++    }
++    // Traversal descriptors may be O_PATH and cannot be enumerated directly.
++    let fd = openat(
++        &directory,
++        ".",
++        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
++        Mode::empty(),
++    )?;
++    let mut entries = rustix::fs::Dir::new(fd)?;
++    while let Some(entry) = entries.read() {
++        let entry = entry?;
++        let name = entry.file_name();
++        if matches!(name.to_bytes(), b"." | b"..") {
++            continue;
++        }
++        listing.count_entry(cancelled)?;
++        let Ok(name_utf8) = name.to_str() else {
++            // Do not turn invalid UTF-8 into another entry's valid filename.
++            continue;
++        };
++        let mut kind = entry.file_type();
++        if kind == rustix::fs::FileType::Unknown {
++            kind = match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
++                Ok(metadata) => rustix::fs::FileType::from_raw_mode(metadata.st_mode),
++                Err(error) if error == rustix::io::Errno::NOENT => continue,
++                Err(error) => return Err(error.into()),
++            };
++        }
++        listing.push(name_utf8.to_owned(), kind.is_dir(), kind.is_file());
++    }
++    Ok(())
++}
++
+ pub(super) async fn remove_file(path: PathBuf) -> io::Result<()> {
+     tokio::task::spawn_blocking(move || {
+         let (directory, leaf) = parent(&path)?;
+diff --git a/codex-rs/exec-server/src/no_follow/windows.rs b/codex-rs/exec-server/src/no_follow/windows.rs
+--- a/codex-rs/exec-server/src/no_follow/windows.rs
++++ b/codex-rs/exec-server/src/no_follow/windows.rs
+@@ -521,6 +521,104 @@
+         .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
+ }
+ 
++/// Enumerate a no-reparse directory handle in fixed-size batches.
++pub(super) fn list_directory_sync(
++    path: &Path,
++    listing: &mut super::BoundedDirectoryEntries,
++    cancelled: &tokio_util::sync::CancellationToken,
++) -> io::Result<()> {
++    use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
++    use windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
++    use windows_sys::Win32::Storage::FileSystem::FileFullDirectoryInfo;
++
++    let handle = open_handle(
++        path,
++        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
++        FILE_OPEN,
++        FILE_DIRECTORY_FILE,
++    )?;
++    // FILE_FULL_DIR_INFO records require eight-byte alignment.
++    #[repr(align(8))]
++    struct DirectoryBuffer([u8; 16 * 1024]);
++    let mut buffer = DirectoryBuffer([0; 16 * 1024]);
++    loop {
++        if cancelled.is_cancelled() {
++            return Err(io::Error::other("directory listing cancelled"));
++        }
++        buffer.0.fill(0);
++        // SAFETY: the live directory handle is opened without reparse traversal;
++        // the aligned buffer is initialized, writable, and valid for this call.
++        let result = unsafe {
++            GetFileInformationByHandleEx(
++                handle.as_raw_handle(),
++                FileFullDirectoryInfo,
++                buffer.0.as_mut_ptr().cast(),
++                buffer.0.len() as u32,
++            )
++        };
++        if result == 0 {
++            let error = io::Error::last_os_error();
++            if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
++                return Ok(());
++            }
++            return Err(error);
++        }
++        append_directory_batch(&buffer.0, listing, cancelled)?;
++    }
++}
++
++fn append_directory_batch(
++    mut records: &[u8],
++    listing: &mut super::BoundedDirectoryEntries,
++    cancelled: &tokio_util::sync::CancellationToken,
++) -> io::Result<()> {
++    use std::mem::offset_of;
++    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DEVICE;
++    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
++    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
++    use windows_sys::Win32::Storage::FileSystem::FILE_FULL_DIR_INFO;
++
++    const HEADER: usize = offset_of!(FILE_FULL_DIR_INFO, FileName);
++    fn invalid_record() -> io::Error {
++        io::Error::new(io::ErrorKind::InvalidData, "invalid directory enumeration record")
++    }
++    fn field(record: &[u8], offset: usize) -> u32 {
++        // All field offsets precede FileName; the fixed header was checked first.
++        u32::from_ne_bytes(record[offset..offset + 4].try_into().expect("u32 directory field"))
++    }
++    loop {
++        if records.len() < HEADER {
++            return Err(invalid_record());
++        }
++        let next = field(records, offset_of!(FILE_FULL_DIR_INFO, NextEntryOffset)) as usize;
++        let length = field(records, offset_of!(FILE_FULL_DIR_INFO, FileNameLength)) as usize;
++        let attributes = field(records, offset_of!(FILE_FULL_DIR_INFO, FileAttributes));
++        let end = HEADER.checked_add(length).ok_or_else(invalid_record)?;
++        if length == 0 || length % 2 != 0 || end > records.len()
++            || (next != 0 && (next % 8 != 0 || next < end || next > records.len()))
++        {
++            return Err(invalid_record());
++        }
++        let name = &records[HEADER..end];
++        // Dot entries are synthesized by some filesystems and do not count.
++        if name != [b'.', 0] && name != [b'.', 0, b'.', 0] {
++            listing.count_entry(cancelled)?;
++            let units: Vec<u16> = name.chunks_exact(2)
++                .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
++                .collect();
++            if let Ok(name) = String::from_utf16(&units) {
++                let ordinary = attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) == 0;
++                let directory = attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
++                listing.push(name, ordinary && directory, ordinary && !directory);
++            }
++        }
++        if next == 0 {
++            return Ok(());
++        }
++        records = &records[next..];
++    }
++}
++
+ pub(super) async fn remove_file(path: PathBuf) -> io::Result<()> {
+     tokio::task::spawn_blocking(move || {
+         let handle = open_handle_with_sharing(
+diff --git a/codex-rs/tui/src/app_server_session/fs.rs b/codex-rs/tui/src/app_server_session/fs.rs
+--- a/codex-rs/tui/src/app_server_session/fs.rs
++++ b/codex-rs/tui/src/app_server_session/fs.rs
+@@ -215,6 +215,30 @@
+         Ok(bytes)
+     }
+ 
++    pub(crate) async fn fs_list_bounded_directory_path(
++        &self,
++        path: &AppServerPath,
++    ) -> Result<codex_app_server_protocol::FsListBoundedDirectoryResponse> {
++        let response: codex_app_server_protocol::FsListBoundedDirectoryResponse = self
++            .request_fs_path(
++                "fs/listBoundedDirectory",
++                path,
++                |request_id, path| ClientRequest::FsListBoundedDirectory {
++                    request_id,
++                    params: codex_app_server_protocol::FsListBoundedDirectoryParams { path },
++                },
++                || json!({ "path": path.as_str() }),
++            )
++            .await?;
++        color_eyre::eyre::ensure!(
++            response.entries.len() <= response.entry_count as usize
++                && response.entry_count as usize
++                    <= codex_app_server_protocol::MAX_PERSISTENT_DIRECTORY_ENTRIES,
++            "invalid bounded directory entry count"
++        );
++        Ok(response)
++    }
++
+     pub(crate) async fn fs_ensure_directory_path(&self, path: &AppServerPath) -> Result<()> {
+         self.request_fs_path::<codex_app_server_protocol::FsEnsureDirectoryResponse>(
+             "fs/ensureDirectory",
+diff --git a/codex-rs/tui/src/project_goals.rs b/codex-rs/tui/src/project_goals.rs
+--- a/codex-rs/tui/src/project_goals.rs
++++ b/codex-rs/tui/src/project_goals.rs
+@@ -21,7 +21,8 @@
+ pub(crate) const GOALS_DIR: &str = ".goals";
+ pub(crate) const GOAL_SCHEMA_VERSION: u32 = 1;
+ pub(crate) const MAX_GOAL_BYTES: usize = codex_app_server_protocol::MAX_EXCLUSIVE_FILE_BYTES;
+-pub(crate) const MAX_GOAL_ENTRIES: usize = 512;
++pub(crate) const MAX_GOAL_ENTRIES: usize =
++    codex_app_server_protocol::MAX_PERSISTENT_DIRECTORY_ENTRIES;
+ pub(crate) const GOAL_MENU_LABELS: [&str; 7] = [
+     "New goal",
+     "Select goal",
+@@ -285,20 +286,11 @@
+         .fs_ensure_directory_path(&root)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    let metadata = file_system
+-        .fs_get_metadata_path(&root)
+-        .await
+-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    if metadata.is_symlink || !metadata.is_directory {
+-        bail!("persistent goal directory is not a non-symlink directory: {root}");
+-    }
+     let entries = file_system
+-        .fs_read_directory_path(&root)
++        .fs_list_bounded_directory_path(&root)
+         .await
+-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    if entries.len() > MAX_GOAL_ENTRIES {
+-        bail!("persistent goal directory exceeds the {MAX_GOAL_ENTRIES}-entry limit");
+-    }
++        .map_err(|error| anyhow::anyhow!("{error:#}"))?
++        .entries;
+     let project = project_name_from_server_root(project_root.as_str())?;
+     let mut goals = Vec::new();
+     for entry in entries {
+@@ -354,22 +346,15 @@
+         .fs_ensure_directory_path(&root)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    let metadata = file_system
+-        .fs_get_metadata_path(&root)
+-        .await
+-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    if metadata.is_symlink || !metadata.is_directory {
+-        bail!("persistent goal directory is not safe: {root}");
+-    }
+     validate_server_goal_name(file_name)?;
+     let path = root.join(file_name);
+     // Count directory entries without reading and parsing all saved Markdown.
+     // The exclusive RPC, not a racy preflight lookup, enforces no replacement.
+-    let entries = file_system
+-        .fs_read_directory_path(&root)
++    let listing = file_system
++        .fs_list_bounded_directory_path(&root)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    if entries.len() >= MAX_GOAL_ENTRIES {
++    if listing.entry_count as usize >= MAX_GOAL_ENTRIES {
+         bail!("persistent goal directory has reached the {MAX_GOAL_ENTRIES}-entry limit");
+     }
+     let project = project_name_from_server_root(project_root.as_str())?;
+diff --git a/codex-rs/tui/src/prompt_files.rs b/codex-rs/tui/src/prompt_files.rs
+--- a/codex-rs/tui/src/prompt_files.rs
++++ b/codex-rs/tui/src/prompt_files.rs
+@@ -19,7 +19,8 @@
+ pub(crate) const PROMPT_FILES_DIR_NAME: &str = ".prompt";
+ pub(crate) const PROMPT_SCHEMA_VERSION: u32 = 1;
+ pub(crate) const MAX_PROMPT_BYTES: usize = codex_app_server_protocol::MAX_EXCLUSIVE_FILE_BYTES;
+-pub(crate) const MAX_PROMPT_ENTRIES: usize = 512;
++pub(crate) const MAX_PROMPT_ENTRIES: usize =
++    codex_app_server_protocol::MAX_PERSISTENT_DIRECTORY_ENTRIES;
+ pub(crate) const PROMPT_MENU_LABELS: [&str; 4] = [
+     "New prompt",
+     "Select prompt",
+@@ -267,20 +268,11 @@
+         .fs_ensure_directory_path(&root)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    let metadata = file_system
+-        .fs_get_metadata_path(&root)
+-        .await
+-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    if metadata.is_symlink || !metadata.is_directory {
+-        bail!("persistent prompt directory is not a non-symlink directory: {root}");
+-    }
+     let entries = file_system
+-        .fs_read_directory_path(&root)
++        .fs_list_bounded_directory_path(&root)
+         .await
+-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    if entries.len() > MAX_PROMPT_ENTRIES {
+-        bail!("persistent prompt directory exceeds the {MAX_PROMPT_ENTRIES}-entry limit");
+-    }
++        .map_err(|error| anyhow::anyhow!("{error:#}"))?
++        .entries;
+     let mut prompts = Vec::new();
+     for entry in entries {
+         if !entry.file_name.ends_with(".md") {
+@@ -356,20 +348,13 @@
+         .fs_ensure_directory_path(&root)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    let root_metadata = file_system
+-        .fs_get_metadata_path(&root)
+-        .await
+-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    if root_metadata.is_symlink || !root_metadata.is_directory {
+-        bail!("persistent prompt directory is not safe: {root}");
+-    }
+     let file_name = normalize_prompt_file_name(name)?;
+     let path = root.join(&file_name);
+-    let entries = file_system
+-        .fs_read_directory_path(&root)
++    let listing = file_system
++        .fs_list_bounded_directory_path(&root)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    if entries.len() >= MAX_PROMPT_ENTRIES {
++    if listing.entry_count as usize >= MAX_PROMPT_ENTRIES {
+         bail!("persistent prompt directory has reached the {MAX_PROMPT_ENTRIES}-entry limit");
+     }
+     let bytes = encode_prompt(&file_name, description, &project, content)?;
+diff --git a/codex-rs/app-server/tests/suite/v2/fs.rs b/codex-rs/app-server/tests/suite/v2/fs.rs
+--- a/codex-rs/app-server/tests/suite/v2/fs.rs
++++ b/codex-rs/app-server/tests/suite/v2/fs.rs
+@@ -330,6 +330,85 @@
+ }
+ 
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn fs_list_bounded_directory_enforces_count_without_following_links() -> Result<()> {
++    let home = TempDir::new()?;
++    let root = home.path().canonicalize()?;
++    let dir = root.join("saved");
++    std::fs::create_dir(&dir)?;
++    std::fs::create_dir(dir.join("nested"))?;
++    std::fs::write(dir.join("goal.md"), b"goal")?;
++    // Some Unix filesystems require UTF-8 filenames. Exercise arbitrary bytes
++    // on Linux, while retaining the no-follow symlink assertion on all Unix.
++    let expected_count = 2_u32 + u32::from(cfg!(unix)) + u32::from(cfg!(target_os = "linux"));
++    #[cfg(unix)]
++    symlink(dir.join("goal.md"), dir.join("alias.md"))?;
++    #[cfg(target_os = "linux")]
++    {
++        use std::os::unix::ffi::OsStrExt;
++        std::fs::write(dir.join(std::ffi::OsStr::from_bytes(b"bad-\xff.md")), b"invalid name")?;
++    }
++    let mut mcp = initialized_mcp(&home).await?;
++    let request = mcp
++        .send_raw_request(
++            "fs/listBoundedDirectory",
++            Some(json!({"path": absolute_path(dir.clone())})),
++        )
++        .await?;
++    let response: codex_app_server_protocol::FsListBoundedDirectoryResponse = to_response(
++        timeout(
++            DEFAULT_READ_TIMEOUT,
++            mcp.read_stream_until_response_message(RequestId::Integer(request)),
++        ).await??,
++    )?;
++    assert_eq!(response.entry_count, expected_count);
++    assert!(response.entries.iter().any(|entry| entry.file_name == "goal.md" && entry.is_file));
++    assert!(response.entries.iter().any(|entry| entry.file_name == "nested" && entry.is_directory));
++    #[cfg(unix)]
++    {
++        assert!(response.entries.iter().any(|entry| entry.file_name == "alias.md" && !entry.is_file && !entry.is_directory));
++        assert_eq!(response.entries.len(), 3);
++        let alias = root.join("alias");
++        symlink(&dir, &alias)?;
++        let request = mcp.send_raw_request(
++            "fs/listBoundedDirectory",
++            Some(json!({"path": absolute_path(alias)})),
++        ).await?;
++        timeout(DEFAULT_READ_TIMEOUT, mcp.read_stream_until_error_message(RequestId::Integer(request))).await??;
++    }
++    let limit = codex_app_server_protocol::MAX_PERSISTENT_DIRECTORY_ENTRIES;
++    for index in expected_count as usize..limit {
++        std::fs::File::create(dir.join(format!("{index}.md")))?;
++    }
++    let request = mcp
++        .send_raw_request(
++            "fs/listBoundedDirectory",
++            Some(json!({"path": absolute_path(dir.clone())})),
++        )
++        .await?;
++    let full: codex_app_server_protocol::FsListBoundedDirectoryResponse = to_response(
++        timeout(
++            DEFAULT_READ_TIMEOUT,
++            mcp.read_stream_until_response_message(RequestId::Integer(request)),
++        )
++        .await??,
++    )?;
++    assert_eq!(full.entry_count as usize, limit);
++    std::fs::File::create(dir.join("overflow.md"))?;
++    let request = mcp
++        .send_raw_request(
++            "fs/listBoundedDirectory",
++            Some(json!({"path": absolute_path(dir)})),
++        )
++        .await?;
++    timeout(
++        DEFAULT_READ_TIMEOUT,
++        mcp.read_stream_until_error_message(RequestId::Integer(request)),
++    )
++    .await??;
++    Ok(())
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn fs_persistent_storage_operations_are_bounded_and_file_only() -> Result<()> {
+     let home = TempDir::new()?;
+     let root = home.path().canonicalize()?;
+diff --git a/codex-rs/exec-server/src/no_follow/windows_tests.rs b/codex-rs/exec-server/src/no_follow/windows_tests.rs
+--- a/codex-rs/exec-server/src/no_follow/windows_tests.rs
++++ b/codex-rs/exec-server/src/no_follow/windows_tests.rs
+@@ -144,3 +144,47 @@
+     assert_eq!(unsafe { ConnectNamedPipe(pipe, ptr::null_mut()) }, 0);
+     assert_eq!(unsafe { GetLastError() }, ERROR_PIPE_LISTENING);
+ }
++
++#[test]
++fn bounded_directory_records_validate_names_types_and_offsets() -> io::Result<()> {
++    use std::mem::offset_of;
++    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
++    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
++    use windows_sys::Win32::Storage::FileSystem::FILE_FULL_DIR_INFO;
++
++    const HEADER: usize = offset_of!(FILE_FULL_DIR_INFO, FileName);
++    fn record(name: &str, attributes: u32) -> Vec<u8> {
++        let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_ne_bytes).collect();
++        let mut bytes = vec![0; HEADER + name.len()];
++        let length = offset_of!(FILE_FULL_DIR_INFO, FileNameLength);
++        bytes[length..length + 4].copy_from_slice(&(name.len() as u32).to_ne_bytes());
++        let kind = offset_of!(FILE_FULL_DIR_INFO, FileAttributes);
++        bytes[kind..kind + 4].copy_from_slice(&attributes.to_ne_bytes());
++        bytes[HEADER..].copy_from_slice(&name);
++        bytes
++    }
++
++    let cancelled = tokio_util::sync::CancellationToken::new();
++    let mut listing = super::super::BoundedDirectoryEntries::new(2);
++    append_directory_batch(&record(".", FILE_ATTRIBUTE_NORMAL), &mut listing, &cancelled)?;
++    append_directory_batch(&record("goal.md", FILE_ATTRIBUTE_NORMAL), &mut listing, &cancelled)?;
++    append_directory_batch(&record("link.md", FILE_ATTRIBUTE_REPARSE_POINT), &mut listing, &cancelled)?;
++    assert!(
++        append_directory_batch(&record("overflow.md", FILE_ATTRIBUTE_NORMAL), &mut listing, &cancelled)
++            .is_err()
++    );
++    let (count, entries) = listing.finish();
++    assert_eq!(count, 2);
++    assert_eq!(entries[0].file_name, "goal.md");
++    assert!(entries[0].is_file);
++    assert!(!entries[1].is_file && !entries[1].is_directory);
++
++    let mut malformed = record("goal.md", FILE_ATTRIBUTE_NORMAL);
++    let next = offset_of!(FILE_FULL_DIR_INFO, NextEntryOffset);
++    malformed[next..next + 4].copy_from_slice(&1_u32.to_ne_bytes());
++    let mut listing = super::super::BoundedDirectoryEntries::new(1);
++    assert!(append_directory_batch(&malformed, &mut listing, &cancelled).is_err());
++    assert!(append_directory_batch(&[0; HEADER - 1], &mut listing, &cancelled).is_err());
++    assert_eq!(listing.finish().0, 0);
++    Ok(())
++}

@@ -11,7 +11,6 @@ index fa3895be0e..389e5b288c 100644
  mod thread_routing;
  mod thread_session_state;
 diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event_dispatch.rs
-index 1d320cba81..4ef81242a0 100644
 --- a/codex-rs/tui/src/app/event_dispatch.rs
 +++ b/codex-rs/tui/src/app/event_dispatch.rs
 @@ -2284,6 +2284,60 @@ impl App {
@@ -75,10 +74,11 @@ index 1d320cba81..4ef81242a0 100644
              AppEvent::ProjectGoalAction { thread_id, action } => {
                  self.handle_project_goal_action(app_server, thread_id, action)
                      .await;
-@@ -4154,6 +4208,9 @@ impl App {
+@@ -4154,6 +4208,10 @@ impl App {
              AppEvent::OpenReviewCustomPrompt => {
                  self.chat_widget.show_review_custom_prompt();
              }
++            #[cfg(test)]
 +            AppEvent::SetComposerText { text } => {
 +                self.chat_widget.set_composer_text(text, Vec::new(), Vec::new());
 +            }
@@ -670,7 +670,6 @@ diff --git a/codex-rs/tui/src/app/thread_title_tests.rs b/codex-rs/tui/src/app/t
      let user_message = "🚀".repeat(THREAD_TITLE_PROMPT_MAX_BYTES);
      let prompt = thread_title_prompt(&user_message);
 diff --git a/codex-rs/tui/src/app_event.rs b/codex-rs/tui/src/app_event.rs
-index 2e6598a1d4..b2a5e5bbc7 100644
 --- a/codex-rs/tui/src/app_event.rs
 +++ b/codex-rs/tui/src/app_event.rs
 @@ -63,6 +63,7 @@ use crate::chatwidget::UserMessage;
@@ -740,11 +739,12 @@ index 2e6598a1d4..b2a5e5bbc7 100644
      /// Dispatch one of the project-scoped persistent goal menu actions.
      ProjectGoalAction {
          thread_id: ThreadId,
-@@ -1932,6 +1985,11 @@ pub(crate) enum AppEvent {
+@@ -1932,6 +1985,12 @@ pub(crate) enum AppEvent {
      /// Open the custom prompt option from the review popup.
      OpenReviewCustomPrompt,
  
-+    /// Insert a saved prompt without submitting it or executing anything.
++    /// Test-only insertion of a saved prompt without submitting or executing it.
++    #[cfg(test)]
 +    SetComposerText {
 +        text: String,
 +    },

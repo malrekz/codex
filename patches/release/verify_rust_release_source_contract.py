@@ -22,6 +22,9 @@ RECURSION_LIMIT_LIBRARIES = {
     "ext/queue": 256,
     "ext/guardian-v2": 256,
     "agent-message-board-host": 256,
+    "exec": 512,
+    "exec-server-cli": 256,
+    "tui": 512,
 }
 MEMORY_WRITE_MANIFEST = Path("codex-rs/memories/write/Cargo.toml")
 

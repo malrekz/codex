@@ -1,0 +1,817 @@
+diff --git a/codex-rs/app-server-protocol/src/protocol/v2/fs.rs b/codex-rs/app-server-protocol/src/protocol/v2/fs.rs
+--- a/codex-rs/app-server-protocol/src/protocol/v2/fs.rs
++++ b/codex-rs/app-server-protocol/src/protocol/v2/fs.rs
+@@ -63,7 +63,7 @@
+ #[ts(export_to = "v2/")]
+ pub struct FsWriteFileResponse {}
+ 
+-/// Maximum decoded payload accepted by the create-only host filesystem RPC.
++/// Maximum decoded payload accepted by the bounded host file read and create RPCs.
+ pub const MAX_EXCLUSIVE_FILE_BYTES: usize = 1024 * 1024;
+ 
+ /// Create a new regular file on the host filesystem without replacing any entry.
+@@ -84,6 +84,51 @@
+ #[ts(export_to = "v2/")]
+ pub struct FsCreateFileResponse {}
+ 
++/// Read at most 1 MiB from a regular host file without following symlinks.
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct FsReadBoundedFileParams {
++    pub path: AbsolutePathBuf,
++}
++
++/// Successful response for `fs/readBoundedFile`.
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct FsReadBoundedFileResponse {
++    /// Base64-encoded complete file contents.
++    pub data_base64: String,
++}
++
++/// Create a host directory and missing parents without following symlinks.
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct FsEnsureDirectoryParams {
++    pub path: AbsolutePathBuf,
++}
++
++/// Successful response for `fs/ensureDirectory`.
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct FsEnsureDirectoryResponse {}
++
++/// Remove a regular host file without recursive deletion or symlink traversal.
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct FsRemoveFileParams {
++    pub path: AbsolutePathBuf,
++}
++
++/// Successful response for `fs/removeFile`.
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct FsRemoveFileResponse {}
++
+ /// Create a directory on the host filesystem.
+ #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+ #[serde(rename_all = "camelCase")]
+diff --git a/codex-rs/app-server-protocol/src/protocol/common.rs b/codex-rs/app-server-protocol/src/protocol/common.rs
+--- a/codex-rs/app-server-protocol/src/protocol/common.rs
++++ b/codex-rs/app-server-protocol/src/protocol/common.rs
+@@ -1097,6 +1097,21 @@
+         serialization: None,
+         response: v2::FsCreateFileResponse,
+     },
++    FsReadBoundedFile => "fs/readBoundedFile" {
++        params: v2::FsReadBoundedFileParams,
++        serialization: None,
++        response: v2::FsReadBoundedFileResponse,
++    },
++    FsEnsureDirectory => "fs/ensureDirectory" {
++        params: v2::FsEnsureDirectoryParams,
++        serialization: None,
++        response: v2::FsEnsureDirectoryResponse,
++    },
++    FsRemoveFile => "fs/removeFile" {
++        params: v2::FsRemoveFileParams,
++        serialization: None,
++        response: v2::FsRemoveFileResponse,
++    },
+     FsCreateDirectory => "fs/createDirectory" {
+         params: v2::FsCreateDirectoryParams,
+         serialization: None,
+diff --git a/codex-rs/app-server/src/request_processors/fs_processor.rs b/codex-rs/app-server/src/request_processors/fs_processor.rs
+--- a/codex-rs/app-server/src/request_processors/fs_processor.rs
++++ b/codex-rs/app-server/src/request_processors/fs_processor.rs
+@@ -117,6 +117,51 @@
+         Ok(FsCreateFileResponse {})
+     }
+ 
++    pub(crate) async fn read_bounded_file(
++        &self,
++        params: codex_app_server_protocol::FsReadBoundedFileParams,
++    ) -> Result<codex_app_server_protocol::FsReadBoundedFileResponse, JSONRPCErrorError> {
++        let path = PathUri::from_abs_path(&params.path);
++        let bytes = self.file_system()?
++            .read_host_file_bounded(&path, MAX_EXCLUSIVE_FILE_BYTES as u64)
++            .await
++            .map_err(map_fs_error)?;
++        Ok(codex_app_server_protocol::FsReadBoundedFileResponse {
++            data_base64: STANDARD.encode(bytes),
++        })
++    }
++
++    pub(crate) async fn ensure_directory(
++        &self,
++        params: codex_app_server_protocol::FsEnsureDirectoryParams,
++    ) -> Result<codex_app_server_protocol::FsEnsureDirectoryResponse, JSONRPCErrorError> {
++        let path = PathUri::from_abs_path(&params.path);
++        self.file_system()?
++            .create_directory(
++                &path,
++                CreateDirectoryOptions {
++                    recursive: true,
++                    follow_symlinks: false,
++                },
++                /*sandbox*/ None,
++            )
++            .await
++            .map_err(map_fs_error)?;
++        Ok(codex_app_server_protocol::FsEnsureDirectoryResponse {})
++    }
++
++    pub(crate) async fn remove_file(
++        &self,
++        params: codex_app_server_protocol::FsRemoveFileParams,
++    ) -> Result<codex_app_server_protocol::FsRemoveFileResponse, JSONRPCErrorError> {
++        let path = PathUri::from_abs_path(&params.path);
++        self.file_system()?
++            .remove_host_file(&path)
++            .await
++            .map_err(map_fs_error)?;
++        Ok(codex_app_server_protocol::FsRemoveFileResponse {})
++    }
++
+     pub(crate) async fn create_directory(
+         &self,
+         params: FsCreateDirectoryParams,
+diff --git a/codex-rs/app-server/src/message_processor.rs b/codex-rs/app-server/src/message_processor.rs
+--- a/codex-rs/app-server/src/message_processor.rs
++++ b/codex-rs/app-server/src/message_processor.rs
+@@ -1386,6 +1386,21 @@
+                 .create_file(params)
+                 .await
+                 .map(|response| Some(response.into())),
++            ClientRequest::FsReadBoundedFile { params, .. } => self
++                .fs_processor
++                .read_bounded_file(params)
++                .await
++                .map(|response| Some(response.into())),
++            ClientRequest::FsEnsureDirectory { params, .. } => self
++                .fs_processor
++                .ensure_directory(params)
++                .await
++                .map(|response| Some(response.into())),
++            ClientRequest::FsRemoveFile { params, .. } => self
++                .fs_processor
++                .remove_file(params)
++                .await
++                .map(|response| Some(response.into())),
+             ClientRequest::FsCreateDirectory { params, .. } => self
+                 .fs_processor
+                 .create_directory(params)
+diff --git a/codex-rs/file-system/src/lib.rs b/codex-rs/file-system/src/lib.rs
+--- a/codex-rs/file-system/src/lib.rs
++++ b/codex-rs/file-system/src/lib.rs
+@@ -724,6 +724,33 @@
+         })
+     }
+ 
++    /// Bounded no-follow read on the app-server host; no permissive fallback.
++    fn read_host_file_bounded<'a>(
++        &'a self,
++        _path: &'a PathUri,
++        _max_bytes: u64,
++    ) -> ExecutorFileSystemFuture<'a, Vec<u8>> {
++        Box::pin(async {
++            Err(io::Error::new(
++                io::ErrorKind::Unsupported,
++                "bounded host file reading is not supported by this filesystem",
++            ))
++        })
++    }
++
++    /// Remove one regular host file, never a directory tree.
++    fn remove_host_file<'a>(
++        &'a self,
++        _path: &'a PathUri,
++    ) -> ExecutorFileSystemFuture<'a, ()> {
++        Box::pin(async {
++            Err(io::Error::new(
++                io::ErrorKind::Unsupported,
++                "host file removal is not supported by this filesystem",
++            ))
++        })
++    }
++
+     fn create_directory<'a>(
+         &'a self,
+         path: &'a PathUri,
+diff --git a/codex-rs/exec-server/src/local_file_system.rs b/codex-rs/exec-server/src/local_file_system.rs
+--- a/codex-rs/exec-server/src/local_file_system.rs
++++ b/codex-rs/exec-server/src/local_file_system.rs
+@@ -335,6 +335,32 @@
+         })
+     }
+ 
++    fn read_host_file_bounded<'a>(
++        &'a self,
++        path: &'a PathUri,
++        max_bytes: u64,
++    ) -> ExecutorFileSystemFuture<'a, Vec<u8>> {
++        Box::pin(async move {
++            let path = path.to_abs_path()?;
++            crate::local_file_system_read::read_file_with_limit(
++                path,
++                ReadFileOptions { follow_symlinks: false },
++                max_bytes,
++            )
++            .await
++        })
++    }
++
++    fn remove_host_file<'a>(
++        &'a self,
++        path: &'a PathUri,
++    ) -> ExecutorFileSystemFuture<'a, ()> {
++        Box::pin(async move {
++            let path = path.to_abs_path()?;
++            no_follow::remove_file(path.as_path()).await
++        })
++    }
++
+     fn create_directory<'a>(
+         &'a self,
+         path: &'a PathUri,
+diff --git a/codex-rs/exec-server/src/local_file_system_read.rs b/codex-rs/exec-server/src/local_file_system_read.rs
+--- a/codex-rs/exec-server/src/local_file_system_read.rs
++++ b/codex-rs/exec-server/src/local_file_system_read.rs
+@@ -16,6 +16,15 @@
+     path: AbsolutePathBuf,
+     options: ReadFileOptions,
+ ) -> io::Result<Vec<u8>> {
++    read_file_with_limit(path, options, MAX_READ_FILE_BYTES).await
++}
++
++pub(super) async fn read_file_with_limit(
++    path: AbsolutePathBuf,
++    options: ReadFileOptions,
++    max_bytes: u64,
++) -> io::Result<Vec<u8>> {
++    let max_bytes = max_bytes.min(MAX_READ_FILE_BYTES);
+     let cancelled = CancellationToken::new();
+     let _cancel_on_drop = cancelled.clone().drop_guard();
+     tokio::task::spawn_blocking(move || {
+@@ -28,17 +37,17 @@
+             no_follow::open_file(path.as_path())?
+         };
+         let metadata = file.metadata()?;
+-        if metadata.len() > MAX_READ_FILE_BYTES {
+-            return Err(file_too_large_error());
++        if metadata.len() > max_bytes {
++            return Err(file_too_large_error(max_bytes));
+         }
+         let mut bytes = Vec::with_capacity(metadata.len() as usize);
+         CancellableReader {
+-            reader: file.take(MAX_READ_FILE_BYTES + 1),
++            reader: file.take(max_bytes + 1),
+             cancelled,
+         }
+         .read_to_end(&mut bytes)?;
+-        if bytes.len() as u64 > MAX_READ_FILE_BYTES {
+-            return Err(file_too_large_error());
++        if bytes.len() as u64 > max_bytes {
++            return Err(file_too_large_error(max_bytes));
+         }
+         Ok(bytes)
+     })
+@@ -62,10 +71,10 @@
+     }
+ }
+ 
+-fn file_too_large_error() -> io::Error {
++fn file_too_large_error(max_bytes: u64) -> io::Error {
+     io::Error::new(
+         io::ErrorKind::InvalidInput,
+-        format!("file is too large to read: limit is {MAX_READ_FILE_BYTES} bytes"),
++        format!("file is too large to read: limit is {max_bytes} bytes"),
+     )
+ }
+ 
+diff --git a/codex-rs/exec-server/src/no_follow/mod.rs b/codex-rs/exec-server/src/no_follow/mod.rs
+--- a/codex-rs/exec-server/src/no_follow/mod.rs
++++ b/codex-rs/exec-server/src/no_follow/mod.rs
+@@ -132,6 +132,10 @@
+     imp::create_directory(path.to_path_buf(), recursive).await
+ }
+ 
++pub(crate) async fn remove_file(path: &Path) -> io::Result<()> {
++    imp::remove_file(path.to_path_buf()).await
++}
++
+ pub(crate) async fn remove(path: &Path, recursive: bool, force: bool) -> io::Result<()> {
+     imp::remove(path.to_path_buf(), recursive, force).await
+ }
+diff --git a/codex-rs/exec-server/src/no_follow/unix.rs b/codex-rs/exec-server/src/no_follow/unix.rs
+--- a/codex-rs/exec-server/src/no_follow/unix.rs
++++ b/codex-rs/exec-server/src/no_follow/unix.rs
+@@ -455,6 +455,24 @@
+     .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
+ }
+ 
++pub(super) async fn remove_file(path: PathBuf) -> io::Result<()> {
++    tokio::task::spawn_blocking(move || {
++        let (directory, leaf) = parent(&path)?;
++        let metadata = statat(&directory, &leaf, AtFlags::SYMLINK_NOFOLLOW)?;
++        if metadata.st_mode & libc::S_IFMT != libc::S_IFREG {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidInput,
++                "path is not a regular file",
++            ));
++        }
++        // Never set REMOVEDIR. A directory replacing the leaf is not removable;
++        // even a racing symlink is unlinked as an entry, never followed.
++        unlinkat(&directory, &leaf, AtFlags::empty()).map_err(io::Error::from)
++    })
++    .await
++    .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
++}
++
+ pub(super) async fn remove(path: PathBuf, recursive: bool, force: bool) -> io::Result<()> {
+     tokio::task::spawn_blocking(move || {
+         if recursive {
+diff --git a/codex-rs/exec-server/src/no_follow/windows.rs b/codex-rs/exec-server/src/no_follow/windows.rs
+--- a/codex-rs/exec-server/src/no_follow/windows.rs
++++ b/codex-rs/exec-server/src/no_follow/windows.rs
+@@ -521,6 +521,23 @@
+         .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
+ }
+ 
++pub(super) async fn remove_file(path: PathBuf) -> io::Result<()> {
++    tokio::task::spawn_blocking(move || {
++        let handle = open_handle_with_sharing(
++            &path,
++            DELETE | FILE_READ_ATTRIBUTES,
++            FILE_OPEN,
++            FILE_NON_DIRECTORY_FILE,
++            /*share_access*/ 0,
++        )?;
++        let file = std::fs::File::from(handle);
++        validate_regular_file(&file, &path)?;
++        mark_for_deletion(&file)
++    })
++    .await
++    .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
++}
++
+ fn remove_sync(path: &Path, recursive: bool, force: bool) -> io::Result<()> {
+     if recursive {
+         return Err(io::Error::new(
+diff --git a/codex-rs/tui/src/app_server_session/fs.rs b/codex-rs/tui/src/app_server_session/fs.rs
+--- a/codex-rs/tui/src/app_server_session/fs.rs
++++ b/codex-rs/tui/src/app_server_session/fs.rs
+@@ -190,6 +190,59 @@
+         Ok(response.entries)
+     }
+ 
++    /// Bounded, no-follow storage RPC. Old servers fail rather than falling back.
++    pub(crate) async fn fs_read_bounded_file_path(&self, path: &AppServerPath) -> Result<Vec<u8>> {
++        let response: codex_app_server_protocol::FsReadBoundedFileResponse = self
++            .request_fs_path(
++                "fs/readBoundedFile",
++                path,
++                |request_id, path| ClientRequest::FsReadBoundedFile {
++                    request_id,
++                    params: codex_app_server_protocol::FsReadBoundedFileParams { path },
++                },
++                || json!({ "path": path.as_str() }),
++            )
++            .await?;
++        let limit = codex_app_server_protocol::MAX_EXCLUSIVE_FILE_BYTES;
++        color_eyre::eyre::ensure!(
++            response.data_base64.len() <= limit.div_ceil(3) * 4,
++            "bounded file response exceeds the storage limit"
++        );
++        let bytes = STANDARD
++            .decode(response.data_base64)
++            .wrap_err("fs/readBoundedFile returned invalid base64 data")?;
++        color_eyre::eyre::ensure!(bytes.len() <= limit, "file exceeds the storage limit");
++        Ok(bytes)
++    }
++
++    pub(crate) async fn fs_ensure_directory_path(&self, path: &AppServerPath) -> Result<()> {
++        self.request_fs_path::<codex_app_server_protocol::FsEnsureDirectoryResponse>(
++            "fs/ensureDirectory",
++            path,
++            |request_id, path| ClientRequest::FsEnsureDirectory {
++                request_id,
++                params: codex_app_server_protocol::FsEnsureDirectoryParams { path },
++            },
++            || json!({ "path": path.as_str() }),
++        )
++        .await
++        .map(drop)
++    }
++
++    pub(crate) async fn fs_remove_file_path(&self, path: &AppServerPath) -> Result<()> {
++        self.request_fs_path::<codex_app_server_protocol::FsRemoveFileResponse>(
++            "fs/removeFile",
++            path,
++            |request_id, path| ClientRequest::FsRemoveFile {
++                request_id,
++                params: codex_app_server_protocol::FsRemoveFileParams { path },
++            },
++            || json!({ "path": path.as_str() }),
++        )
++        .await
++        .map(drop)
++    }
++
+     /// Fail closed on older app-servers: never fall back to fs/writeFile.
+     pub(crate) async fn fs_create_file_exclusive_path(
+         &self,
+diff --git a/codex-rs/tui/src/project_goals.rs b/codex-rs/tui/src/project_goals.rs
+--- a/codex-rs/tui/src/project_goals.rs
++++ b/codex-rs/tui/src/project_goals.rs
+@@ -20,7 +20,7 @@
+ 
+ pub(crate) const GOALS_DIR: &str = ".goals";
+ pub(crate) const GOAL_SCHEMA_VERSION: u32 = 1;
+-pub(crate) const MAX_GOAL_BYTES: usize = 1 * 1024 * 1024;
++pub(crate) const MAX_GOAL_BYTES: usize = codex_app_server_protocol::MAX_EXCLUSIVE_FILE_BYTES;
+ pub(crate) const MAX_GOAL_ENTRIES: usize = 512;
+ pub(crate) const GOAL_MENU_LABELS: [&str; 7] = [
+     "New goal",
+@@ -135,9 +135,8 @@
+         || file_name.len() > 128
+         || !file_name.ends_with(".md")
+         || Path::new(file_name).is_absolute()
+-        || file_name.contains('/')
+-        || file_name.contains('\\')
+-        || file_name.split('/').any(|part| part == "." || part == "..")
++        || file_name.contains(['/', '\\', ':', '\0'])
++        || file_name.chars().any(char::is_control)
+     {
+         bail!("invalid persistent goal file name: {file_name:?}");
+     }
+@@ -191,7 +190,7 @@
+     Ok(output)
+ }
+ 
+-pub(crate) fn parse_goal(file_name: &str, bytes: &[u8]) -> Result<ProjectGoal> {
++fn parse_goal(file_name: &str, bytes: &[u8], expected_project: &str) -> Result<ProjectGoal> {
+     validate_goal_file_name(file_name)?;
+     if bytes.len() > MAX_GOAL_BYTES {
+         bail!("persistent goal {file_name} exceeds the {MAX_GOAL_BYTES}-byte limit");
+@@ -212,14 +211,17 @@
+     if metadata.id != file_name.trim_end_matches(".md") {
+         bail!("persistent goal id does not match its file name");
+     }
+-    validate_project_name(&metadata.project)?;
++    if metadata.project != validate_project_name(expected_project)? {
++        bail!("persistent goal belongs to another project");
++    }
++    let description = bounded_text(&metadata.description, "description")?;
+     let instructions = text[first_line_end + 1..]
+         .strip_prefix('\n')
+         .unwrap_or(&text[first_line_end + 1..])
+         .to_owned();
+     Ok(ProjectGoal {
+         file_name: file_name.to_owned(),
+-        description: metadata.description,
++        description,
+         project: metadata.project,
+         id: metadata.id,
+         created: metadata.created,
+@@ -280,7 +282,7 @@
+ ) -> Result<Vec<ProjectGoal>> {
+     let root = server_goals_root(codex_home, project_root)?;
+     file_system
+-        .fs_create_directory_all_path(&root)
++        .fs_ensure_directory_path(&root)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+     let metadata = file_system
+@@ -297,6 +299,7 @@
+     if entries.len() > MAX_GOAL_ENTRIES {
+         bail!("persistent goal directory exceeds the {MAX_GOAL_ENTRIES}-entry limit");
+     }
++    let project = project_name_from_server_root(project_root.as_str())?;
+     let mut goals = Vec::new();
+     for entry in entries {
+         if is_create_staging_name(&entry.file_name) {
+@@ -304,21 +307,15 @@
+         }
+         validate_server_goal_name(&entry.file_name)?;
+         let path = root.join(&entry.file_name);
+-        let metadata = file_system
+-            .fs_get_metadata_path(&path)
+-            .await
+-            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-        if metadata.is_symlink || !metadata.is_file {
++        if !entry.is_file || entry.is_directory {
+             bail!("persistent goal entry is not a regular file: {path}");
+         }
+-        if metadata.size_bytes.is_some_and(|size| size > MAX_GOAL_BYTES as u64) {
+-            bail!("persistent goal exceeds the {MAX_GOAL_BYTES}-byte limit: {path}");
+-        }
+         let bytes = file_system
+-            .fs_read_file_path(&path)
++            .fs_read_bounded_file_path(&path)
+             .await
+             .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-        goals.push(parse_goal(&entry.file_name, &bytes)?);
++        let goal = parse_goal(&entry.file_name, &bytes, &project)?;
++        goals.push(goal);
+     }
+     goals.sort_by(|left, right| left.file_name.cmp(&right.file_name));
+     Ok(goals)
+@@ -333,21 +330,15 @@
+     let root = server_goals_root(codex_home, project_root)?;
+     validate_server_goal_name(file_name)?;
+     let path = root.join(file_name);
+-    let metadata = file_system
+-        .fs_get_metadata_path(&path)
+-        .await
+-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    if metadata.is_symlink || !metadata.is_file {
+-        bail!("persistent goal entry is not a regular file: {path}");
+-    }
+-    if metadata.size_bytes.is_some_and(|size| size > MAX_GOAL_BYTES as u64) {
+-        bail!("persistent goal exceeds the {MAX_GOAL_BYTES}-byte limit: {path}");
+-    }
+     let bytes = file_system
+-        .fs_read_file_path(&path)
++        .fs_read_bounded_file_path(&path)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    parse_goal(file_name, &bytes)
++    parse_goal(
++        file_name,
++        &bytes,
++        &project_name_from_server_root(project_root.as_str())?,
++    )
+ }
+ 
+ pub(crate) async fn create_server_goal(
+@@ -360,7 +351,7 @@
+ ) -> Result<ProjectGoal> {
+     let root = server_goals_root(codex_home, project_root)?;
+     file_system
+-        .fs_create_directory_all_path(&root)
++        .fs_ensure_directory_path(&root)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+     let metadata = file_system
+@@ -381,13 +372,9 @@
+     if entries.len() >= MAX_GOAL_ENTRIES {
+         bail!("persistent goal directory has reached the {MAX_GOAL_ENTRIES}-entry limit");
+     }
+-    let bytes = encode_goal(
+-        file_name,
+-        description,
+-        project_name_from_server_root(project_root.as_str())?.as_str(),
+-        instructions,
+-    )?;
+-    let goal = parse_goal(file_name, &bytes)?;
++    let project = project_name_from_server_root(project_root.as_str())?;
++    let bytes = encode_goal(file_name, description, &project, instructions)?;
++    let goal = parse_goal(file_name, &bytes, &project)?;
+     file_system
+         .fs_create_file_exclusive_path(&path, bytes)
+         .await
+@@ -404,15 +391,8 @@
+     let root = server_goals_root(codex_home, project_root)?;
+     validate_server_goal_name(file_name)?;
+     let path = root.join(file_name);
+-    let metadata = file_system
+-        .fs_get_metadata_path(&path)
+-        .await
+-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    if metadata.is_symlink || !metadata.is_file {
+-        bail!("persistent goal entry is not a regular file: {path}");
+-    }
+     file_system
+-        .fs_remove_path(&path)
++        .fs_remove_file_path(&path)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))
+ }
+@@ -425,7 +405,8 @@
+     #[test]
+     fn metadata_round_trip_preserves_markdown_body() {
+         let bytes = encode_goal("goal.md", "Short goal", "scx-kingdom", "# Instructions\n").unwrap();
+-        let parsed = parse_goal("goal.md", &bytes).unwrap();
++        let parsed = parse_goal("goal.md", &bytes, "scx-kingdom").unwrap();
++        assert!(parse_goal("goal.md", &bytes, "other-project").is_err());
+         assert_eq!(parsed.description, "Short goal");
+         assert_eq!(parsed.project, "scx-kingdom");
+         assert_eq!(parsed.instructions, "# Instructions\n");
+@@ -443,7 +424,15 @@
+ 
+     #[test]
+     fn server_goal_names_reject_traversal_and_absolute_paths() {
+-        for name in ["../escape.md", "/absolute.md", "nested/goal.md", r"nested\goal.md", "goal.txt"] {
++        for name in [
++            "../escape.md",
++            "/absolute.md",
++            "nested/goal.md",
++            r"nested\goal.md",
++            "goal:stream.md",
++            "goal\0.md",
++            "goal.txt",
++        ] {
+             assert!(validate_server_goal_name(name).is_err(), "{name}");
+         }
+         assert!(validate_server_goal_name("goal.md").is_ok());
+diff --git a/codex-rs/tui/src/prompt_files.rs b/codex-rs/tui/src/prompt_files.rs
+--- a/codex-rs/tui/src/prompt_files.rs
++++ b/codex-rs/tui/src/prompt_files.rs
+@@ -18,7 +18,7 @@
+ 
+ pub(crate) const PROMPT_FILES_DIR_NAME: &str = ".prompt";
+ pub(crate) const PROMPT_SCHEMA_VERSION: u32 = 1;
+-pub(crate) const MAX_PROMPT_BYTES: usize = 1 * 1024 * 1024;
++pub(crate) const MAX_PROMPT_BYTES: usize = codex_app_server_protocol::MAX_EXCLUSIVE_FILE_BYTES;
+ pub(crate) const MAX_PROMPT_ENTRIES: usize = 512;
+ pub(crate) const PROMPT_MENU_LABELS: [&str; 4] = [
+     "New prompt",
+@@ -264,7 +264,7 @@
+ ) -> Result<Vec<ProjectPrompt>> {
+     let (root, project) = server_prompts_root(codex_home, project_root)?;
+     file_system
+-        .fs_create_directory_all_path(&root)
++        .fs_ensure_directory_path(&root)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+     let metadata = file_system
+@@ -295,11 +295,7 @@
+             continue;
+         }
+         let path = root.join(&entry.file_name);
+-        let metadata = file_system
+-            .fs_get_metadata_path(&path)
+-            .await
+-            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-        if metadata.is_symlink || !metadata.is_file {
++        if !entry.is_file || entry.is_directory {
+             prompts.push(disabled_prompt(
+                 &entry.file_name,
+                 &project,
+@@ -307,10 +303,17 @@
+             ));
+             continue;
+         }
+-        let bytes = file_system
+-            .fs_read_file_path(&path)
+-            .await
+-            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
++        let bytes = match file_system.fs_read_bounded_file_path(&path).await {
++            Ok(bytes) => bytes,
++            Err(error) => {
++                prompts.push(disabled_prompt(
++                    &entry.file_name,
++                    &project,
++                    format!("Prompt is unavailable: {error}"),
++                ));
++                continue;
++            }
++        };
+         match parse_prompt(&entry.file_name, &bytes, &project) {
+             Ok(prompt) => prompts.push(prompt),
+             Err(error) => prompts.push(disabled_prompt(
+@@ -333,15 +336,8 @@
+     let (root, project) = server_prompts_root(codex_home, project_root)?;
+     validate_prompt_file_name(file_name)?;
+     let path = root.join(file_name);
+-    let metadata = file_system
+-        .fs_get_metadata_path(&path)
+-        .await
+-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    if metadata.is_symlink || !metadata.is_file {
+-        bail!("persistent prompt is not a regular file: {path}");
+-    }
+     let bytes = file_system
+-        .fs_read_file_path(&path)
++        .fs_read_bounded_file_path(&path)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+     parse_prompt(file_name, &bytes, &project)
+@@ -357,7 +353,7 @@
+ ) -> Result<ProjectPrompt> {
+     let (root, project) = server_prompts_root(codex_home, project_root)?;
+     file_system
+-        .fs_create_directory_all_path(&root)
++        .fs_ensure_directory_path(&root)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+     let root_metadata = file_system
+@@ -369,19 +365,20 @@
+     }
+     let file_name = normalize_prompt_file_name(name)?;
+     let path = root.join(&file_name);
+-    if list_server_prompts(file_system, codex_home, project_root)
+-        .await?
+-        .iter()
+-        .any(|prompt| prompt.file_name == file_name)
+-    {
+-        bail!("persistent prompt already exists: {path}");
++    let entries = file_system
++        .fs_read_directory_path(&root)
++        .await
++        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
++    if entries.len() >= MAX_PROMPT_ENTRIES {
++        bail!("persistent prompt directory has reached the {MAX_PROMPT_ENTRIES}-entry limit");
+     }
+     let bytes = encode_prompt(&file_name, description, &project, content)?;
++    let prompt = parse_prompt(&file_name, &bytes, &project)?;
+     file_system
+-        .fs_write_file_path(&path, bytes.clone())
++        .fs_create_file_exclusive_path(&path, bytes)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    parse_prompt(&file_name, &bytes, &project)
++    Ok(prompt)
+ }
+ 
+ pub(crate) async fn delete_server_prompt(
+@@ -393,15 +390,8 @@
+     let (root, _) = server_prompts_root(codex_home, project_root)?;
+     validate_prompt_file_name(file_name)?;
+     let path = root.join(file_name);
+-    let metadata = file_system
+-        .fs_get_metadata_path(&path)
+-        .await
+-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    if metadata.is_symlink || !metadata.is_file {
+-        bail!("persistent prompt is not a regular file: {path}");
+-    }
+     file_system
+-        .fs_remove_path(&path)
++        .fs_remove_file_path(&path)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))
+ }
+diff --git a/codex-rs/app-server/tests/suite/v2/fs.rs b/codex-rs/app-server/tests/suite/v2/fs.rs
+--- a/codex-rs/app-server/tests/suite/v2/fs.rs
++++ b/codex-rs/app-server/tests/suite/v2/fs.rs
+@@ -330,6 +330,62 @@
+ }
+ 
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn fs_persistent_storage_operations_are_bounded_and_file_only() -> Result<()> {
++    let home = TempDir::new()?;
++    let root = home.path().canonicalize()?;
++    let dir = root.join("saved").join("project");
++    let file = dir.join("goal.md");
++    let large = dir.join("large.md");
++    let mut mcp = initialized_mcp(&home).await?;
++    let request = mcp
++        .send_raw_request("fs/ensureDirectory", Some(json!({"path": absolute_path(dir.clone())})))
++        .await?;
++    timeout(DEFAULT_READ_TIMEOUT, mcp.read_stream_until_response_message(RequestId::Integer(request))).await??;
++    assert!(dir.is_dir());
++    std::fs::write(&file, b"saved goal")?;
++    std::fs::File::create(&large)?.set_len(1024 * 1024 + 1)?;
++    let request = mcp
++        .send_raw_request("fs/readBoundedFile", Some(json!({"path": absolute_path(file.clone())})))
++        .await?;
++    let response: codex_app_server_protocol::FsReadBoundedFileResponse = to_response(
++        timeout(DEFAULT_READ_TIMEOUT, mcp.read_stream_until_response_message(RequestId::Integer(request))).await??,
++    )?;
++    assert_eq!(STANDARD.decode(response.data_base64)?, b"saved goal");
++    for (method, path) in [("fs/readBoundedFile", &large), ("fs/removeFile", &dir)] {
++        let request = mcp
++            .send_raw_request(method, Some(json!({"path": absolute_path(path.to_path_buf())})))
++            .await?;
++        timeout(DEFAULT_READ_TIMEOUT, mcp.read_stream_until_error_message(RequestId::Integer(request))).await??;
++    }
++    assert!(large.is_file());
++    assert_eq!(std::fs::read(&file)?, b"saved goal");
++    #[cfg(unix)]
++    {
++        let alias = root.join("alias");
++        symlink(&dir, &alias)?;
++        for (method, path) in [
++            ("fs/readBoundedFile", alias.join("goal.md")),
++            ("fs/removeFile", alias.join("goal.md")),
++            ("fs/ensureDirectory", alias.join("unexpected")),
++        ] {
++            let request = mcp
++                .send_raw_request(method, Some(json!({"path": absolute_path(path)})))
++                .await?;
++            timeout(DEFAULT_READ_TIMEOUT, mcp.read_stream_until_error_message(RequestId::Integer(request))).await??;
++        }
++        assert!(!dir.join("unexpected").exists());
++        assert_eq!(std::fs::read(&file)?, b"saved goal");
++    }
++    let request = mcp
++        .send_raw_request("fs/removeFile", Some(json!({"path": absolute_path(file.clone())})))
++        .await?;
++    timeout(DEFAULT_READ_TIMEOUT, mcp.read_stream_until_response_message(RequestId::Integer(request))).await??;
++    assert!(!file.exists());
++    assert!(dir.is_dir());
++    Ok(())
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn fs_create_file_is_exclusive_and_rejects_oversized_payloads() -> Result<()> {
+     let codex_home = TempDir::new()?;
+     let root = std::fs::canonicalize(codex_home.path())?;

@@ -1,0 +1,577 @@
+diff --git a/codex-rs/app-server-protocol/src/protocol/v2/fs.rs b/codex-rs/app-server-protocol/src/protocol/v2/fs.rs
+--- a/codex-rs/app-server-protocol/src/protocol/v2/fs.rs
++++ b/codex-rs/app-server-protocol/src/protocol/v2/fs.rs
+@@ -63,6 +63,27 @@
+ #[ts(export_to = "v2/")]
+ pub struct FsWriteFileResponse {}
+ 
++/// Maximum decoded payload accepted by the create-only host filesystem RPC.
++pub const MAX_EXCLUSIVE_FILE_BYTES: usize = 1024 * 1024;
++
++/// Create a new regular file on the host filesystem without replacing any entry.
++/// The parent must exist. Symlink and reparse-point traversal is rejected.
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct FsCreateFileParams {
++    /// Absolute destination path.
++    pub path: AbsolutePathBuf,
++    /// Base64-encoded contents, at most 1 MiB decoded.
++    pub data_base64: String,
++}
++
++/// Success confirms exclusive creation and synchronization of the file.
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
++#[serde(rename_all = "camelCase")]
++#[ts(export_to = "v2/")]
++pub struct FsCreateFileResponse {}
++
+ /// Create a directory on the host filesystem.
+ #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+ #[serde(rename_all = "camelCase")]
+diff --git a/codex-rs/app-server-protocol/src/protocol/common.rs b/codex-rs/app-server-protocol/src/protocol/common.rs
+--- a/codex-rs/app-server-protocol/src/protocol/common.rs
++++ b/codex-rs/app-server-protocol/src/protocol/common.rs
+@@ -1092,6 +1092,11 @@
+         serialization: None,
+         response: v2::FsWriteFileResponse,
+     },
++    FsCreateFile => "fs/createFile" {
++        params: v2::FsCreateFileParams,
++        serialization: None,
++        response: v2::FsCreateFileResponse,
++    },
+     FsCreateDirectory => "fs/createDirectory" {
+         params: v2::FsCreateDirectoryParams,
+         serialization: None,
+diff --git a/codex-rs/app-server/src/request_processors/fs_processor.rs b/codex-rs/app-server/src/request_processors/fs_processor.rs
+--- a/codex-rs/app-server/src/request_processors/fs_processor.rs
++++ b/codex-rs/app-server/src/request_processors/fs_processor.rs
+@@ -8,6 +8,8 @@
+ use codex_app_server_protocol::FsCopyResponse;
+ use codex_app_server_protocol::FsCreateDirectoryParams;
+ use codex_app_server_protocol::FsCreateDirectoryResponse;
++use codex_app_server_protocol::FsCreateFileParams;
++use codex_app_server_protocol::FsCreateFileResponse;
+ use codex_app_server_protocol::FsGetMetadataParams;
+ use codex_app_server_protocol::FsGetMetadataResponse;
+ use codex_app_server_protocol::FsReadDirectoryEntry;
+@@ -24,6 +26,7 @@
+ use codex_app_server_protocol::FsWriteFileParams;
+ use codex_app_server_protocol::FsWriteFileResponse;
+ use codex_app_server_protocol::JSONRPCErrorError;
++use codex_app_server_protocol::MAX_EXCLUSIVE_FILE_BYTES;
+ use codex_exec_server::CopyOptions;
+ use codex_exec_server::CreateDirectoryOptions;
+ use codex_exec_server::EnvironmentManager;
+@@ -91,6 +94,29 @@
+         Ok(FsWriteFileResponse {})
+     }
+ 
++    pub(crate) async fn create_file(
++        &self,
++        params: FsCreateFileParams,
++    ) -> Result<FsCreateFileResponse, JSONRPCErrorError> {
++        // Bound the allocation before decoding, then enforce the decoded limit.
++        let max_encoded = MAX_EXCLUSIVE_FILE_BYTES.div_ceil(3) * 4;
++        if params.data_base64.len() > max_encoded {
++            return Err(invalid_request("fs/createFile payload exceeds 1 MiB"));
++        }
++        let bytes = STANDARD.decode(params.data_base64).map_err(|err| {
++            invalid_request(format!("fs/createFile requires valid base64 dataBase64: {err}"))
++        })?;
++        if bytes.len() > MAX_EXCLUSIVE_FILE_BYTES {
++            return Err(invalid_request("fs/createFile payload exceeds 1 MiB"));
++        }
++        let path = PathUri::from_abs_path(&params.path);
++        self.file_system()?
++            .create_host_file_exclusive(&path, bytes)
++            .await
++            .map_err(map_fs_error)?;
++        Ok(FsCreateFileResponse {})
++    }
++
+     pub(crate) async fn create_directory(
+         &self,
+         params: FsCreateDirectoryParams,
+diff --git a/codex-rs/app-server/src/message_processor.rs b/codex-rs/app-server/src/message_processor.rs
+--- a/codex-rs/app-server/src/message_processor.rs
++++ b/codex-rs/app-server/src/message_processor.rs
+@@ -1381,6 +1381,11 @@
+                 .write_file(params)
+                 .await
+                 .map(|response| Some(response.into())),
++            ClientRequest::FsCreateFile { params, .. } => self
++                .fs_processor
++                .create_file(params)
++                .await
++                .map(|response| Some(response.into())),
+             ClientRequest::FsCreateDirectory { params, .. } => self
+                 .fs_processor
+                 .create_directory(params)
+diff --git a/codex-rs/file-system/src/lib.rs b/codex-rs/file-system/src/lib.rs
+--- a/codex-rs/file-system/src/lib.rs
++++ b/codex-rs/file-system/src/lib.rs
+@@ -708,6 +708,22 @@
+         sandbox: Option<&'a FileSystemSandboxContext>,
+     ) -> ExecutorFileSystemFuture<'a, ()>;
+ 
++    /// Create and synchronize a new file in the local host filesystem. This
++    /// host-owned operation must never follow symlinks or replace an entry.
++    /// Other filesystem backends fail closed rather than emulating it with a write.
++    fn create_host_file_exclusive<'a>(
++        &'a self,
++        _path: &'a PathUri,
++        _contents: Vec<u8>,
++    ) -> ExecutorFileSystemFuture<'a, ()> {
++        Box::pin(async {
++            Err(io::Error::new(
++                io::ErrorKind::Unsupported,
++                "exclusive host file creation is not supported by this filesystem",
++            ))
++        })
++    }
++
+     fn create_directory<'a>(
+         &'a self,
+         path: &'a PathUri,
+diff --git a/codex-rs/exec-server/src/local_file_system.rs b/codex-rs/exec-server/src/local_file_system.rs
+--- a/codex-rs/exec-server/src/local_file_system.rs
++++ b/codex-rs/exec-server/src/local_file_system.rs
+@@ -322,10 +322,21 @@
+         Box::pin(LocalFileSystem::write_file(
+             self, path, contents, options, sandbox,
+         ))
+     }
+ 
++    fn create_host_file_exclusive<'a>(
++        &'a self,
++        path: &'a PathUri,
++        contents: Vec<u8>,
++    ) -> ExecutorFileSystemFuture<'a, ()> {
++        Box::pin(async move {
++            let path = path.to_abs_path()?;
++            no_follow::create_file_exclusive(path.as_path(), contents).await
++        })
++    }
++
+     fn create_directory<'a>(
+         &'a self,
+         path: &'a PathUri,
+         options: CreateDirectoryOptions,
+         sandbox: Option<&'a FileSystemSandboxContext>,
+diff --git a/codex-rs/exec-server/src/no_follow/mod.rs b/codex-rs/exec-server/src/no_follow/mod.rs
+--- a/codex-rs/exec-server/src/no_follow/mod.rs
++++ b/codex-rs/exec-server/src/no_follow/mod.rs
+@@ -93,6 +93,10 @@
+     imp::open_file_sync(path)
+ }
+ 
++pub(crate) async fn create_file_exclusive(path: &Path, contents: Vec<u8>) -> io::Result<()> {
++    imp::create_file_exclusive(path.to_path_buf(), contents).await
++}
++
+ pub(crate) async fn write_file(path: &Path, contents: Vec<u8>) -> io::Result<()> {
+     imp::write_file(path.to_path_buf(), contents).await
+ }
+@@ -365,3 +369,54 @@
+         Ok(())
+     }
+ }
++
++#[cfg(test)]
++mod exclusive_file_tests {
++    use super::*;
++
++    #[tokio::test]
++    async fn concurrent_creators_do_not_replace_the_winner() -> io::Result<()> {
++        let home = tempfile::tempdir()?;
++        let root = std::fs::canonicalize(home.path())?;
++        let path = root.join("goal.md");
++        let (first, second) = tokio::join!(
++            create_file_exclusive(&path, b"first".to_vec()),
++            create_file_exclusive(&path, b"second".to_vec()),
++        );
++        let expected = match (first, second) {
++            (Ok(()), Err(error)) if error.kind() == io::ErrorKind::AlreadyExists => {
++                b"first".as_slice()
++            }
++            (Err(error), Ok(())) if error.kind() == io::ErrorKind::AlreadyExists => {
++                b"second".as_slice()
++            }
++            outcomes => panic!("expected exactly one exclusive creator: {outcomes:?}"),
++        };
++        assert_eq!(std::fs::read(&path)?.as_slice(), expected);
++        assert_eq!(std::fs::read_dir(&root)?.count(), 1);
++        Ok(())
++    }
++
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn exclusive_creation_rejects_symlink_entries_and_parents() -> io::Result<()> {
++        let home = tempfile::tempdir()?;
++        let root = std::fs::canonicalize(home.path())?;
++        let target = root.join("target");
++        std::fs::create_dir(&target)?;
++        std::fs::write(target.join("existing.md"), b"keep")?;
++        let leaf = root.join("link.md");
++        std::os::unix::fs::symlink(target.join("existing.md"), &leaf)?;
++        assert!(create_file_exclusive(&leaf, b"replace".to_vec()).await.is_err());
++        assert_eq!(std::fs::read(target.join("existing.md"))?, b"keep");
++        let parent = root.join("alias");
++        std::os::unix::fs::symlink(&target, &parent)?;
++        assert!(
++            create_file_exclusive(&parent.join("new.md"), b"escape".to_vec())
++                .await
++                .is_err()
++        );
++        assert!(!target.join("new.md").exists());
++        Ok(())
++    }
++}
+diff --git a/codex-rs/exec-server/src/no_follow/unix.rs b/codex-rs/exec-server/src/no_follow/unix.rs
+--- a/codex-rs/exec-server/src/no_follow/unix.rs
++++ b/codex-rs/exec-server/src/no_follow/unix.rs
+@@ -8,6 +8,7 @@
+ #[cfg(target_os = "linux")]
+ use rustix::fs::StatxFlags;
+ use rustix::fs::fstat;
++use rustix::fs::linkat;
+ use rustix::fs::mkdirat;
+ use rustix::fs::open;
+ use rustix::fs::openat;
+@@ -231,6 +232,65 @@
+     Ok(file)
+ }
+ 
++/// Publish a fully written file with no-replace semantics. The directory
++/// descriptor pins the destination and rejects symlinks in every component.
++pub(super) async fn create_file_exclusive(path: PathBuf, contents: Vec<u8>) -> io::Result<()> {
++    tokio::task::spawn_blocking(move || {
++        let (directory, leaf) = parent(&path)?;
++        // parent() may return an O_PATH descriptor, which cannot be fsynced.
++        let sync_directory = std::fs::File::from(openat(
++            &directory,
++            ".",
++            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
++            Mode::empty(),
++        )?);
++        let stage = format!(".codex-create-{}.tmp", uuid::Uuid::new_v4().simple());
++        let mut file = std::fs::File::from(openat(
++            &directory,
++            stage.as_str(),
++            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
++            Mode::from_raw_mode(0o600),
++        )?);
++        let publish: io::Result<()> = (|| {
++            file.write_all(&contents)?;
++            file.sync_all()?;
++            // A hard link publishes the complete inode or fails if any entry
++            // already occupies the destination, including a symlink.
++            linkat(
++                &directory,
++                stage.as_str(),
++                &directory,
++                leaf.as_os_str(),
++                AtFlags::empty(),
++            )?;
++            Ok(())
++        })();
++        let cleanup = unlinkat(&directory, stage.as_str(), AtFlags::empty());
++        let sync = sync_directory.sync_all();
++        if let Err(error) = publish {
++            if let Err(cleanup_error) = cleanup {
++                return Err(io::Error::new(
++                    error.kind(),
++                    format!("{error}; failed to remove staging file: {cleanup_error}"),
++                ));
++            }
++            return Err(error);
++        }
++        cleanup.map_err(|error| {
++            io::Error::other(format!(
++                "file was published but staging cleanup failed: {error}"
++            ))
++        })?;
++        sync.map_err(|error| {
++            io::Error::other(format!(
++                "file was published but directory synchronization failed: {error}"
++            ))
++        })
++    })
++    .await
++    .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
++}
++
+ pub(super) async fn write_file(path: PathBuf, contents: Vec<u8>) -> io::Result<()> {
+     tokio::task::spawn_blocking(move || {
+         let (directory, leaf) = parent(&path)?;
+diff --git a/codex-rs/exec-server/src/no_follow/windows.rs b/codex-rs/exec-server/src/no_follow/windows.rs
+--- a/codex-rs/exec-server/src/no_follow/windows.rs
++++ b/codex-rs/exec-server/src/no_follow/windows.rs
+@@ -28,6 +28,7 @@
+ use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+ use windows_sys::Win32::Storage::FileSystem::FILE_DISPOSITION_INFO;
+ use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_READ;
++use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_WRITE;
+ use windows_sys::Win32::Storage::FileSystem::FILE_ID_INFO;
+ use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+ use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+@@ -434,6 +435,37 @@
+     Ok(file)
+ }
+ 
++/// Create a new regular file without following reparse points or replacing an
++/// existing destination. Deny sharing until the write and flush are complete.
++pub(super) async fn create_file_exclusive(path: PathBuf, contents: Vec<u8>) -> io::Result<()> {
++    tokio::task::spawn_blocking(move || {
++        let handle = open_handle_with_sharing(
++            &path,
++            FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE,
++            FILE_CREATE,
++            FILE_NON_DIRECTORY_FILE,
++            /*share_access*/ 0,
++        )?;
++        let mut file = std::fs::File::from(handle);
++        let result = validate_regular_file(&file, &path)
++            .and_then(|()| file.write_all(&contents))
++            .and_then(|()| file.sync_all());
++        if let Err(error) = result {
++            // Delete only the handle we created, never a subsequently resolved path.
++            if let Err(cleanup) = mark_for_deletion(&file) {
++                return Err(io::Error::new(
++                    error.kind(),
++                    format!("{error}; failed to remove incomplete file: {cleanup}"),
++                ));
++            }
++            return Err(error);
++        }
++        Ok(())
++    })
++    .await
++    .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
++}
++
+ pub(super) async fn write_file(path: PathBuf, contents: Vec<u8>) -> io::Result<()> {
+     tokio::task::spawn_blocking(move || {
+         let mut file = open_writable_regular_file(&path, SHARE_ALL)?;
+@@ -508,7 +540,14 @@
+         FILE_NON_DIRECTORY_FILE
+     };
+     let handle = open_handle(path, DELETE, FILE_OPEN, create_options)?;
++    mark_for_deletion(&handle)?;
++    Ok(())
++}
++
++fn mark_for_deletion(handle: &impl AsRawHandle) -> io::Result<()> {
+     let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
++    // SAFETY: the live handle has DELETE access and the disposition buffer
++    // remains valid for the duration of this call.
+     let result = unsafe {
+         SetFileInformationByHandle(
+             handle.as_raw_handle(),
+@@ -520,7 +559,6 @@
+     if result == 0 {
+         return Err(io::Error::last_os_error());
+     }
+-    drop(handle);
+     Ok(())
+ }
+ 
+diff --git a/codex-rs/tui/src/app_server_session/fs.rs b/codex-rs/tui/src/app_server_session/fs.rs
+--- a/codex-rs/tui/src/app_server_session/fs.rs
++++ b/codex-rs/tui/src/app_server_session/fs.rs
+@@ -190,6 +190,29 @@
+         Ok(response.entries)
+     }
+ 
++    /// Fail closed on older app-servers: never fall back to fs/writeFile.
++    pub(crate) async fn fs_create_file_exclusive_path(
++        &self,
++        path: &AppServerPath,
++        bytes: Vec<u8>,
++    ) -> Result<()> {
++        let data_base64 = STANDARD.encode(bytes);
++        self.request_fs_path::<codex_app_server_protocol::FsCreateFileResponse>(
++            "fs/createFile",
++            path,
++            |request_id, path| ClientRequest::FsCreateFile {
++                request_id,
++                params: codex_app_server_protocol::FsCreateFileParams {
++                    path,
++                    data_base64: data_base64.clone(),
++                },
++            },
++            || json!({ "path": path.as_str(), "dataBase64": data_base64 }),
++        )
++        .await
++        .map(drop)
++    }
++
+     pub(crate) async fn fs_write_file_path(
+         &self,
+         path: &AppServerPath,
+diff --git a/codex-rs/tui/src/project_goals.rs b/codex-rs/tui/src/project_goals.rs
+--- a/codex-rs/tui/src/project_goals.rs
++++ b/codex-rs/tui/src/project_goals.rs
+@@ -261,6 +261,14 @@
+     validate_project_name(name)
+ }
+ 
++// The Unix create-only RPC stages a file before publishing its final name.
++// Ignore only the reserved UUID-shaped staging name; never open a partial file.
++fn is_create_staging_name(name: &str) -> bool {
++    name.strip_prefix(".codex-create-")
++        .and_then(|value| value.strip_suffix(".tmp"))
++        .is_some_and(|value| value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
++}
++
+ fn validate_server_goal_name(name: &str) -> Result<()> {
+     validate_goal_file_name(name)
+ }
+@@ -291,6 +299,9 @@
+     }
+     let mut goals = Vec::new();
+     for entry in entries {
++        if is_create_staging_name(&entry.file_name) {
++            continue;
++        }
+         validate_server_goal_name(&entry.file_name)?;
+         let path = root.join(&entry.file_name);
+         let metadata = file_system
+@@ -300,6 +311,9 @@
+         if metadata.is_symlink || !metadata.is_file {
+             bail!("persistent goal entry is not a regular file: {path}");
+         }
++        if metadata.size_bytes.is_some_and(|size| size > MAX_GOAL_BYTES as u64) {
++            bail!("persistent goal exceeds the {MAX_GOAL_BYTES}-byte limit: {path}");
++        }
+         let bytes = file_system
+             .fs_read_file_path(&path)
+             .await
+@@ -326,6 +340,9 @@
+     if metadata.is_symlink || !metadata.is_file {
+         bail!("persistent goal entry is not a regular file: {path}");
+     }
++    if metadata.size_bytes.is_some_and(|size| size > MAX_GOAL_BYTES as u64) {
++        bail!("persistent goal exceeds the {MAX_GOAL_BYTES}-byte limit: {path}");
++    }
+     let bytes = file_system
+         .fs_read_file_path(&path)
+         .await
+@@ -355,12 +372,14 @@
+     }
+     validate_server_goal_name(file_name)?;
+     let path = root.join(file_name);
+-    if list_server_goals(file_system, codex_home, project_root)
+-        .await?
+-        .iter()
+-        .any(|goal| goal.file_name == file_name)
+-    {
+-        bail!("persistent goal already exists: {path}");
++    // Count directory entries without reading and parsing all saved Markdown.
++    // The exclusive RPC, not a racy preflight lookup, enforces no replacement.
++    let entries = file_system
++        .fs_read_directory_path(&root)
++        .await
++        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
++    if entries.len() >= MAX_GOAL_ENTRIES {
++        bail!("persistent goal directory has reached the {MAX_GOAL_ENTRIES}-entry limit");
+     }
+     let bytes = encode_goal(
+         file_name,
+@@ -368,14 +387,12 @@
+         project_name_from_server_root(project_root.as_str())?.as_str(),
+         instructions,
+     )?;
+-    // The app-server write RPC is the single owner of the destination. A
+-    // create-new metadata check above prevents implicit overwrite; callers use
+-    // generated UUID names so retries never replace an existing goal.
++    let goal = parse_goal(file_name, &bytes)?;
+     file_system
+-        .fs_write_file_path(&path, bytes.clone())
++        .fs_create_file_exclusive_path(&path, bytes)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-    parse_goal(file_name, &bytes)
++    Ok(goal)
+ }
+ 
+ pub(crate) async fn delete_server_goal(
+@@ -415,6 +432,16 @@
+     }
+ 
+     #[test]
++    fn only_reserved_staging_names_are_ignored() {
++        assert!(is_create_staging_name(
++            ".codex-create-1234567890abcdef1234567890abcdef.tmp"
++        ));
++        assert!(!is_create_staging_name(".codex-create-goal.md"));
++        assert!(!is_create_staging_name(".codex-create-short.tmp"));
++        assert!(!is_create_staging_name("goal.md"));
++    }
++
++    #[test]
+     fn server_goal_names_reject_traversal_and_absolute_paths() {
+         for name in ["../escape.md", "/absolute.md", "nested/goal.md", r"nested\goal.md", "goal.txt"] {
+             assert!(validate_server_goal_name(name).is_err(), "{name}");
+diff --git a/codex-rs/app-server/tests/suite/v2/fs.rs b/codex-rs/app-server/tests/suite/v2/fs.rs
+--- a/codex-rs/app-server/tests/suite/v2/fs.rs
++++ b/codex-rs/app-server/tests/suite/v2/fs.rs
+@@ -330,6 +330,56 @@
+ }
+ 
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn fs_create_file_is_exclusive_and_rejects_oversized_payloads() -> Result<()> {
++    let codex_home = TempDir::new()?;
++    let root = std::fs::canonicalize(codex_home.path())?;
++    let path = root.join("goal.md");
++    let mut mcp = initialized_mcp(&codex_home).await?;
++    let request_id = mcp
++        .send_raw_request(
++            "fs/createFile",
++            Some(json!({"path": absolute_path(path.clone()), "dataBase64": STANDARD.encode("first")})),
++        )
++        .await?;
++    timeout(
++        DEFAULT_READ_TIMEOUT,
++        mcp.read_stream_until_response_message(RequestId::Integer(request_id)),
++    )
++    .await??;
++
++    let duplicate = mcp
++        .send_raw_request(
++            "fs/createFile",
++            Some(json!({"path": absolute_path(path.clone()), "dataBase64": STANDARD.encode("replace")})),
++        )
++        .await?;
++    timeout(
++        DEFAULT_READ_TIMEOUT,
++        mcp.read_stream_until_error_message(RequestId::Integer(duplicate)),
++    )
++    .await??;
++    assert_eq!(std::fs::read(&path)?, b"first");
++
++    let oversized_path = root.join("oversized.md");
++    let oversized = mcp
++        .send_raw_request(
++            "fs/createFile",
++            Some(json!({
++                "path": absolute_path(oversized_path.clone()),
++                "dataBase64": STANDARD.encode(vec![b'x'; 1024 * 1024 + 1]),
++            })),
++        )
++        .await?;
++    timeout(
++        DEFAULT_READ_TIMEOUT,
++        mcp.read_stream_until_error_message(RequestId::Integer(oversized)),
++    )
++    .await??;
++    assert!(!oversized_path.exists());
++    Ok(())
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn fs_write_file_accepts_base64_bytes() -> Result<()> {
+     let codex_home = TempDir::new()?;
+     let file_path = codex_home.path().join("blob.bin");

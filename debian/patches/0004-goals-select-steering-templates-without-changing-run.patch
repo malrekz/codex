@@ -752,15 +752,20 @@ diff --git a/codex-rs/tui/src/app_server_session/fs.rs b/codex-rs/tui/src/app_se
 diff --git a/codex-rs/tui/src/chatwidget/goal_menu.rs b/codex-rs/tui/src/chatwidget/goal_menu.rs
 --- a/codex-rs/tui/src/chatwidget/goal_menu.rs
 +++ b/codex-rs/tui/src/chatwidget/goal_menu.rs
-@@ -3,6 +3,7 @@
+@@ -1,15 +1,71 @@
+ //! Goal summary for the bare `/goal` command.
+ 
  use super::*;
++#[cfg(test)]
  use crate::goal_display::format_goal_elapsed_seconds;
  use crate::goal_files;
 +use crate::project_goals::{ProjectGoal, ProjectGoalAction};
++#[cfg(test)]
  use crate::status::format_tokens_compact;
  
  impl ChatWidget {
-@@ -10,6 +11,58 @@
++    #[cfg(test)]
+     pub(crate) fn show_goal_summary(&mut self, goal: AppThreadGoal) {
          self.add_plain_history_lines(goal_summary_lines(&goal));
      }
  
@@ -819,7 +824,7 @@ diff --git a/codex-rs/tui/src/chatwidget/goal_menu.rs b/codex-rs/tui/src/chatwid
      pub(crate) fn show_goal_edit_prompt(&mut self, thread_id: ThreadId, goal: AppThreadGoal) {
          let tx = self.app_event_tx.clone();
          let status = edited_goal_status(goal.status);
-@@ -71,6 +124,146 @@
+@@ -71,6 +127,146 @@
          });
      }
  
@@ -966,6 +971,22 @@ diff --git a/codex-rs/tui/src/chatwidget/goal_menu.rs b/codex-rs/tui/src/chatwid
      pub(crate) fn on_thread_goal_cleared(&mut self, thread_id: &str) {
          if self
              .thread_id
+@@ -82,6 +278,7 @@
+     }
+ }
+ 
++#[cfg(test)]
+ fn goal_summary_lines(goal: &AppThreadGoal) -> Vec<Line<'static>> {
+     let mut lines = vec![
+         Line::from("Goal".bold()),
+@@ -119,6 +316,7 @@
+     lines
+ }
+ 
++#[cfg(test)]
+ fn goal_status_label(status: AppThreadGoalStatus) -> &'static str {
+     match status {
+         AppThreadGoalStatus::Active => "active",
 diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
 index abc0032d89..1dc54cbcb3 100644
 --- a/codex-rs/tui/src/lib.rs
@@ -982,7 +1003,7 @@ diff --git a/codex-rs/tui/src/project_goals.rs b/codex-rs/tui/src/project_goals.
 new file mode 100644
 --- /dev/null
 +++ b/codex-rs/tui/src/project_goals.rs
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,447 @@
 +//! Project-scoped persistent goals.
 +//!
 +//! Goals are Markdown files owned by the TUI under `$CODEX_HOME/.goals/<project>`.
@@ -996,9 +1017,11 @@ new file mode 100644
 +use codex_app_server_client::AppServerPath;
 +use serde::Deserialize;
 +use serde::Serialize;
++#[cfg(test)]
 +use std::fs;
-+use std::io::Write;
-+use std::path::{Component, Path, PathBuf};
++use std::path::Path;
++#[cfg(test)]
++use std::path::{Component, PathBuf};
 +use std::time::{SystemTime, UNIX_EPOCH};
 +
 +pub(crate) const GOALS_DIR: &str = ".goals";
@@ -1061,6 +1084,7 @@ new file mode 100644
 +    updated: String,
 +}
 +
++#[cfg(test)]
 +pub(crate) fn canonical_project_root(root: &Path) -> Result<PathBuf> {
 +    let canonical = fs::canonicalize(root)
 +        .with_context(|| format!("cannot canonicalize project root {}", root.display()))?;
@@ -1070,6 +1094,7 @@ new file mode 100644
 +    Ok(canonical)
 +}
 +
++#[cfg(test)]
 +pub(crate) fn project_name_from_root(root: &Path) -> Result<String> {
 +    let canonical = canonical_project_root(root)?;
 +    let name = canonical
@@ -1093,6 +1118,7 @@ new file mode 100644
 +    Ok(name.to_owned())
 +}
 +
++#[cfg(test)]
 +pub(crate) fn goals_root(codex_home: &Path, project_root: &Path) -> Result<PathBuf> {
 +    let home = fs::canonicalize(codex_home)
 +        .with_context(|| format!("cannot canonicalize CODEX_HOME {}", codex_home.display()))?;
@@ -1102,6 +1128,7 @@ new file mode 100644
 +    Ok(root)
 +}
 +
++#[cfg(test)]
 +pub(crate) fn goal_file_path(root: &Path, file_name: &str) -> Result<PathBuf> {
 +    validate_goal_file_name(file_name)?;
 +    let path = root.join(file_name);
@@ -1123,6 +1150,7 @@ new file mode 100644
 +    Ok(())
 +}
 +
++#[cfg(test)]
 +fn reject_symlink_components(base: &Path, target: &Path) -> Result<()> {
 +    let relative = target
 +        .strip_prefix(base)
@@ -1220,36 +1248,6 @@ new file mode 100644
 +        .map(|duration| duration.as_secs())
 +        .unwrap_or_default();
 +    format!("unix:{seconds}")
-+}
-+
-+/// Write a local goal with exclusive creation and durable replacement. The
-+/// remote app-server path uses the same validation before its filesystem RPC.
-+pub(crate) fn write_goal_file_exclusive(path: &Path, bytes: &[u8]) -> Result<()> {
-+    if bytes.len() > MAX_GOAL_BYTES {
-+        bail!("persistent goal exceeds the {MAX_GOAL_BYTES}-byte limit");
-+    }
-+    let parent = path.parent().context("persistent goal has no parent")?;
-+    fs::create_dir_all(parent)?;
-+    reject_symlink_components(parent, path)?;
-+    let mut file = fs::OpenOptions::new()
-+        .write(true)
-+        .create_new(true)
-+        .open(path)
-+        .with_context(|| format!("create persistent goal {}", path.display()))?;
-+    file.write_all(bytes)?;
-+    file.sync_all()?;
-+    Ok(())
-+}
-+
-+pub(crate) fn validate_local_goal_entry(path: &Path) -> Result<()> {
-+    let metadata = fs::symlink_metadata(path)?;
-+    if metadata.file_type().is_symlink() || !metadata.is_file() {
-+        bail!("persistent goal is not a regular file: {}", path.display());
-+    }
-+    if metadata.len() > MAX_GOAL_BYTES as u64 {
-+        bail!("persistent goal exceeds the {MAX_GOAL_BYTES}-byte limit");
-+    }
-+    Ok(())
 +}
 +
 +pub(crate) fn server_goals_root(
@@ -1420,6 +1418,14 @@ new file mode 100644
 +        assert_eq!(parsed.description, "Short goal");
 +        assert_eq!(parsed.project, "scx-kingdom");
 +        assert_eq!(parsed.instructions, "# Instructions\n");
++    }
++
++    #[test]
++    fn server_goal_names_reject_traversal_and_absolute_paths() {
++        for name in ["../escape.md", "/absolute.md", "nested/goal.md", r"nested\goal.md", "goal.txt"] {
++            assert!(validate_server_goal_name(name).is_err(), "{name}");
++        }
++        assert!(validate_server_goal_name("goal.md").is_ok());
 +    }
 +
 +    #[test]

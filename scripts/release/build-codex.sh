@@ -1301,6 +1301,11 @@ printf '%s\n' "${RELEASE_BINS[@]}" > "${RELEASE_BIN_LIST_FILE}"
 if [ "${RUN_CARGO}" = "true" ]; then
   refresh_cargo_metadata "${CHECKOUT_DIR}/codex-rs/Cargo.toml" "${RUST_CHANNEL}"
   configure_cargo_rusty_v8_artifacts "${CHECKOUT_DIR}"
+  # Cargo embeds the generated protocol bundles; refresh them before any
+  # release binary is compiled. Bazel generates its own cacheable inputs.
+  run python3 "${CHECKOUT_DIR}/scripts/release/refresh_app_server_schema.py" \
+    --repo-root "${CHECKOUT_DIR}" --target "${RUST_TARGET}" --toolchain "${RUST_CHANNEL}" \
+    --jobs "${CARGO_JOBS}"
 fi
 
 if [ "${RUN_BAZEL}" = "true" ]; then

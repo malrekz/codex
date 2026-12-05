@@ -66,6 +66,41 @@ if name == 'cargo' and args[0] == 'run':
     output = pathlib.Path(args[args.index('--out') + 1])
     shutil.copy2(os.environ['FIXTURE_SCHEMA'], output)
     sys.exit(0)
+if name == 'cargo' and args[0] == 'test':
+    # Minimal synthetic schema exporter fixture, not a real protocol artifact.
+    assert args[-3:] == ['--exact', '--ignored', 'schema_fixtures_tests::write_schema_fixtures_from_env']
+    assert int(args[args.index('--jobs') + 1]) >= 1
+    schema = pathlib.Path(os.environ['CODEX_APP_SERVER_SCHEMA_ROOT'])
+    mode = os.environ['CODEX_APP_SERVER_SCHEMA_EXPERIMENTAL']
+    if mode == '1' and os.environ.get('FIXTURE_SCHEMA_FAILURE') == '1':
+        print('deliberate schema exporter failure', file=sys.stderr)
+        sys.exit(101)
+    files = {}
+    if mode == '0':
+        methods = {
+            'fs/createFile': 'FsCreateFile',
+            'fs/readBoundedFile': 'FsReadBoundedFile',
+            'fs/ensureDirectory': 'FsEnsureDirectory',
+            'fs/removeFile': 'FsRemoveFile',
+            'fs/listBoundedDirectory': 'FsListBoundedDirectory',
+        }
+        files.update({
+            'json/ClientRequest.json': json.dumps({'enum': list(methods)}).encode('utf-8'),
+            'typescript/ClientRequest.ts': ' | '.join(json.dumps(method) for method in methods).encode('utf-8'),
+        })
+        for type_name in methods.values():
+            for suffix in ('Params', 'Response'):
+                files[f'json/v2/{type_name}{suffix}.json'] = b'{}'
+                files[f'typescript/v2/{type_name}{suffix}.ts'] = b'// fixture'
+    else:
+        assert mode == '1'
+    label = 'stable' if mode == '0' else 'experimental'
+    files[f'precomputed/app-server-exports-{label}.json.zst'] = bytes.fromhex('28 b5 2f fd') + b'fixture'
+    for relative, data in files.items():
+        path = schema / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    sys.exit(0)
 if name == 'cargo' and args[0] in ('metadata', 'fetch'):
     sys.exit(0)
 if name == 'cargo' and args[0] == 'build':
@@ -337,6 +372,11 @@ class BuildPipelineTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual((output / 'latest').readlink(), latest)
         self.assertEqual(list(cache.glob('checkout.*')), [])
+        result = command(args, env=env | {'FIXTURE_SCHEMA_FAILURE': '1'})
+        self.assertEqual(result.returncode, 101, result.stdout + result.stderr)
+        self.assertIn('deliberate schema exporter failure', result.stderr)
+        self.assertEqual((output / 'latest').readlink(), latest)
+        self.assertEqual(list((checkout / 'codex-rs/app-server-protocol').glob('.release-schema-*')), [])
         result = command(args, env=env | {'FIXTURE_BUILD_FAILURE': '1'})
         self.assertEqual(result.returncode, 101, result.stdout + result.stderr)
         self.assertIn('deliberate cargo fixture failure', result.stderr)
@@ -359,6 +399,9 @@ class BuildPipelineTest(unittest.TestCase):
             if not manifest_path.is_absolute():
                 manifest_path = Path(record['cwd']) / manifest_path
             self.assertEqual(manifest_path, checkout / 'codex-rs/Cargo.toml')
+        self.assertTrue(any(record['tool'] == 'cargo' and record['args'][0] == 'test'
+                            and 'schema_fixtures_tests::write_schema_fixtures_from_env' in record['args']
+                            for record in records))
 
         # Unlike the tool-validation stop above, exercise successful Bazel and
         # both-backend publication, output resolution, and later failure paths.

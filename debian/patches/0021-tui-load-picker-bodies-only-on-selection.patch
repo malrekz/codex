@@ -1,0 +1,653 @@
+diff --git a/codex-rs/tui/src/app_server_session/fs.rs b/codex-rs/tui/src/app_server_session/fs.rs
+--- a/codex-rs/tui/src/app_server_session/fs.rs
++++ b/codex-rs/tui/src/app_server_session/fs.rs
+@@ -156,40 +156,6 @@
+         .map(drop)
+     }
+ 
+-    pub(crate) async fn fs_get_metadata_path(
+-        &self,
+-        path: &AppServerPath,
+-    ) -> Result<codex_app_server_protocol::FsGetMetadataResponse> {
+-        self.request_fs_path(
+-            "fs/getMetadata",
+-            path,
+-            |request_id, path| ClientRequest::FsGetMetadata {
+-                request_id,
+-                params: codex_app_server_protocol::FsGetMetadataParams { path },
+-            },
+-            || json!({ "path": path.as_str() }),
+-        )
+-        .await
+-    }
+-
+-    pub(crate) async fn fs_read_directory_path(
+-        &self,
+-        path: &AppServerPath,
+-    ) -> Result<Vec<codex_app_server_protocol::FsReadDirectoryEntry>> {
+-        let response: codex_app_server_protocol::FsReadDirectoryResponse = self
+-            .request_fs_path(
+-                "fs/readDirectory",
+-                path,
+-                |request_id, path| ClientRequest::FsReadDirectory {
+-                    request_id,
+-                    params: codex_app_server_protocol::FsReadDirectoryParams { path },
+-                },
+-                || json!({ "path": path.as_str() }),
+-            )
+-            .await?;
+-        Ok(response.entries)
+-    }
+-
+     /// Bounded, no-follow storage RPC. Old servers fail rather than falling back.
+     pub(crate) async fn fs_read_bounded_file_path(&self, path: &AppServerPath) -> Result<Vec<u8>> {
+         let response: codex_app_server_protocol::FsReadBoundedFileResponse = self
+diff --git a/codex-rs/tui/src/project_goals.rs b/codex-rs/tui/src/project_goals.rs
+--- a/codex-rs/tui/src/project_goals.rs
++++ b/codex-rs/tui/src/project_goals.rs
+@@ -69,6 +69,15 @@
+     pub(crate) instructions: String,
+ }
+ 
++/// Only fields needed for display and selection. Goal bodies are never retained
++/// by the picker; selection reads and validates the current file again.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub(crate) struct ProjectGoalSummary {
++    pub(crate) file_name: String,
++    pub(crate) description: String,
++    pub(crate) disabled_reason: Option<String>,
++}
++
+ #[derive(Clone, Debug, Deserialize, Serialize)]
+ struct GoalMetadata {
+     id: String,
+@@ -191,7 +200,11 @@
+     Ok(output)
+ }
+ 
+-fn parse_goal(file_name: &str, bytes: &[u8], expected_project: &str) -> Result<ProjectGoal> {
++fn parse_goal_parts<'a>(
++    file_name: &str,
++    bytes: &'a [u8],
++    expected_project: &str,
++) -> Result<(GoalMetadata, &'a str)> {
+     validate_goal_file_name(file_name)?;
+     if bytes.len() > MAX_GOAL_BYTES {
+         bail!("persistent goal {file_name} exceeds the {MAX_GOAL_BYTES}-byte limit");
+@@ -204,7 +217,7 @@
+         .strip_prefix("<!-- codex-goal ")
+         .and_then(|line| line.strip_suffix(" -->"))
+         .context("persistent goal metadata comment is malformed")?;
+-    let metadata: GoalMetadata = serde_json::from_str(json)
++    let mut metadata: GoalMetadata = serde_json::from_str(json)
+         .context("persistent goal metadata JSON is malformed")?;
+     if metadata.schema_version != GOAL_SCHEMA_VERSION {
+         bail!("unsupported persistent goal schema version {}", metadata.schema_version);
+@@ -215,22 +228,48 @@
+     if metadata.project != validate_project_name(expected_project)? {
+         bail!("persistent goal belongs to another project");
+     }
+-    let description = bounded_text(&metadata.description, "description")?;
++    metadata.description = bounded_text(&metadata.description, "description")?;
+     let instructions = text[first_line_end + 1..]
+         .strip_prefix('\n')
+-        .unwrap_or(&text[first_line_end + 1..])
+-        .to_owned();
++        .unwrap_or(&text[first_line_end + 1..]);
++    Ok((metadata, instructions))
++}
++
++fn parse_goal(file_name: &str, bytes: &[u8], expected_project: &str) -> Result<ProjectGoal> {
++    let (metadata, instructions) = parse_goal_parts(file_name, bytes, expected_project)?;
+     Ok(ProjectGoal {
+         file_name: file_name.to_owned(),
+-        description,
++        description: metadata.description,
+         project: metadata.project,
+         id: metadata.id,
+         created: metadata.created,
+         updated: metadata.updated,
+-        instructions,
++        instructions: instructions.to_owned(),
+     })
+ }
+ 
++fn parse_goal_summary(
++    file_name: &str,
++    bytes: &[u8],
++    expected_project: &str,
++) -> Result<ProjectGoalSummary> {
++    let (metadata, _) = parse_goal_parts(file_name, bytes, expected_project)?;
++    Ok(ProjectGoalSummary {
++        file_name: file_name.to_owned(),
++        description: metadata.description,
++        disabled_reason: None,
++    })
++}
++
++fn unavailable_goal(file_name: &str, reason: impl Into<String>) -> ProjectGoalSummary {
++    ProjectGoalSummary {
++        // Invalid names are display-only and must not inject terminal controls.
++        file_name: file_name.chars().map(|ch| if ch.is_control() { '?' } else { ch }).collect(),
++        description: "Unavailable goal".to_owned(),
++        disabled_reason: Some(reason.into()),
++    }
++}
++
+ fn bounded_text(value: &str, field: &str) -> Result<String> {
+     let trimmed = value.trim();
+     if trimmed.is_empty() || trimmed.chars().count() > 512 || trimmed.contains('\0') {
+@@ -264,12 +303,10 @@
+     validate_project_name(name)
+ }
+ 
+-// The Unix create-only RPC stages a file before publishing its final name.
+-// Ignore only the reserved UUID-shaped staging name; never open a partial file.
+-fn is_create_staging_name(name: &str) -> bool {
+-    name.strip_prefix(".codex-create-")
+-        .and_then(|value| value.strip_suffix(".tmp"))
+-        .is_some_and(|value| value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
++// Ignore unrelated files, including reserved Unix staging files. The backend
++// still counts all directory entries against the storage limit.
++fn is_goal_candidate(name: &str) -> bool {
++    name.ends_with(".md")
+ }
+ 
+ fn validate_server_goal_name(name: &str) -> Result<()> {
+@@ -280,7 +317,7 @@
+     file_system: &AppServerFileSystem,
+     codex_home: &AppServerPath,
+     project_root: &AppServerPath,
+-) -> Result<Vec<ProjectGoal>> {
++) -> Result<Vec<ProjectGoalSummary>> {
+     let root = server_goals_root(codex_home, project_root)?;
+     file_system
+         .fs_ensure_directory_path(&root)
+@@ -294,20 +331,32 @@
+     let project = project_name_from_server_root(project_root.as_str())?;
+     let mut goals = Vec::new();
+     for entry in entries {
+-        if is_create_staging_name(&entry.file_name) {
++        if !is_goal_candidate(&entry.file_name) {
+             continue;
+         }
+-        validate_server_goal_name(&entry.file_name)?;
+-        let path = root.join(&entry.file_name);
++        if validate_server_goal_name(&entry.file_name).is_err() {
++            goals.push(unavailable_goal(&entry.file_name, "Goal file name is invalid."));
++            continue;
++        }
+         if !entry.is_file || entry.is_directory {
+-            bail!("persistent goal entry is not a regular file: {path}");
++            goals.push(unavailable_goal(&entry.file_name, "Goal is not a regular file."));
++            continue;
+         }
+-        let bytes = file_system
+-            .fs_read_bounded_file_path(&path)
+-            .await
+-            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+-        let goal = parse_goal(&entry.file_name, &bytes, &project)?;
+-        goals.push(goal);
++        let path = root.join(&entry.file_name);
++        let bytes = match file_system.fs_read_bounded_file_path(&path).await {
++            Ok(bytes) => bytes,
++            Err(error) => {
++                goals.push(unavailable_goal(&entry.file_name, format!("Goal is unavailable: {error}")));
++                continue;
++            }
++        };
++        match parse_goal_summary(&entry.file_name, &bytes, &project) {
++            Ok(goal) => goals.push(goal),
++            Err(error) => goals.push(unavailable_goal(
++                &entry.file_name,
++                format!("Goal is unavailable: {error}"),
++            )),
++        }
+     }
+     goals.sort_by(|left, right| left.file_name.cmp(&right.file_name));
+     Ok(goals)
+@@ -398,16 +447,28 @@
+     }
+ 
+     #[test]
+-    fn only_reserved_staging_names_are_ignored() {
+-        assert!(is_create_staging_name(
+-            ".codex-create-1234567890abcdef1234567890abcdef.tmp"
+-        ));
+-        assert!(!is_create_staging_name(".codex-create-goal.md"));
+-        assert!(!is_create_staging_name(".codex-create-short.tmp"));
+-        assert!(!is_create_staging_name("goal.md"));
++    fn unrelated_and_staging_files_are_not_goal_candidates() {
++        assert!(!is_goal_candidate(".codex-create-1234567890abcdef1234567890abcdef.tmp"));
++        assert!(!is_goal_candidate(".codex-create-short.tmp"));
++        assert!(!is_goal_candidate("README.txt"));
++        assert!(is_goal_candidate("goal.md"));
++        assert!(is_goal_candidate(".codex-create-goal.md"));
+     }
+ 
+     #[test]
++    fn goal_summary_validates_metadata_without_retaining_body() {
++        let bytes = encode_goal("goal.md", "Review", "project", &"x".repeat(128 * 1024)).unwrap();
++        let summary = parse_goal_summary("goal.md", &bytes, "project").unwrap();
++        assert_eq!(summary.file_name, "goal.md");
++        assert_eq!(summary.description, "Review");
++        assert!(summary.disabled_reason.is_none());
++        assert!(parse_goal_summary("goal.md", &bytes, "other").is_err());
++        let unavailable = unavailable_goal("bad\n.md", "Invalid name");
++        assert_eq!(unavailable.file_name, "bad?.md");
++        assert!(unavailable.disabled_reason.is_some());
++    }
++
++    #[test]
+     fn server_goal_names_reject_traversal_and_absolute_paths() {
+         for name in [
+             "../escape.md",
+diff --git a/codex-rs/tui/src/prompt_files.rs b/codex-rs/tui/src/prompt_files.rs
+--- a/codex-rs/tui/src/prompt_files.rs
++++ b/codex-rs/tui/src/prompt_files.rs
+@@ -57,6 +57,14 @@
+     pub(crate) created: String,
+     pub(crate) updated: String,
+     pub(crate) content: Option<String>,
++}
++
++/// A picker entry contains no Markdown body; selection revalidates the file.
++#[derive(Clone, Debug, Eq, PartialEq)]
++pub(crate) struct ProjectPromptSummary {
++    pub(crate) file_name: String,
++    pub(crate) name: String,
++    pub(crate) description: String,
+     pub(crate) disabled_reason: Option<String>,
+ }
+ 
+@@ -175,7 +183,11 @@
+     Ok(output)
+ }
+ 
+-fn parse_prompt(file_name: &str, bytes: &[u8], expected_project: &str) -> Result<ProjectPrompt> {
++fn parse_prompt_parts<'a>(
++    file_name: &str,
++    bytes: &'a [u8],
++    expected_project: &str,
++) -> Result<(PromptMetadata, &'a str)> {
+     let stem = validate_prompt_file_name(file_name)?;
+     let project = validate_project_name(expected_project)?;
+     if bytes.len() > MAX_PROMPT_BYTES {
+@@ -194,7 +206,7 @@
+         .strip_prefix("<!-- codex-prompt ")
+         .and_then(|line| line.strip_suffix(" -->"))
+         .context("persistent prompt metadata comment is malformed")?;
+-    let metadata: PromptMetadata =
++    let mut metadata: PromptMetadata =
+         serde_json::from_str(json).context("persistent prompt metadata JSON is malformed")?;
+     if metadata.schema_version != PROMPT_SCHEMA_VERSION {
+         bail!(
+@@ -208,41 +220,52 @@
+     if metadata.project != project {
+         bail!("persistent prompt belongs to another project");
+     }
+-    let description = bounded_text(&metadata.description, "description")?;
+-    let content = remaining.strip_prefix('\n').unwrap_or(remaining).to_owned();
++    metadata.description = bounded_text(&metadata.description, "description")?;
++    let content = remaining.strip_prefix('\n').unwrap_or(remaining);
+     if content.trim().is_empty() {
+         bail!("persistent prompt content is empty");
+     }
+     if content.chars().count() > MAX_USER_INPUT_TEXT_CHARS {
+         bail!("persistent prompt content exceeds the composer limit");
+     }
++    Ok((metadata, content))
++}
++
++fn parse_prompt(file_name: &str, bytes: &[u8], expected_project: &str) -> Result<ProjectPrompt> {
++    let (metadata, content) = parse_prompt_parts(file_name, bytes, expected_project)?;
+     Ok(ProjectPrompt {
+         file_name: file_name.to_owned(),
+-        name: stem.clone(),
+-        description,
+-        project,
+-        id: stem,
++        name: metadata.id.clone(),
++        description: metadata.description,
++        project: metadata.project,
++        id: metadata.id,
+         created: metadata.created,
+         updated: metadata.updated,
+-        content: Some(content),
+-        disabled_reason: None,
++        content: Some(content.to_owned()),
+     })
+ }
+ 
+-fn disabled_prompt(file_name: &str, project: &str, reason: impl Into<String>) -> ProjectPrompt {
+-    let name = file_name
+-        .strip_suffix(".md")
+-        .unwrap_or(file_name)
+-        .to_owned();
+-    ProjectPrompt {
++fn parse_prompt_summary(
++    file_name: &str,
++    bytes: &[u8],
++    expected_project: &str,
++) -> Result<ProjectPromptSummary> {
++    let (metadata, _) = parse_prompt_parts(file_name, bytes, expected_project)?;
++    Ok(ProjectPromptSummary {
+         file_name: file_name.to_owned(),
++        name: metadata.id,
++        description: metadata.description,
++        disabled_reason: None,
++    })
++}
++
++fn disabled_prompt(file_name: &str, reason: impl Into<String>) -> ProjectPromptSummary {
++    let file_name: String = file_name.chars().map(|ch| if ch.is_control() { '?' } else { ch }).collect();
++    let name = file_name.strip_suffix(".md").unwrap_or(&file_name).to_owned();
++    ProjectPromptSummary {
++        file_name,
+         name,
+         description: "Unavailable prompt".to_owned(),
+-        project: project.to_owned(),
+-        id: String::new(),
+-        created: String::new(),
+-        updated: String::new(),
+-        content: None,
+         disabled_reason: Some(reason.into()),
+     }
+ }
+@@ -262,7 +285,7 @@
+     file_system: &AppServerFileSystem,
+     codex_home: &AppServerPath,
+     project_root: &AppServerPath,
+-) -> Result<Vec<ProjectPrompt>> {
++) -> Result<Vec<ProjectPromptSummary>> {
+     let (root, project) = server_prompts_root(codex_home, project_root)?;
+     file_system
+         .fs_ensure_directory_path(&root)
+@@ -281,7 +304,6 @@
+         if validate_prompt_file_name(&entry.file_name).is_err() {
+             prompts.push(disabled_prompt(
+                 &entry.file_name,
+-                &project,
+                 "Prompt file name is invalid; rename the file.",
+             ));
+             continue;
+@@ -290,7 +312,6 @@
+         if !entry.is_file || entry.is_directory {
+             prompts.push(disabled_prompt(
+                 &entry.file_name,
+-                &project,
+                 "Prompt is not a regular file.",
+             ));
+             continue;
+@@ -300,17 +321,15 @@
+             Err(error) => {
+                 prompts.push(disabled_prompt(
+                     &entry.file_name,
+-                    &project,
+                     format!("Prompt is unavailable: {error}"),
+                 ));
+                 continue;
+             }
+         };
+-        match parse_prompt(&entry.file_name, &bytes, &project) {
++        match parse_prompt_summary(&entry.file_name, &bytes, &project) {
+             Ok(prompt) => prompts.push(prompt),
+             Err(error) => prompts.push(disabled_prompt(
+                 &entry.file_name,
+-                &project,
+                 format!("Prompt is unavailable: {error}"),
+             )),
+         }
+@@ -402,6 +421,20 @@
+     }
+ 
+     #[test]
++    fn prompt_summary_preserves_validation_without_retaining_body() {
++        let bytes = encode_prompt("review.md", "Review changes", "codex", "Review this diff.").unwrap();
++        let summary = parse_prompt_summary("review.md", &bytes, "codex").unwrap();
++        assert_eq!(summary.name, "review");
++        assert_eq!(summary.description, "Review changes");
++        assert!(summary.disabled_reason.is_none());
++        assert!(parse_prompt_summary("review.md", &bytes, "other").is_err());
++        assert!(parse_prompt_summary("review.md", b"malformed", "codex").is_err());
++        let unavailable = disabled_prompt("bad\n.md", "Invalid name");
++        assert_eq!(unavailable.name, "bad?");
++        assert!(unavailable.disabled_reason.is_some());
++    }
++
++    #[test]
+     fn prompt_paths_reject_traversal_and_cross_project_metadata() {
+         assert!(normalize_prompt_file_name("../escape").is_err());
+         let bytes = encode_prompt("review.md", "Review", "other", "body").unwrap();
+diff --git a/codex-rs/tui/src/chatwidget/goal_menu.rs b/codex-rs/tui/src/chatwidget/goal_menu.rs
+--- a/codex-rs/tui/src/chatwidget/goal_menu.rs
++++ b/codex-rs/tui/src/chatwidget/goal_menu.rs
+@@ -4,7 +4,7 @@
+ #[cfg(test)]
+ use crate::goal_display::format_goal_elapsed_seconds;
+ use crate::goal_files;
+-use crate::project_goals::{ProjectGoal, ProjectGoalAction};
++use crate::project_goals::{ProjectGoalAction, ProjectGoalSummary};
+ #[cfg(test)]
+ use crate::status::format_tokens_compact;
+ 
+@@ -14,12 +14,7 @@
+         self.add_plain_history_lines(goal_summary_lines(&goal));
+     }
+ 
+-    pub(crate) fn show_project_goal_menu(
+-        &mut self,
+-        thread_id: ThreadId,
+-        goals: &[ProjectGoal],
+-    ) {
+-        let goal_count = goals.len();
++    pub(crate) fn show_project_goal_menu(&mut self, thread_id: ThreadId) {
+         let actions = [
+             ProjectGoalAction::New,
+             ProjectGoalAction::Select,
+@@ -44,11 +39,7 @@
+                 };
+                 SelectionItem {
+                     name: label,
+-                    description: Some(if action == ProjectGoalAction::Select || action == ProjectGoalAction::Delete {
+-                        format!("{description} ({goal_count} available)")
+-                    } else {
+-                        description.to_owned()
+-                    }),
++                    description: Some(description.to_owned()),
+                     actions: vec![Box::new(move |tx_sender| {
+                         tx_sender.send(AppEvent::ProjectGoalAction { thread_id, action });
+                     })],
+@@ -191,30 +182,37 @@
+     pub(crate) fn show_project_goal_selection(
+         &mut self,
+         thread_id: ThreadId,
+-        goals: Vec<ProjectGoal>,
++        goals: Vec<ProjectGoalSummary>,
+         delete: bool,
+     ) {
+         let items = goals
+             .into_iter()
+             .map(|goal| {
+                 let file_name = goal.file_name.clone();
++                let disabled_reason = goal.disabled_reason;
+                 SelectionItem {
+                     name: goal.description,
+                     description: Some(goal.file_name),
+-                    actions: vec![Box::new(move |tx| {
+-                        let event = if delete {
+-                            AppEvent::ConfirmDeleteProjectGoal {
+-                                thread_id,
+-                                file_name: file_name.clone(),
+-                            }
+-                        } else {
+-                            AppEvent::LoadProjectGoal {
+-                                thread_id,
+-                                file_name: file_name.clone(),
+-                            }
+-                        };
+-                        tx.send(event);
+-                    })],
++                    actions: if disabled_reason.is_some() {
++                        Vec::new()
++                    } else {
++                        vec![Box::new(move |tx| {
++                            let event = if delete {
++                                AppEvent::ConfirmDeleteProjectGoal {
++                                    thread_id,
++                                    file_name: file_name.clone(),
++                                }
++                            } else {
++                                AppEvent::LoadProjectGoal {
++                                    thread_id,
++                                    file_name: file_name.clone(),
++                                }
++                            };
++                            tx.send(event);
++                        })]
++                    },
++                    is_disabled: disabled_reason.is_some(),
++                    disabled_reason,
+                     dismiss_on_select: true,
+                     ..Default::default()
+                 }
+diff --git a/codex-rs/tui/src/chatwidget/prompt_menu.rs b/codex-rs/tui/src/chatwidget/prompt_menu.rs
+--- a/codex-rs/tui/src/chatwidget/prompt_menu.rs
++++ b/codex-rs/tui/src/chatwidget/prompt_menu.rs
+@@ -1,19 +1,11 @@
+ //! Selection and text-entry views for project-scoped saved prompts.
+ 
+ use super::*;
+-use crate::prompt_files::ProjectPrompt;
++use crate::prompt_files::ProjectPromptSummary;
+ use crate::prompt_files::ProjectPromptAction;
+ 
+ impl ChatWidget {
+-    pub(crate) fn show_project_prompt_menu(
+-        &mut self,
+-        thread_id: ThreadId,
+-        prompts: &[ProjectPrompt],
+-    ) {
+-        let prompt_count = prompts
+-            .iter()
+-            .filter(|prompt| prompt.content.is_some())
+-            .count();
++    pub(crate) fn show_project_prompt_menu(&mut self, thread_id: ThreadId) {
+         let actions = [
+             ProjectPromptAction::New,
+             ProjectPromptAction::Select,
+@@ -29,17 +21,9 @@
+                     ProjectPromptAction::Delete => "Confirm removal of a project prompt",
+                     ProjectPromptAction::SaveRecent => "Save the most recently submitted prompt",
+                 };
+-                let description = if matches!(
+-                    action,
+-                    ProjectPromptAction::Select | ProjectPromptAction::Delete
+-                ) {
+-                    format!("{description} ({prompt_count} available)")
+-                } else {
+-                    description.to_owned()
+-                };
+                 SelectionItem {
+                     name: action.menu_label().to_owned(),
+-                    description: Some(description),
++                    description: Some(description.to_owned()),
+                     actions: vec![Box::new(move |tx| {
+                         tx.send(AppEvent::ProjectPromptAction { thread_id, action });
+                     })],
+@@ -156,7 +140,7 @@
+     pub(crate) fn show_project_prompt_selection(
+         &mut self,
+         thread_id: ThreadId,
+-        prompts: Vec<ProjectPrompt>,
++        prompts: Vec<ProjectPromptSummary>,
+         delete: bool,
+     ) {
+         let items = prompts
+diff --git a/codex-rs/tui/src/app/thread_goal_actions.rs b/codex-rs/tui/src/app/thread_goal_actions.rs
+--- a/codex-rs/tui/src/app/thread_goal_actions.rs
++++ b/codex-rs/tui/src/app/thread_goal_actions.rs
+@@ -24,31 +24,13 @@
+ );
+ 
+ impl App {
+-    pub(super) async fn open_thread_goal_menu(
+-        &mut self,
+-        app_server: &mut AppServerSession,
+-        thread_id: ThreadId,
+-    ) {
++    pub(super) fn open_thread_goal_menu(&mut self, thread_id: ThreadId) {
+         if self.current_displayed_thread_id() != Some(thread_id) {
+             return;
+         }
+-        let (codex_home, project_root) = self.project_goal_context(app_server);
+-        let file_system = app_server.file_system();
+-        let goals = match project_goals::list_server_goals(
+-            &file_system,
+-            &codex_home,
+-            &project_root,
+-        )
+-        .await
+-        {
+-            Ok(goals) => goals,
+-            Err(err) => {
+-                self.chat_widget
+-                    .add_error_message(format!("Failed to read project goals: {err}"));
+-                return;
+-            }
+-        };
+-        self.chat_widget.show_project_goal_menu(thread_id, &goals);
++        // Opening the action menu must not read saved files or require a
++        // working filesystem backend. Storage is loaded only when needed.
++        self.chat_widget.show_project_goal_menu(thread_id);
+     }
+ 
+     pub(super) async fn handle_project_goal_action(
+diff --git a/codex-rs/tui/src/app/prompt_actions.rs b/codex-rs/tui/src/app/prompt_actions.rs
+--- a/codex-rs/tui/src/app/prompt_actions.rs
++++ b/codex-rs/tui/src/app/prompt_actions.rs
+@@ -6,24 +6,13 @@
+ use codex_protocol::ThreadId;
+ 
+ impl App {
+-    pub(super) async fn open_project_prompt_menu(
+-        &mut self,
+-        app_server: &mut AppServerSession,
+-        thread_id: ThreadId,
+-    ) {
++    pub(super) fn open_project_prompt_menu(&mut self, thread_id: ThreadId) {
+         if self.current_displayed_thread_id() != Some(thread_id) {
+             return;
+         }
+-        let (codex_home, project_root) = self.project_prompt_context(app_server);
+-        let file_system = app_server.file_system();
+-        match prompt_files::list_server_prompts(&file_system, &codex_home, &project_root).await {
+-            Ok(prompts) => self
+-                .chat_widget
+-                .show_project_prompt_menu(thread_id, &prompts),
+-            Err(error) => self
+-                .chat_widget
+-                .add_error_message(format!("Failed to read project prompts: {error}")),
+-        }
++        // Opening the action menu must not read saved files or require a
++        // working filesystem backend. Storage is loaded only when needed.
++        self.chat_widget.show_project_prompt_menu(thread_id);
+     }
+ 
+     pub(super) async fn handle_project_prompt_action(
+diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event_dispatch.rs
+--- a/codex-rs/tui/src/app/event_dispatch.rs
++++ b/codex-rs/tui/src/app/event_dispatch.rs
+@@ -2282,10 +2282,10 @@
+                 self.refresh_status_line_workspace_headline(app_server, request_id);
+             }
+             AppEvent::OpenThreadGoalMenu { thread_id } => {
+-                self.open_thread_goal_menu(app_server, thread_id).await;
++                self.open_thread_goal_menu(thread_id);
+             }
+             AppEvent::OpenProjectPromptMenu { thread_id } => {
+-                self.open_project_prompt_menu(app_server, thread_id).await;
++                self.open_project_prompt_menu(thread_id);
+             }
+             AppEvent::ProjectPromptAction { thread_id, action } => {
+                 self.handle_project_prompt_action(app_server, thread_id, action)
