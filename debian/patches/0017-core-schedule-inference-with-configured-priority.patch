@@ -1,0 +1,1243 @@
+diff --git a/codex-rs/core/src/client.rs b/codex-rs/core/src/client.rs
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -33,10 +33,14 @@
+ use std::sync::atomic::AtomicBool;
+ use std::sync::atomic::Ordering;
+ 
++mod inference_scheduler;
+ mod response_delivery;
+ #[path = "client_tool_metadata.rs"]
+ mod tool_metadata;
+ 
++use inference_scheduler::Class as InferenceClass;
++pub(crate) use inference_scheduler::InferenceScheduler;
++use inference_scheduler::Permit as InferencePermit;
+ use response_delivery::ResponseDelivery;
+ 
+ use crate::CodexResponsesHeaders;
+@@ -359,6 +363,7 @@
+ /// call site.
+ #[derive(Debug, Clone)]
+ pub struct ModelClient {
++    inference_scheduler: Option<InferenceScheduler>,
+     quote_guardian_replies: bool,
+     usage_attribution_policy: UsageAttributionPolicy,
+     state: Arc<ModelClientState>,
+@@ -394,6 +399,7 @@
+ pub struct ModelClientSession {
+     client: ModelClient,
+     websocket_session: WebsocketSession,
++    adaptive_priority_decision: Option<bool>,
+     /// Turn state for sticky routing.
+     ///
+     /// This is an `OnceLock` that stores the turn state value received from the server
+@@ -619,6 +625,8 @@
+ /// Generation settings shared by HTTP and WebSocket, including transport fallback.
+ #[derive(Clone)]
+ pub(crate) struct SamplingOptions {
++    /// Whether this live turn allows opt-in adaptive priority routing.
++    pub(crate) adaptive_priority: bool,
+     pub(crate) reasoning_effort: Option<ReasoningEffortConfig>,
+     pub(crate) reasoning_summary: ReasoningSummaryConfig,
+     pub(crate) service_tier: Option<String>,
+@@ -688,6 +696,7 @@
+             && !crate::guardian::is_basic_session_source(&session_source)
+             && !memory_consolidation;
+         Self {
++            inference_scheduler: None,
+             quote_guardian_replies: false,
+             state: Arc::new(ModelClientState {
+                 thread_id,
+@@ -729,6 +738,26 @@
+         }
+     }
+ 
++    pub(crate) fn with_inference_scheduler(mut self, scheduler: InferenceScheduler) -> Self {
++        self.inference_scheduler = Some(scheduler);
++        self
++    }
++
++    pub(crate) fn inference_scheduler(&self) -> Option<InferenceScheduler> {
++        self.inference_scheduler.clone()
++    }
++
++    async fn admit_class(
++        &self,
++        class: InferenceClass,
++        preemption: Option<(&CancellationToken, &AtomicBool)>,
++    ) -> Result<Option<InferencePermit>> {
++        match &self.inference_scheduler {
++            Some(scheduler) => scheduler.admit(class, preemption).await,
++            None => Ok(None),
++        }
++    }
++
+     pub(crate) fn with_executed_tool_calls(mut self, recorder: ExecutedToolCalls) -> Self {
+         self.executed_tool_calls = Some(recorder);
+         self
+@@ -846,6 +875,7 @@
+         ModelClientSession {
+             client: self.clone(),
+             websocket_session,
++            adaptive_priority_decision: None,
+             turn_state: Arc::new(OnceLock::new()),
+         }
+     }
+@@ -1103,6 +1133,7 @@
+             return Ok(Vec::new());
+         }
+         self.validate_required_cyber_access_program(/*programs*/ None)?;
++        let _admission = self.admit_class(InferenceClass::Background, None).await?;
+ 
+         let client_setup = self
+             .current_client_setup(ClientRouting::ConfiguredProvider)
+@@ -1142,6 +1173,61 @@
+             .map_err(|error| self.state.provider.map_api_error(error))
+     }
+ 
++    fn inference_class(
++        &self,
++        metadata: &CodexResponsesMetadata,
++        background: bool,
++    ) -> Option<InferenceClass> {
++        // Guardian decisions can be required while another stream owns a slot.
++        // Never introduce an admission dependency on that protected path.
++        if crate::guardian::is_basic_session_source(&self.state.session_source) {
++            return None;
++        }
++        if background
++            || matches!(metadata.request_kind, Some(CodexResponsesRequestKind::Memory))
++            || matches!(
++                &self.state.session_source,
++                SessionSource::Internal(InternalSessionSource::MemoryConsolidation)
++                    | SessionSource::SubAgent(SubAgentSource::MemoryConsolidation)
++            )
++            || matches!(
++                metadata.thread_source.as_ref(),
++                Some(codex_protocol::protocol::ThreadSource::Feature(feature)) if feature == "thread_title"
++            )
++        {
++            Some(InferenceClass::Background)
++        } else if matches!(
++            &self.state.session_source,
++            SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. } | SubAgentSource::Other(_) | SubAgentSource::Review)
++        ) {
++            Some(InferenceClass::Agent)
++        } else {
++            Some(InferenceClass::Interactive)
++        }
++    }
++
++    async fn admit_inference(
++        &self,
++        sampling: &mut SamplingOptions,
++        metadata: &CodexResponsesMetadata,
++        background: bool,
++        preemption: Option<(&CancellationToken, &AtomicBool)>,
++    ) -> Result<Option<InferencePermit>> {
++        let Some(class) = self.inference_class(metadata, background) else {
++            return Ok(None);
++        };
++        let permit = self.admit_class(class, preemption).await?;
++        // Detached memory extraction used to inherit the user's premium tier.
++        // It has no interactive dependency; keep explicit Flex and other tiers.
++        if permit.is_some()
++            && matches!(metadata.request_kind, Some(CodexResponsesRequestKind::Memory))
++            && matches!(sampling.service_tier.as_deref(), Some("priority" | "fast" | "ultrafast"))
++        {
++            sampling.service_tier = Some("default".to_string());
++        }
++        Ok(permit)
++    }
++
+     fn build_subagent_headers(&self) -> ApiHeaderMap {
+         let mut extra_headers = ApiHeaderMap::new();
+         add_originator_header(&mut extra_headers, self.state.originator.as_str());
+@@ -2103,6 +2189,40 @@
+         }
+     }
+ 
++    /// The detached HTTP path is used by background compaction. Normal turns
++    /// acquire once in open_model_response, across websocket/HTTP fallback.
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) async fn stream_responses_http(
++        &self,
++        turn_state: &Arc<OnceLock<String>>,
++        expected_auth_owner: Option<AuthOwner>,
++        event_sender: Option<&Sender<ProtocolEvent>>,
++        prompt: &Arc<Prompt>,
++        model_info: &ModelInfo,
++        session_telemetry: &SessionTelemetry,
++        mut sampling: SamplingOptions,
++        responses_metadata: &CodexResponsesMetadata,
++        inference_trace: &InferenceTraceContext,
++    ) -> Result<OpenedModelResponse> {
++        let admission = self
++            .client
++            .admit_inference(&mut sampling, responses_metadata, true, None)
++            .await?;
++        let mut opened = self.stream_responses_http_transport(
++            turn_state,
++            expected_auth_owner,
++            event_sender,
++            prompt,
++            model_info,
++            session_telemetry,
++            sampling,
++            responses_metadata,
++            inference_trace,
++        ).await?;
++        opened.admission = admission;
++        Ok(opened)
++    }
++
+     /// Streams a turn via the OpenAI Responses API over HTTP.
+     ///
+     /// Handles reasoning summaries, verbosity, and the `text` controls used for output schemas.
+@@ -2120,7 +2240,7 @@
+             turn.has_metadata_header = responses_metadata.has_turn_metadata()
+         )
+     )]
+-    pub(crate) async fn stream_responses_http(
++    async fn stream_responses_http_transport(
+         &self,
+         turn_state: &Arc<OnceLock<String>>,
+         expected_auth_owner: Option<AuthOwner>,
+@@ -2287,6 +2407,7 @@
+             match stream_result {
+                 Ok(stream) => {
+                     return Ok(OpenedModelResponse {
++                        admission: None,
+                         stream,
+                         telemetry: request_session_telemetry,
+                         trace: inference_trace_attempt,
+@@ -2718,6 +2839,7 @@
+             })?;
+             let (last_response_tx, last_response_rx) = oneshot::channel();
+             let stream = OpenedModelResponse {
++                admission: None,
+                 stream: stream_result,
+                 telemetry: request_session_telemetry,
+                 trace: inference_trace_attempt,
+@@ -2803,6 +2925,7 @@
+                 model_info,
+                 session_telemetry,
+                 SamplingOptions {
++                    adaptive_priority: false,
+                     reasoning_effort: effort,
+                     reasoning_summary: summary,
+                     service_tier,
+@@ -2870,6 +2993,7 @@
+             model_info,
+             session_telemetry,
+             SamplingOptions {
++                adaptive_priority: false,
+                 reasoning_effort: effort,
+                 reasoning_summary: summary,
+                 service_tier,
+@@ -2890,6 +3014,67 @@
+         responses_metadata: &CodexResponsesMetadata,
+         inference_trace: &InferenceTraceContext,
+     ) -> Result<OpenedModelResponse> {
++        self.open_model_response_with_preemption(
++            prompt,
++            model_info,
++            session_telemetry,
++            sampling,
++            responses_metadata,
++            inference_trace,
++            None,
++        )
++        .await
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) async fn open_model_response_with_preemption(
++        &mut self,
++        prompt: &Arc<Prompt>,
++        model_info: &ModelInfo,
++        session_telemetry: &SessionTelemetry,
++        mut sampling: SamplingOptions,
++        responses_metadata: &CodexResponsesMetadata,
++        inference_trace: &InferenceTraceContext,
++        preemption: Option<(&CancellationToken, &AtomicBool)>,
++    ) -> Result<OpenedModelResponse> {
++        let admission = self
++            .client
++            .admit_inference(&mut sampling, responses_metadata, false, preemption)
++            .await?;
++        let priority_allowed = sampling.adaptive_priority
++            && self.client.state.provider.info().is_openai()
++            && model_info.supports_service_tier("priority")
++            && provider_allows_service_tier(self.client.state.provider.info(), model_info, "priority");
++        if admission.as_ref().is_some_and(|permit| {
++            permit.adaptive_priority(
++                &mut self.adaptive_priority_decision,
++                priority_allowed,
++                sampling.service_tier.as_deref(),
++            )
++        }) {
++            sampling.service_tier = Some("priority".to_string());
++        }
++        let mut opened = self.open_model_response_transport(
++            prompt,
++            model_info,
++            session_telemetry,
++            sampling,
++            responses_metadata,
++            inference_trace,
++        ).await?;
++        opened.admission = admission;
++        Ok(opened)
++    }
++
++    async fn open_model_response_transport(
++        &mut self,
++        prompt: &Arc<Prompt>,
++        model_info: &ModelInfo,
++        session_telemetry: &SessionTelemetry,
++        sampling: SamplingOptions,
++        responses_metadata: &CodexResponsesMetadata,
++        inference_trace: &InferenceTraceContext,
++    ) -> Result<OpenedModelResponse> {
+         let wire_api = self.client.state.provider.info().wire_api;
+         match wire_api {
+             WireApi::Responses => {
+@@ -2916,7 +3101,7 @@
+                 }
+ 
+                 ResponsesHttpExecutor::new(&self.client)
+-                    .stream_responses_http(
++                    .stream_responses_http_transport(
+                         &self.turn_state,
+                         /*expected_auth_owner*/ None,
+                         self.client.event_sender.as_ref(),
+@@ -3034,6 +3219,7 @@
+ /// The transport has opened the provider stream. Its caller now chooses whether
+ /// a synchronous post-hook must finish before Core can use the response.
+ pub(crate) struct OpenedModelResponse {
++    admission: Option<InferencePermit>,
+     stream: codex_api::ResponseStream,
+     telemetry: SessionTelemetry,
+     trace: InferenceTraceAttempt,
+@@ -3062,15 +3248,8 @@
+         let interrupt = self.stream.interrupt.take();
+         // A response interceptor can hold even the first token until completion. Measure
+         // ordinary turn TTFT on the decoded provider stream, before any such wait.
+-        let provider_stream = if let Some(turn) = sampling_turn {
+-            futures::stream::unfold((self.stream, turn), |(mut stream, turn)| async move {
+-                let event = stream.next().await?;
+-                if let Ok(event) = &event {
+-                    crate::turn_timing::record_turn_ttft_metric(&turn, event).await;
+-                }
+-                Some((event, (stream, turn)))
+-            })
+-            .boxed()
++        let provider_stream = if sampling_turn.is_some() || self.admission.is_some() {
++            track_provider_stream(self.stream, sampling_turn, self.admission).boxed()
+         } else {
+             self.stream.boxed()
+         };
+@@ -3088,6 +3267,32 @@
+         stream.routing_affinity = routing_affinity;
+         Ok(stream)
+     }
++}
++
++// Keep the permit on the raw stream, not on downstream settlement or hooks.
++fn track_provider_stream<S>(
++    stream: S,
++    turn: Option<Arc<TurnContext>>,
++    admission: Option<InferencePermit>,
++) -> impl futures::Stream<Item = std::result::Result<ResponseEvent, ApiError>> + Send
++where
++    S: futures::Stream<Item = std::result::Result<ResponseEvent, ApiError>> + Unpin + Send + 'static,
++{
++    futures::stream::unfold(
++        (stream, turn, admission),
++        |(mut stream, turn, mut admission)| async move {
++            let event = stream.next().await?;
++            // Release before interceptors, accounting or post-hooks can wait
++            // on other requests. EOF and drop also release the owned permit.
++            if matches!(&event, Ok(ResponseEvent::Completed { .. }) | Err(_)) {
++                drop(admission.take());
++            }
++            if let (Some(turn), Ok(event)) = (turn.as_ref(), &event) {
++                crate::turn_timing::record_turn_ttft_metric(turn, event).await;
++            }
++            Some((event, (stream, turn, admission)))
++        },
++    )
+ }
+ 
+ fn map_response_events<S>(
+diff --git a/codex-rs/core/src/client_tests.rs b/codex-rs/core/src/client_tests.rs
+--- a/codex-rs/core/src/client_tests.rs
++++ b/codex-rs/core/src/client_tests.rs
+@@ -2897,6 +2897,7 @@
+     drop(tx_event);
+     let (last_response_tx, last_response_rx) = tokio::sync::oneshot::channel();
+     let mut stream = super::OpenedModelResponse {
++        admission: None,
+         stream: codex_api::ResponseStream {
+             routing_affinity: None,
+             rx_event,
+diff --git a/codex-rs/core/src/session/turn.rs b/codex-rs/core/src/session/turn.rs
+--- a/codex-rs/core/src/session/turn.rs
++++ b/codex-rs/core/src/session/turn.rs
+@@ -3183,11 +3183,14 @@
+     let mut resampling = crate::guardian::ResponseResampling::new(&sess, &prompt);
+     let interrupt_at_boundary = SamplingInterrupt::enabled(&turn_context);
+-    let mut stream_request = async |prompt: Arc<Prompt>| {
++    let admission_preempted = std::sync::atomic::AtomicBool::new(false);
++    let mut stream_request = async |prompt: Arc<Prompt>, admission_preempt: CancellationToken| {
++        admission_preempted.store(false, Ordering::Relaxed);
+         let send = client_session
+-            .open_model_response(
++            .open_model_response_with_preemption(
+                 &prompt,
+                 &step_context.settings.model_info,
+                 &step_context.session_telemetry,
+                 SamplingOptions {
++                    adaptive_priority: turn_context.config.features.enabled(Feature::FastMode),
+                     reasoning_effort: effort.clone(),
+                     reasoning_summary: step_context.settings.reasoning_summary,
+@@ -3196,4 +3199,5 @@
+                 responses_metadata,
+                 &inference_trace,
++                Some((&admission_preempt, &admission_preempted)),
+             )
+             .instrument(trace_span!("stream_request"));
+@@ -3214,5 +3218,5 @@
+             .await
+     };
+-    let mut stream = match stream_request(prompt)
++    let mut stream = match stream_request(prompt, preempt.clone())
+         .or_cancel(&cancellation_token)
+         .await?
+@@ -3223,4 +3227,11 @@
+                 SamplingInterrupt::unregister(&sess, &turn_context).await;
+             }
++            if admission_preempted.load(Ordering::Relaxed) && !cancellation_token.is_cancelled() {
++                return Ok(SamplingRequestResult {
++                    needs_follow_up: true,
++                    mailbox_preempted: false,
++                    last_agent_message: AssistantMessages::default(),
++                });
++            }
+             return Err(error);
+         }
+@@ -3829,6 +3840,18 @@
+                     pending_assessment = None;
+                     includes_reasoning = step_context.settings.model_info.use_responses_lite;
+-                    stream = match stream_request(prompt).or_cancel(&cancellation_token).await {
++                    stream = match stream_request(prompt, preempt.clone())
++                        .or_cancel(&cancellation_token)
++                        .await
++                    {
+                         Ok(Ok(stream)) => stream,
++                        Ok(Err(_)) if admission_preempted.load(Ordering::Relaxed)
++                            && !cancellation_token.is_cancelled() =>
++                        {
++                            break Ok(SamplingRequestResult {
++                                needs_follow_up: true,
++                                mailbox_preempted: *draining_for_mailbox,
++                                last_agent_message,
++                            });
++                        }
+                         Ok(Err(error)) => break Err(error),
+                         Err(error) => break Err(error.into()),
+diff --git a/codex-rs/core/src/compact.rs b/codex-rs/core/src/compact.rs
+--- a/codex-rs/core/src/compact.rs
++++ b/codex-rs/core/src/compact.rs
+@@ -886,6 +886,7 @@
+                 turn_context.model_info(),
+                 &turn_context.session_telemetry,
+                 SamplingOptions {
++                    adaptive_priority: false,
+                     reasoning_effort: sess
+                         .reasoning_effort_for_request(
+                             &turn_context.initial_settings,
+diff --git a/codex-rs/core/src/compact_remote_v2.rs b/codex-rs/core/src/compact_remote_v2.rs
+--- a/codex-rs/core/src/compact_remote_v2.rs
++++ b/codex-rs/core/src/compact_remote_v2.rs
+@@ -331,6 +331,7 @@
+                 &settings.model_info,
+                 &step_context.session_telemetry,
+                 SamplingOptions {
++                    adaptive_priority: false,
+                     reasoning_effort: effort,
+                     reasoning_summary: settings.reasoning_summary,
+                     service_tier: settings.service_tier.clone(),
+@@ -370,6 +371,7 @@
+             &settings.model_info,
+             &turn_context.session_telemetry,
+             SamplingOptions {
++                adaptive_priority: false,
+                 reasoning_effort: sess
+                     .reasoning_effort_for_request(settings, RequestEffortUsage::Compaction)
+                     .await,
+diff --git a/codex-rs/core/src/client/inference_scheduler.rs b/codex-rs/core/src/client/inference_scheduler.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/client/inference_scheduler.rs
+@@ -0,0 +1,371 @@
++//! Process-wide admission for model generation, not a provider rate limiter.
++//! Separate FIFO lanes reserve interactive capacity; weighted admission prevents
++//! eligible background and agent work from starving during interactive bursts.
++
++use std::collections::HashMap;
++use std::collections::VecDeque;
++use std::path::Path;
++use std::path::PathBuf;
++use std::sync::Arc;
++use std::sync::Mutex;
++use std::sync::MutexGuard;
++use std::sync::OnceLock;
++use std::sync::Weak;
++use std::sync::atomic::AtomicBool;
++use std::sync::atomic::Ordering;
++use std::time::Duration;
++use std::time::Instant;
++
++use codex_config::inference::InferenceConfig;
++use codex_protocol::error::CodexErr;
++use codex_protocol::error::Result;
++use tokio::sync::oneshot;
++use tokio_util::sync::CancellationToken;
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(super) enum Class {
++    Interactive,
++    Agent,
++    Background,
++}
++
++impl Class {
++    const fn index(self) -> usize {
++        self as usize
++    }
++}
++
++// One complete cycle gives every eligible lane a grant opportunity. FIFO within
++// a lane and skipping temporarily ineligible lanes keep capacity work-conserving.
++const ORDER: [Class; 7] = [
++    Class::Interactive,
++    Class::Interactive,
++    Class::Interactive,
++    Class::Interactive,
++    Class::Agent,
++    Class::Agent,
++    Class::Background,
++];
++
++#[derive(Clone, Copy)]
++struct Limits {
++    capacity: usize,
++    reserved_interactive: usize,
++    background_limit: usize,
++    queue_limit: usize,
++    congestion_threshold: Duration,
++}
++
++impl Limits {
++    fn from_config(config: InferenceConfig) -> Self {
++        Self {
++            capacity: config.max_in_flight(),
++            reserved_interactive: config.reserved_interactive(),
++            background_limit: config.background_limit(),
++            queue_limit: config.queue_limit(),
++            congestion_threshold: config.congestion_threshold(),
++        }
++    }
++
++    fn shared_capacity(self) -> usize {
++        self.capacity - self.reserved_interactive
++    }
++}
++
++#[derive(Clone, Copy, Debug)]
++struct AdmissionInfo {
++    waited: Duration,
++    congested: bool,
++}
++
++struct Waiter {
++    enqueued: Instant,
++    signal: oneshot::Sender<AdmissionInfo>,
++    granted: Arc<AtomicBool>,
++}
++
++#[derive(Default)]
++struct State {
++    running: [usize; 3],
++    queues: [VecDeque<Waiter>; 3],
++    cursor: usize,
++}
++
++impl State {
++    fn total(&self) -> usize {
++        self.running.iter().sum()
++    }
++
++    fn can_admit(&self, class: Class, limits: Limits) -> bool {
++        if self.total() >= limits.capacity {
++            return false;
++        }
++        let agents = self.running[Class::Agent.index()];
++        let background = self.running[Class::Background.index()];
++        match class {
++            Class::Interactive => true,
++            Class::Agent => agents + background < limits.shared_capacity(),
++            Class::Background => {
++                agents + background < limits.shared_capacity()
++                    && background < limits.background_limit
++            }
++        }
++    }
++
++    fn congested(&self, waited: Duration, limits: Limits) -> bool {
++        self.total() >= limits.shared_capacity() || waited >= limits.congestion_threshold
++    }
++
++    fn dispatch(&mut self, limits: Limits) {
++        loop {
++            let Some(slot) = (0..ORDER.len())
++                .map(|offset| (self.cursor + offset) % ORDER.len())
++                .find(|&slot| {
++                    let class = ORDER[slot];
++                    !self.queues[class.index()].is_empty() && self.can_admit(class, limits)
++                })
++            else {
++                return;
++            };
++            let class = ORDER[slot];
++            let Some(waiter) = self.queues[class.index()].pop_front() else {
++                continue;
++            };
++            let waited = waiter.enqueued.elapsed();
++            let info = AdmissionInfo {
++                waited,
++                congested: self.congested(waited, limits),
++            };
++            // Both the grant and cancellation cleanup are serialized by the
++            // state lock. A receiver dropped after send still returns its slot.
++            if waiter.signal.send(info).is_ok() {
++                waiter.granted.store(true, Ordering::Relaxed);
++                self.running[class.index()] += 1;
++                self.cursor = (slot + 1) % ORDER.len();
++            }
++        }
++    }
++}
++
++struct Scheduler {
++    config: InferenceConfig,
++    limits: Limits,
++    restart_warned: AtomicBool,
++    state: Mutex<State>,
++}
++
++impl Scheduler {
++    fn new(config: InferenceConfig) -> Self {
++        Self {
++            config,
++            limits: Limits::from_config(config),
++            restart_warned: AtomicBool::new(false),
++            state: Mutex::new(State::default()),
++        }
++    }
++
++    fn lock(&self) -> MutexGuard<'_, State> {
++        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
++    }
++
++    #[cfg(test)]
++    async fn acquire(self: &Arc<Self>, class: Class) -> Result<Permit> {
++        self.acquire_with_preemption(class, None).await
++    }
++
++    async fn acquire_with_preemption(
++        self: &Arc<Self>,
++        class: Class,
++        preemption: Option<(&CancellationToken, &AtomicBool)>,
++    ) -> Result<Permit> {
++        if let Some((token, preempted)) = preemption
++            && token.is_cancelled()
++        {
++            preempted.store(true, Ordering::Relaxed);
++            return Err(CodexErr::TurnAborted);
++        }
++        let (receiver, granted) = {
++            let mut state = self.lock();
++            // The common case allocates no waiter and performs no async wake.
++            if state.queues.iter().all(VecDeque::is_empty) && state.can_admit(class, self.limits) {
++                let info = AdmissionInfo {
++                    waited: Duration::ZERO,
++                    congested: state.congested(Duration::ZERO, self.limits),
++                };
++                state.running[class.index()] += 1;
++                return Ok(Permit {
++                    scheduler: Arc::clone(self),
++                    class,
++                    info,
++                });
++            }
++            if state.queues[class.index()].len() >= self.limits.queue_limit {
++                return Err(CodexErr::InvalidRequest(format!(
++                    "Local inference {class:?} queue is full; retry when capacity is available"
++                )));
++            }
++            let (signal, receiver) = oneshot::channel();
++            let granted = Arc::new(AtomicBool::new(false));
++            state.queues[class.index()].push_back(Waiter {
++                enqueued: Instant::now(),
++                signal,
++                granted: Arc::clone(&granted),
++            });
++            state.dispatch(self.limits);
++            (receiver, granted)
++        };
++        let mut pending = Pending {
++            scheduler: Arc::clone(self),
++            class,
++            granted,
++            armed: true,
++        };
++        let received = if let Some((token, preempted)) = preemption {
++            tokio::select! {
++                biased;
++                () = token.cancelled() => {
++                    preempted.store(true, Ordering::Relaxed);
++                    return Err(CodexErr::TurnAborted);
++                }
++                received = receiver => received,
++            }
++        } else {
++            receiver.await
++        };
++        let info = received
++            .map_err(|_| CodexErr::Fatal("local inference admission closed".to_string()))?;
++        pending.armed = false;
++        Ok(Permit {
++            scheduler: Arc::clone(self),
++            class,
++            info,
++        })
++    }
++
++    fn release(&self, class: Class) {
++        let mut state = self.lock();
++        state.running[class.index()] -= 1;
++        state.dispatch(self.limits);
++    }
++}
++
++// This guard owns a queued request until it is transferred to a Permit. It
++// handles both cancellation before a grant and cancellation after a grant but
++// before the waiting future is polled again.
++struct Pending {
++    scheduler: Arc<Scheduler>,
++    class: Class,
++    granted: Arc<AtomicBool>,
++    armed: bool,
++}
++
++impl Drop for Pending {
++    fn drop(&mut self) {
++        if !self.armed {
++            return;
++        }
++        let mut state = self.scheduler.lock();
++        if self.granted.load(Ordering::Relaxed) {
++            state.running[self.class.index()] -= 1;
++        } else {
++            state.queues[self.class.index()]
++                .retain(|waiter| !Arc::ptr_eq(&waiter.granted, &self.granted));
++        }
++        state.dispatch(self.scheduler.limits);
++    }
++}
++
++pub(super) struct Permit {
++    scheduler: Arc<Scheduler>,
++    class: Class,
++    info: AdmissionInfo,
++}
++
++impl Permit {
++    /// Premium routing is a separate, explicitly enabled policy. Preserve
++    /// configured flex and provider-specific tiers. The caller also checks
++    /// model/provider support and the live managed Fast Mode feature.
++    pub(super) fn adaptive_priority(
++        &self,
++        decision: &mut Option<bool>,
++        allowed: bool,
++        requested: Option<&str>,
++    ) -> bool {
++        if !self.scheduler.config.adaptive_priority_enabled()
++            || self.class != Class::Interactive
++            || !allowed
++            || !matches!(requested, None | Some("default"))
++        {
++            return false;
++        }
++        // Pin the first eligible decision for the turn; avoid oscillation,
++        // redundant replays and different choices on transport fallback.
++        *decision.get_or_insert(self.info.congested)
++    }
++}
++
++impl Drop for Permit {
++    fn drop(&mut self) {
++        self.scheduler.release(self.class);
++    }
++}
++
++/// One live admission domain per resolved Codex home in this process.
++#[derive(Clone)]
++pub(crate) struct InferenceScheduler(Arc<Scheduler>);
++
++impl std::fmt::Debug for InferenceScheduler {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("InferenceScheduler")
++            .field("config", &self.0.config)
++            .finish_non_exhaustive()
++    }
++}
++
++impl InferenceScheduler {
++    /// Capture the validated startup policy. A weak registry is accessed only
++    /// when constructing a manager or standalone session, never on admission.
++    pub(crate) fn for_home(home: &Path, config: InferenceConfig) -> Self {
++        static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Weak<Scheduler>>>> = OnceLock::new();
++        let mut registry = REGISTRY
++            .get_or_init(|| Mutex::new(HashMap::new()))
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        if let Some(existing) = registry.get(home).and_then(Weak::upgrade) {
++            if existing.config != config && !existing.restart_warned.swap(true, Ordering::Relaxed) {
++                tracing::warn!(
++                    "inference configuration changed; restart Codex to apply the new runtime policy"
++                );
++            }
++            return Self(existing);
++        }
++        registry.retain(|_, entry| entry.strong_count() > 0);
++        let scheduler = Arc::new(Scheduler::new(config));
++        registry.insert(home.to_path_buf(), Arc::downgrade(&scheduler));
++        Self(scheduler)
++    }
++
++    pub(super) async fn admit(
++        &self,
++        class: Class,
++        preemption: Option<(&CancellationToken, &AtomicBool)>,
++    ) -> Result<Option<Permit>> {
++        if !self.0.config.enabled() {
++            return Ok(None);
++        }
++        let permit = self.0.acquire_with_preemption(class, preemption).await?;
++        if permit.info.congested || !permit.info.waited.is_zero() {
++            tracing::debug!(
++                ?class,
++                queued_ms = permit.info.waited.as_millis() as u64,
++                congested = permit.info.congested,
++                "model inference admitted"
++            );
++        }
++        Ok(Some(permit))
++    }
++}
++
++#[cfg(test)]
++#[path = "inference_scheduler_tests.rs"]
++mod tests;
+diff --git a/codex-rs/core/src/client/inference_scheduler_tests.rs b/codex-rs/core/src/client/inference_scheduler_tests.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/core/src/client/inference_scheduler_tests.rs
+@@ -0,0 +1,284 @@
++use super::*;
++use futures::poll;
++use std::task::Poll;
++
++fn scheduler(capacity: usize, queue_limit: usize) -> Arc<Scheduler> {
++    use codex_config::inference::AdaptivePriorityToml;
++    use codex_config::inference::InferenceToml;
++
++    let config = InferenceToml {
++        max_in_flight: Some(capacity),
++        reserved_interactive: Some(1),
++        background_limit: Some(1),
++        queue_limit: Some(queue_limit),
++        adaptive_priority: Some(AdaptivePriorityToml {
++            enabled: Some(true),
++        }),
++        ..Default::default()
++    }
++    .resolve()
++    .unwrap();
++    Arc::new(Scheduler::new(config))
++}
++
++#[tokio::test]
++async fn reserves_interactive_capacity_and_bounds_background_concurrency() {
++    let scheduler = scheduler(4, 8);
++    let background = scheduler.acquire(Class::Background).await.unwrap();
++    let mut next_background = Box::pin(scheduler.acquire(Class::Background));
++    assert!(matches!(poll!(next_background.as_mut()), Poll::Pending));
++    let agent_one = scheduler.acquire(Class::Agent).await.unwrap();
++    let agent_two = scheduler.acquire(Class::Agent).await.unwrap();
++    let mut next_agent = Box::pin(scheduler.acquire(Class::Agent));
++    assert!(matches!(poll!(next_agent.as_mut()), Poll::Pending));
++
++    let mut interactive = Box::pin(scheduler.acquire(Class::Interactive));
++    let Poll::Ready(Ok(interactive)) = poll!(interactive.as_mut()) else {
++        panic!("reserved interactive slot must be immediately available");
++    };
++    assert!(interactive.info.congested);
++    drop(agent_one);
++    let next_agent = next_agent.await.unwrap();
++    assert!(matches!(poll!(next_background.as_mut()), Poll::Pending));
++    drop(background);
++    let next_background = next_background.await.unwrap();
++    drop((agent_two, interactive, next_agent, next_background));
++    assert_eq!(scheduler.lock().running, [0; 3]);
++}
++
++#[tokio::test]
++async fn weighted_fifo_admits_each_eligible_lane_during_interactive_bursts() {
++    let scheduler = scheduler(3, 16);
++    let first = scheduler.acquire(Class::Interactive).await.unwrap();
++    let _second = scheduler.acquire(Class::Interactive).await.unwrap();
++    let _third = scheduler.acquire(Class::Interactive).await.unwrap();
++    let mut interactive = (0..5)
++        .map(|_| Box::pin(scheduler.acquire(Class::Interactive)))
++        .collect::<Vec<_>>();
++    for request in &mut interactive {
++        assert!(matches!(poll!(request.as_mut()), Poll::Pending));
++    }
++    let mut first_agent = Box::pin(scheduler.acquire(Class::Agent));
++    let mut second_agent = Box::pin(scheduler.acquire(Class::Agent));
++    let mut background = Box::pin(scheduler.acquire(Class::Background));
++    assert!(matches!(poll!(first_agent.as_mut()), Poll::Pending));
++    assert!(matches!(poll!(second_agent.as_mut()), Poll::Pending));
++    assert!(matches!(poll!(background.as_mut()), Poll::Pending));
++    drop(first);
++    for _ in 0..4 {
++        let mut request = interactive.remove(0);
++        let Poll::Ready(Ok(permit)) = poll!(request.as_mut()) else {
++            panic!("interactive FIFO order changed");
++        };
++        drop(permit);
++    }
++    assert!(matches!(poll!(interactive[0].as_mut()), Poll::Pending));
++    assert!(matches!(poll!(second_agent.as_mut()), Poll::Pending));
++    let Poll::Ready(Ok(permit)) = poll!(first_agent.as_mut()) else {
++        panic!("agent lane starved");
++    };
++    drop(permit);
++    let Poll::Ready(Ok(permit)) = poll!(second_agent.as_mut()) else {
++        panic!("second agent should receive its weighted grant");
++    };
++    drop(permit);
++    let Poll::Ready(Ok(permit)) = poll!(background.as_mut()) else {
++        panic!("background lane starved");
++    };
++    drop(permit);
++    assert!(matches!(poll!(interactive[0].as_mut()), Poll::Ready(Ok(_))));
++}
++
++#[tokio::test]
++async fn cancellation_reclaims_queued_and_already_granted_slots() {
++    let scheduler = scheduler(3, 1);
++    let one = scheduler.acquire(Class::Interactive).await.unwrap();
++    let two = scheduler.acquire(Class::Interactive).await.unwrap();
++    let three = scheduler.acquire(Class::Interactive).await.unwrap();
++    let mut cancelled = Box::pin(scheduler.acquire(Class::Interactive));
++    assert!(matches!(poll!(cancelled.as_mut()), Poll::Pending));
++    assert!(scheduler.acquire(Class::Interactive).await.is_err());
++    drop(cancelled);
++    assert!(scheduler.lock().queues[Class::Interactive.index()].is_empty());
++
++    let mut granted = Box::pin(scheduler.acquire(Class::Interactive));
++    assert!(matches!(poll!(granted.as_mut()), Poll::Pending));
++    drop(one);
++    // The slot was granted, but the waiting future has not been polled again.
++    assert_eq!(scheduler.lock().total(), 3);
++    drop(granted);
++    assert_eq!(scheduler.lock().total(), 2);
++    let replacement = scheduler.acquire(Class::Interactive).await.unwrap();
++    drop((two, three, replacement));
++    assert_eq!(scheduler.lock().running, [0; 3]);
++}
++
++#[tokio::test]
++async fn adaptive_priority_is_pinned_and_never_promotes_other_lanes_or_tiers() {
++    let scheduler = scheduler(3, 8);
++    let first = scheduler.acquire(Class::Interactive).await.unwrap();
++    let mut idle_decision = None;
++    assert!(!first.adaptive_priority(&mut idle_decision, true, None));
++    let second = scheduler.acquire(Class::Interactive).await.unwrap();
++    let third = scheduler.acquire(Class::Interactive).await.unwrap();
++    let mut decision = None;
++    assert!(!third.adaptive_priority(&mut decision, false, None));
++    assert!(!third.adaptive_priority(&mut decision, true, Some("flex")));
++    assert!(third.adaptive_priority(&mut decision, true, Some("default")));
++    assert!(!third.adaptive_priority(&mut idle_decision, true, None));
++    drop((second, third));
++    assert!(first.adaptive_priority(&mut decision, true, None));
++    let background = scheduler.acquire(Class::Background).await.unwrap();
++    assert!(!background.adaptive_priority(&mut decision, true, None));
++}
++
++#[tokio::test]
++async fn steering_cancels_waiting_or_granted_admission_without_leaking_capacity() {
++    let scheduler = scheduler(3, 8);
++    let one = scheduler.acquire(Class::Interactive).await.unwrap();
++    let two = scheduler.acquire(Class::Interactive).await.unwrap();
++    let three = scheduler.acquire(Class::Interactive).await.unwrap();
++    let token = CancellationToken::new();
++    let preempted = AtomicBool::new(false);
++    let mut queued = Box::pin(scheduler.acquire_with_preemption(
++        Class::Interactive,
++        Some((&token, &preempted)),
++    ));
++    assert!(matches!(poll!(queued.as_mut()), Poll::Pending));
++    token.cancel();
++    assert!(matches!(poll!(queued.as_mut()), Poll::Ready(Err(_))));
++    assert!(preempted.load(Ordering::Relaxed));
++    assert!(scheduler.lock().queues[Class::Interactive.index()].is_empty());
++
++    let token = CancellationToken::new();
++    let preempted = AtomicBool::new(false);
++    let mut granted = Box::pin(scheduler.acquire_with_preemption(
++        Class::Interactive,
++        Some((&token, &preempted)),
++    ));
++    assert!(matches!(poll!(granted.as_mut()), Poll::Pending));
++    drop(one);
++    token.cancel();
++    assert!(matches!(poll!(granted.as_mut()), Poll::Ready(Err(_))));
++    assert!(preempted.load(Ordering::Relaxed));
++    assert_eq!(scheduler.lock().total(), 2);
++    drop((two, three));
++    assert_eq!(scheduler.lock().total(), 0);
++}
++
++#[tokio::test]
++async fn provider_stream_releases_admission_on_terminal_eof_error_and_drop() {
++    use codex_api::ApiError;
++    use codex_api::ResponseEvent;
++    use futures::StreamExt;
++
++    let scheduler = scheduler(3, 8);
++    let permit = scheduler.acquire(Class::Interactive).await.unwrap();
++    let completed = ResponseEvent::Completed {
++        response_id: "test".to_string(),
++        token_usage: None,
++        usage_metadata: None,
++        reasoning_removals: None,
++        end_turn: None,
++    };
++    let upstream = futures::stream::iter([Ok(completed)]).chain(futures::stream::pending());
++    let mut stream = super::super::track_provider_stream(upstream, None, Some(permit)).boxed();
++    assert_eq!(scheduler.lock().total(), 1);
++    assert!(matches!(
++        stream.next().await,
++        Some(Ok(ResponseEvent::Completed { .. }))
++    ));
++    assert_eq!(scheduler.lock().total(), 0);
++    drop(stream);
++
++    let permit = scheduler.acquire(Class::Background).await.unwrap();
++    let upstream = futures::stream::iter([Err(ApiError::Stream("failed".to_string()))]);
++    let mut stream = super::super::track_provider_stream(upstream, None, Some(permit)).boxed();
++    assert!(matches!(stream.next().await, Some(Err(_))));
++    assert_eq!(scheduler.lock().total(), 0);
++    drop(stream);
++
++    let permit = scheduler.acquire(Class::Agent).await.unwrap();
++    let mut stream =
++        super::super::track_provider_stream(futures::stream::empty(), None, Some(permit)).boxed();
++    assert!(stream.next().await.is_none());
++    assert_eq!(scheduler.lock().total(), 0);
++    drop(stream);
++
++    let permit = scheduler.acquire(Class::Interactive).await.unwrap();
++    let mut stream =
++        super::super::track_provider_stream(futures::stream::pending(), None, Some(permit)).boxed();
++    assert!(matches!(poll!(stream.next()), Poll::Pending));
++    drop(stream);
++    assert_eq!(scheduler.lock().total(), 0);
++}
++
++#[tokio::test]
++async fn same_home_shares_one_startup_policy_and_distinct_homes_are_isolated() {
++    use codex_config::inference::InferenceToml;
++
++    let first_home = tempfile::tempdir().unwrap();
++    let other_home = tempfile::tempdir().unwrap();
++    let startup = InferenceToml {
++        max_in_flight: Some(3),
++        ..Default::default()
++    }
++    .resolve()
++    .unwrap();
++    let changed = InferenceToml {
++        enabled: Some(false),
++        ..Default::default()
++    }
++    .resolve()
++    .unwrap();
++    let first = InferenceScheduler::for_home(first_home.path(), startup);
++    let second = InferenceScheduler::for_home(first_home.path(), changed);
++    let other = InferenceScheduler::for_home(other_home.path(), changed);
++    assert!(Arc::ptr_eq(&first.0, &second.0));
++    assert!(!Arc::ptr_eq(&first.0, &other.0));
++    assert!(other.admit(Class::Interactive, None).await.unwrap().is_none());
++
++    let one = first.admit(Class::Interactive, None).await.unwrap().unwrap();
++    let two = first.admit(Class::Interactive, None).await.unwrap().unwrap();
++    let three = second.admit(Class::Interactive, None).await.unwrap().unwrap();
++    let mut waiting = Box::pin(second.admit(Class::Interactive, None));
++    assert!(matches!(poll!(waiting.as_mut()), Poll::Pending));
++    drop(one);
++    let Poll::Ready(Ok(Some(replacement))) = poll!(waiting.as_mut()) else {
++        panic!("same-home manager did not release shared capacity");
++    };
++    drop(waiting);
++    drop((two, three, replacement));
++    assert_eq!(first.0.lock().total(), 0);
++    drop((first, second));
++
++    let restarted = InferenceScheduler::for_home(first_home.path(), changed);
++    assert!(restarted.admit(Class::Interactive, None).await.unwrap().is_none());
++}
++
++#[tokio::test]
++async fn default_policy_never_escalates_to_premium() {
++    let scheduler = Arc::new(Scheduler::new(InferenceConfig::default()));
++    let mut running = Vec::new();
++    for _ in 0..8 {
++        running.push(scheduler.acquire(Class::Interactive).await.unwrap());
++    }
++    let permit = running.last().unwrap();
++    assert!(permit.info.congested);
++    assert!(!permit.adaptive_priority(&mut None, true, None));
++}
++
++#[tokio::test]
++async fn already_preempted_request_never_acquires_idle_capacity() {
++    let scheduler = scheduler(3, 8);
++    let token = CancellationToken::new();
++    token.cancel();
++    let marker = AtomicBool::new(false);
++    assert!(
++        scheduler.acquire_with_preemption(Class::Interactive, Some((&token, &marker)))
++            .await
++            .is_err()
++    );
++    assert!(marker.load(Ordering::Relaxed));
++    assert_eq!(scheduler.lock().total(), 0);
++}
+diff --git a/codex-rs/core/src/thread_manager.rs b/codex-rs/core/src/thread_manager.rs
+--- a/codex-rs/core/src/thread_manager.rs
++++ b/codex-rs/core/src/thread_manager.rs
+@@ -608,6 +608,7 @@
+ /// `Arc` reference that can be downgraded to by `LocalAgentControl` while preventing every single
+ /// function to require an `Arc<&Self>`.
+ pub(crate) struct ThreadManagerState {
++    inference_scheduler: crate::client::InferenceScheduler,
+     // Eviction updates this registry and residency together, locking the registry first.
+     pub(crate) threads: ThreadRegistry,
+     guardian_policy_loader: Option<Arc<dyn GuardianPolicyLoader>>,
+@@ -713,6 +714,10 @@
+             };
+         Self {
+             state: Arc::new(ThreadManagerState {
++                inference_scheduler: crate::client::InferenceScheduler::for_home(
++                    config.codex_home.as_path(),
++                    config.inference,
++                ),
+                 threads: ThreadRegistry::default(),
+                 guardian_policy_loader: None,
+                 shared_thread_instructions: Default::default(),
+@@ -926,6 +931,10 @@
+         let agent_graph_store = local_agent_graph_store_from_state_db(state_db.as_ref());
+         Self {
+             state: Arc::new(ThreadManagerState {
++                inference_scheduler: crate::client::InferenceScheduler::for_home(
++                    codex_home.as_path(),
++                    Default::default(),
++                ),
+                 runtime_auth,
+                 threads: ThreadRegistry::default(),
+                 guardian_policy_loader: None,
+@@ -976,6 +985,11 @@
+         self.state.session_source.clone()
+     }
+ 
++    /// Attach detached model work to this manager's shared admission policy.
++    pub fn configure_model_client_inference(&self, client: crate::ModelClient) -> crate::ModelClient {
++        client.with_inference_scheduler(self.state.inference_scheduler.clone())
++    }
++
+     pub fn auth_manager(&self) -> Arc<AuthManager> {
+         self.state.auth_manager.clone()
+     }
+@@ -3098,6 +3112,7 @@
+         };
+         let registered = Arc::new(AtomicBool::new(false));
+         thread_extension_init.insert(ThreadRegistrationReceipt(Arc::clone(&registered)));
++        thread_extension_init.insert(self.inference_scheduler.clone());
+         let spawn_result = Session::spawn(SessionSpawnArgs {
+             child_service_tier,
+             attached_thread,
+diff --git a/codex-rs/core/src/session/session.rs b/codex-rs/core/src/session/session.rs
+--- a/codex-rs/core/src/session/session.rs
++++ b/codex-rs/core/src/session/session.rs
+@@ -1922,6 +1922,17 @@
+                 workspace_routing.as_ref().clone(),
+                 extensions.model_request_contributors().to_vec(),
+             )
++            .with_inference_scheduler(
++                thread_extension_data
++                    .get::<crate::client::InferenceScheduler>()
++                    .map(|scheduler| scheduler.as_ref().clone())
++                    .unwrap_or_else(|| {
++                        crate::client::InferenceScheduler::for_home(
++                            config.codex_home.as_path(),
++                            config.inference,
++                        )
++                    }),
++            )
+             .with_guardian_reply_rendering(
+                 thread_extension_data
+                     .get::<crate::client::QuoteGuardianReplies>()
+diff --git a/codex-rs/core/src/codex_delegate.rs b/codex-rs/core/src/codex_delegate.rs
+--- a/codex-rs/core/src/codex_delegate.rs
++++ b/codex-rs/core/src/codex_delegate.rs
+@@ -102,6 +102,9 @@
+     };
+     let mut thread_extension_init = codex_extension_api::ExtensionDataInit::default();
+     thread_extension_init.insert(isolation);
++    if let Some(scheduler) = parent_session.services.model_client.inference_scheduler() {
++        thread_extension_init.insert(scheduler);
++    }
+     if config.guardian_model_provider.is_some()
+         && Arc::ptr_eq(&auth_manager, &parent_session.services.auth_manager)
+         && let Some(context) = parent_session
+diff --git a/codex-rs/memories/write/src/runtime.rs b/codex-rs/memories/write/src/runtime.rs
+--- a/codex-rs/memories/write/src/runtime.rs
++++ b/codex-rs/memories/write/src/runtime.rs
+@@ -347,6 +347,7 @@
+             Vec::new(),
+         );
+ 
++        let model_client = self.thread_manager.configure_model_client_inference(model_client);
+         let mut client_session = model_client.new_session();
+         let window_id = format!("{}:0", self.thread_id);
+         let responses_metadata = detached_memory_responses_metadata(

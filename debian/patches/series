@@ -11,3 +11,7 @@
 0011-memory-bound-snapshot-io-and-recover-interrupted-generations.patch
 0012-build-disambiguate-plugin-ipc-frame-payloads.patch
 0013-tls-use-workspace-crypto-provider-for-tcp-tunnel.patch
+0014-build-complete-config-initializer-and-recursion-limits.patch
+0015-config-add-native-inference-policy.patch
+0016-core-resolve-inference-policy-from-config.patch
+0017-core-schedule-inference-with-configured-priority.patch

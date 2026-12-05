@@ -42,7 +42,14 @@ python3 "${SCRIPT_DIR}/rust_toolchain.py" --repo-root "${REPO_ROOT}" --check --c
 "${cargo_cmd[@]}" check --target "${CARGO_BUILD_TARGET}" \
   -p codex-cli -p codex-state -p codex-models-manager -p codex-prompts -p codex-config \
   -p codex-memories-write -p codex-mcp-extension \
-  -p codex-code-mode-runtime -p codex-plugin-host -p codex-tcp-tunnel
+  -p codex-code-mode-runtime -p codex-plugin-host -p codex-tcp-tunnel \
+  -p codex-thread-manager-sample -p codex-app-server -p codex-queue-extension
+# Like the release build, use the trusted generator inside the disposable
+# checkout. Do this before schema fixture tests so they exercise the schema
+# actually shipped by the patched runtime, not the pre-generation upstream
+# fixture. The second generation below still checks exact derivation equality.
+"${cargo_cmd[@]}" run --target "${CARGO_BUILD_TARGET}" \
+  -p codex-config-schema --bin codex-write-config-schema -- --out "${REPO_ROOT}/codex-rs/core/config.schema.json"
 # Include integration tests as well as library tests for changed subsystems.
 "${cargo_cmd[@]}" test --target "${CARGO_BUILD_TARGET}" \
   -p codex-config -p codex-prompts -p codex-models-manager -p codex-state \

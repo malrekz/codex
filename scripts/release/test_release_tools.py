@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "patches" / "release"))
 
 import codex_version
+import config as config_generator
 import release_contract
 import verify_release_bin_contract as bin_contract
 import verify_rust_release_source_contract as rust_source_contract
@@ -84,6 +85,57 @@ class ReleaseToolsTest(unittest.TestCase):
             with self.subTest(error_pattern=error_pattern):
                 with self.assertRaisesRegex(ValueError, error_pattern):
                     self.resolve(paths)
+
+    def test_inference_config_example_uses_schema_defaults(self) -> None:
+        defaults = {
+            "enabled": True,
+            "max_in_flight": 8,
+            "reserved_interactive": 2,
+            "background_limit": 2,
+            "queue_limit": 128,
+            "congestion_threshold_ms": 250,
+        }
+        schema = {
+            "type": "object",
+            "properties": {"inference": {"$ref": "#/definitions/InferenceToml"}},
+            "definitions": {
+                "InferenceToml": {
+                    "type": "object",
+                    "properties": {
+                        **{
+                            key: {
+                                "type": "boolean" if isinstance(value, bool) else "integer",
+                                "default": value,
+                            }
+                            for key, value in defaults.items()
+                        },
+                        "adaptive_priority": {"$ref": "#/definitions/AdaptivePriorityToml"},
+                    },
+                },
+                "AdaptivePriorityToml": {
+                    "type": "object",
+                    "properties": {"enabled": {"type": "boolean", "default": False}},
+                },
+            },
+        }
+        rendered = config_generator.render_config(
+            schema, self.root / "config.schema.json", self.root, {}, {}
+        )
+        self.assertIn("# [inference]", rendered)
+        self.assertIn("# [inference.adaptive_priority]", rendered)
+        self.assertEqual(tomllib.loads("\n".join(rendered)), {})
+        # Activate only the generated assignments and headers, leaving prose
+        # comments alone. The result must be the documented default policy.
+        uncommented = [
+            line[2:]
+            for line in rendered
+            if line.startswith("# [")
+            or any(line.startswith(f"# {key} = ") for key in defaults)
+        ]
+        self.assertEqual(
+            tomllib.loads("\n".join(uncommented)),
+            {"inference": {**defaults, "adaptive_priority": {"enabled": False}}},
+        )
 
     def test_workspace_version_updates_lockfile_without_cargo(self) -> None:
         cargo_toml = self.root / "Cargo.toml"

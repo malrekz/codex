@@ -1,0 +1,511 @@
+diff --git a/codex-rs/config/src/lib.rs b/codex-rs/config/src/lib.rs
+--- a/codex-rs/config/src/lib.rs
++++ b/codex-rs/config/src/lib.rs
+@@ -22,6 +22,7 @@
+ mod hook_config;
+ mod host_name;
+ mod in_app_browser_requirements;
++pub mod inference;
+ pub mod instruction_overrides;
+ mod key_aliases;
+ pub mod loader;
+diff --git a/codex-rs/config/src/config_toml.rs b/codex-rs/config/src/config_toml.rs
+--- a/codex-rs/config/src/config_toml.rs
++++ b/codex-rs/config/src/config_toml.rs
+@@ -515,6 +515,9 @@
+     /// Memories subsystem settings.
+     pub memories: Option<MemoriesToml>,
+ 
++    /// User-owned inference admission and adaptive priority policy.
++    pub inference: Option<crate::inference::InferenceToml>,
++
+     /// User-level skill config entries keyed by SKILL.md path.
+     pub skills: Option<SkillsConfig>,
+ 
+@@ -899,6 +902,11 @@
+ }
+ 
+ impl ConfigToml {
++    /// Resolve inference limits after configuration layers have been merged.
++    pub fn resolve_inference(&self) -> std::io::Result<crate::inference::InferenceConfig> {
++        self.inference.unwrap_or_default().resolve()
++    }
++
+     /// Derive the effective permission profile from sandbox config.
+     ///
+     /// Call this only after ruling out `default_permissions`: named
+diff --git a/codex-rs/config/src/state.rs b/codex-rs/config/src/state.rs
+--- a/codex-rs/config/src/state.rs
++++ b/codex-rs/config/src/state.rs
+@@ -367,9 +367,50 @@
+             project_trust: None,
+         };
+         stack.validate_project_mitm_profiles()?;
++        stack.validate_inference_config()?;
+         Ok(stack)
+     }
+ 
++    /// Validate global inference settings at their source and after merging.
++    fn validate_inference_config(&self) -> std::io::Result<()> {
++        let mut merged = TomlValue::Table(toml::map::Map::new());
++        for layer in self.layers_low_to_high() {
++            let Some(value) = layer.config.get("inference") else {
++                continue;
++            };
++            if matches!(
++                &layer.name,
++                ConfigLayerSource::Project { .. }
++                    | ConfigLayerSource::User { profile: Some(_), .. }
++                    | ConfigLayerSource::SessionFlags
++            ) {
++                return Err(std::io::Error::new(
++                    std::io::ErrorKind::InvalidInput,
++                    format!(
++                        "inference settings belong in the base Codex home config.toml or system/managed config, not {}",
++                        format_config_layer_source(&layer.name, CONFIG_TOML_FILE)
++                    ),
++                ));
++            }
++            let raw: crate::inference::InferenceToml =
++                value.clone().try_into().map_err(|error| {
++                    std::io::Error::new(
++                        std::io::ErrorKind::InvalidData,
++                        format!(
++                            "invalid inference policy in {}: {error}",
++                            format_config_layer_source(&layer.name, CONFIG_TOML_FILE)
++                        ),
++                    )
++                })?;
++            raw.validate_ranges()?;
++            merge_toml_values(&mut merged, value);
++        }
++        let raw: crate::inference::InferenceToml = merged
++            .try_into()
++            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
++        raw.resolve().map(|_| ())
++    }
++
+     /// Recheck project provenance after combining layer snapshots as well as on initial load.
+     pub fn validate_project_mitm_profiles(&self) -> std::io::Result<()> {
+         crate::loader::validate_project_mitm_profiles(
+@@ -664,7 +705,7 @@
+             Some(index) => layers.insert(index, Arc::new(user_layer)),
+             None => layers.push(Arc::new(user_layer)),
+         }
+-        Ok(Self {
++        let stack = Self {
+             layers,
+             cloud_config_binding: self.cloud_config_binding.clone(),
+             mcp_ema_cancellation: self.mcp_ema_cancellation.clone(),
+@@ -679,7 +720,9 @@
+             startup_warnings: self.startup_warnings.clone(),
+             is_projectless: self.is_projectless,
+             project_trust: self.project_trust.clone(),
+-        })
++        };
++        stack.validate_inference_config()?;
++        Ok(stack)
+     }
+ 
+     /// Adds local session configuration while retaining independently owned runtime snapshots.
+@@ -696,6 +739,7 @@
+         );
+         validate_enabled_config_layers(self.all_layers_low_to_high())?;
+         self.validate_project_mitm_profiles()?;
++        self.validate_inference_config()?;
+         Ok(self)
+     }
+ 
+diff --git a/codex-rs/config/src/inference.rs b/codex-rs/config/src/inference.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/config/src/inference.rs
+@@ -0,0 +1,164 @@
++//! User-owned inference admission policy, resolved before runtime startup.
++
++use schemars::JsonSchema;
++use serde::Deserialize;
++use serde::Serialize;
++use std::io;
++use std::time::Duration;
++
++/// Process-wide inference settings. Configure in the base Codex home config.toml
++/// or system/managed config, not in project or per-thread overrides.
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
++#[serde(deny_unknown_fields)]
++#[schemars(deny_unknown_fields)]
++pub struct InferenceToml {
++    /// Enable local admission scheduling. Defaults to true; changes require a runtime restart.
++    pub enabled: Option<bool>,
++    /// Maximum simultaneous admitted requests across all lanes. Defaults to 8.
++    #[schemars(range(min = 3, max = 128))]
++    pub max_in_flight: Option<usize>,
++    /// Slots reserved for interactive requests. Defaults to 2, at most max_in_flight - 1.
++    #[schemars(range(min = 1, max = 127))]
++    pub reserved_interactive: Option<usize>,
++    /// Maximum simultaneous background requests. Defaults to 2, bounded by shared capacity.
++    #[schemars(range(min = 1, max = 127))]
++    pub background_limit: Option<usize>,
++    /// Maximum waiting requests per FIFO lane. Defaults to 128.
++    #[schemars(range(min = 1, max = 4096))]
++    pub queue_limit: Option<usize>,
++    /// Local queue delay in milliseconds that indicates congestion. Defaults to 250.
++    #[schemars(range(min = 1, max = 60000))]
++    pub congestion_threshold_ms: Option<usize>,
++    /// Optional provider priority escalation for congested interactive turns.
++    pub adaptive_priority: Option<AdaptivePriorityToml>,
++}
++
++/// Premium routing is an explicit opt-in and still requires managed Fast Mode,
++/// compatible model/provider support and an eligible configured service tier.
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
++#[serde(deny_unknown_fields)]
++#[schemars(deny_unknown_fields)]
++pub struct AdaptivePriorityToml {
++    /// Enable adaptive priority routing. Defaults to false; may incur additional usage cost.
++    pub enabled: Option<bool>,
++}
++
++/// Validated, immutable runtime policy. Private fields prevent invalid capacity
++/// relationships from reaching the scheduler through an embedded client.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct InferenceConfig {
++    enabled: bool,
++    max_in_flight: usize,
++    reserved_interactive: usize,
++    background_limit: usize,
++    queue_limit: usize,
++    congestion_threshold: Duration,
++    adaptive_priority_enabled: bool,
++}
++
++impl Default for InferenceConfig {
++    fn default() -> Self {
++        Self {
++            enabled: true,
++            max_in_flight: 8,
++            reserved_interactive: 2,
++            background_limit: 2,
++            queue_limit: 128,
++            congestion_threshold: Duration::from_millis(250),
++            adaptive_priority_enabled: false,
++        }
++    }
++}
++
++impl InferenceConfig {
++    pub fn enabled(self) -> bool {
++        self.enabled
++    }
++
++    pub fn max_in_flight(self) -> usize {
++        self.max_in_flight
++    }
++
++    pub fn reserved_interactive(self) -> usize {
++        self.reserved_interactive
++    }
++
++    pub fn background_limit(self) -> usize {
++        self.background_limit
++    }
++
++    pub fn queue_limit(self) -> usize {
++        self.queue_limit
++    }
++
++    pub fn congestion_threshold(self) -> Duration {
++        self.congestion_threshold
++    }
++
++    pub fn adaptive_priority_enabled(self) -> bool {
++        self.enabled && self.adaptive_priority_enabled
++    }
++}
++
++impl InferenceToml {
++    /// Check individual layers before merging; relational constraints are checked
++    /// only after all permitted layers have been combined.
++    pub(crate) fn validate_ranges(self) -> io::Result<()> {
++        check_range("max_in_flight", self.max_in_flight, 3, 128)?;
++        check_range("reserved_interactive", self.reserved_interactive, 1, 127)?;
++        check_range("background_limit", self.background_limit, 1, 127)?;
++        check_range("queue_limit", self.queue_limit, 1, 4096)?;
++        check_range("congestion_threshold_ms", self.congestion_threshold_ms, 1, 60000)
++    }
++
++    pub fn resolve(self) -> io::Result<InferenceConfig> {
++        self.validate_ranges()?;
++        let defaults = InferenceConfig::default();
++        let max_in_flight = self.max_in_flight.unwrap_or(defaults.max_in_flight);
++        let reserved_interactive = self
++            .reserved_interactive
++            .unwrap_or(defaults.reserved_interactive.min(max_in_flight - 1));
++        check_range(
++            "reserved_interactive",
++            Some(reserved_interactive),
++            1,
++            max_in_flight - 1,
++        )?;
++        let shared = max_in_flight - reserved_interactive;
++        let background_limit = self
++            .background_limit
++            .unwrap_or(defaults.background_limit.min(shared));
++        check_range("background_limit", Some(background_limit), 1, shared)?;
++        Ok(InferenceConfig {
++            enabled: self.enabled.unwrap_or(defaults.enabled),
++            max_in_flight,
++            reserved_interactive,
++            background_limit,
++            queue_limit: self.queue_limit.unwrap_or(defaults.queue_limit),
++            congestion_threshold: self.congestion_threshold_ms.map_or(
++                defaults.congestion_threshold,
++                |value| Duration::from_millis(value as u64),
++            ),
++            adaptive_priority_enabled: self
++                .adaptive_priority
++                .and_then(|priority| priority.enabled)
++                .unwrap_or(defaults.adaptive_priority_enabled),
++        })
++    }
++}
++
++fn check_range(key: &str, value: Option<usize>, min: usize, max: usize) -> io::Result<()> {
++    if let Some(value) = value
++        && !(min..=max).contains(&value)
++    {
++        return Err(io::Error::new(
++            io::ErrorKind::InvalidInput,
++            format!("inference.{key} must be between {min} and {max} (got {value})"),
++        ));
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++#[path = "inference_tests.rs"]
++mod tests;
+diff --git a/codex-rs/config/src/inference_tests.rs b/codex-rs/config/src/inference_tests.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/config/src/inference_tests.rs
+@@ -0,0 +1,160 @@
++use super::*;
++use crate::config_toml::ConfigToml;
++use crate::ConfigLayerEntry;
++use crate::ConfigLayerSource;
++use crate::ConfigLayerStack;
++use crate::ConfigRequirements;
++use crate::ConfigRequirementsToml;
++use crate::AbsolutePathBuf;
++
++#[test]
++fn defaults_and_partial_tables_resolve() {
++    assert_eq!(
++        InferenceToml::default().resolve().unwrap(),
++        InferenceConfig::default()
++    );
++    let cfg: ConfigToml = toml::from_str(
++        "[inference]\nmax_in_flight = 3\n[inference.adaptive_priority]\nenabled = true\n",
++    )
++    .unwrap();
++    let policy = cfg.resolve_inference().unwrap();
++    assert!(policy.enabled());
++    assert_eq!(policy.max_in_flight(), 3);
++    assert_eq!(policy.reserved_interactive(), 2);
++    assert_eq!(policy.background_limit(), 1);
++    assert_eq!(policy.queue_limit(), 128);
++    assert_eq!(policy.congestion_threshold(), Duration::from_millis(250));
++    assert!(policy.adaptive_priority_enabled());
++}
++
++#[test]
++fn disabled_scheduler_cannot_enable_premium_routing() {
++    let cfg: ConfigToml = toml::from_str(
++        "[inference]\nenabled = false\n[inference.adaptive_priority]\nenabled = true\n",
++    )
++    .unwrap();
++    let policy = cfg.resolve_inference().unwrap();
++    assert!(!policy.enabled());
++    assert!(!policy.adaptive_priority_enabled());
++}
++
++#[test]
++fn invalid_capacity_relationships_and_ranges_are_rejected() {
++    for (fields, key) in [
++        ("max_in_flight = 2", "max_in_flight"),
++        ("max_in_flight = 129", "max_in_flight"),
++        ("reserved_interactive = 0", "reserved_interactive"),
++        ("max_in_flight = 3\nreserved_interactive = 3", "reserved_interactive"),
++        ("max_in_flight = 4\nreserved_interactive = 3\nbackground_limit = 2", "background_limit"),
++        ("queue_limit = 0", "queue_limit"),
++        ("queue_limit = 4097", "queue_limit"),
++        ("congestion_threshold_ms = 0", "congestion_threshold_ms"),
++        ("congestion_threshold_ms = 60001", "congestion_threshold_ms"),
++    ] {
++        let cfg: ConfigToml = toml::from_str(&format!("[inference]\n{fields}\n")).unwrap();
++        let err = cfg.resolve_inference().expect_err("invalid inference policy");
++        assert!(err.to_string().contains(&format!("inference.{key}")));
++    }
++}
++
++#[test]
++fn misspelled_keys_and_wrong_types_are_rejected() {
++    for contents in [
++        "[inference]\nmax_in_fligt = 8",
++        "[inference]\nmax_in_flight = -1",
++        "[inference]\nmax_in_flight = '8'",
++        "[inference.adaptive_priority]\nunknown = true",
++        "[inference.adaptive_priority]\nenabled = 'true'",
++    ] {
++        assert!(toml::from_str::<ConfigToml>(contents).is_err(), "{contents}");
++    }
++}
++
++#[test]
++fn inference_policy_rejects_thread_project_and_profile_overrides() {
++    let tmp = tempfile::tempdir().unwrap();
++    let path = |name| AbsolutePathBuf::from_absolute_path(tmp.path().join(name)).unwrap();
++    let value: toml::Value = toml::from_str("[inference.adaptive_priority]\nenabled = true").unwrap();
++    for source in [
++        ConfigLayerSource::SessionFlags,
++        ConfigLayerSource::Project { dot_codex_folder: path(".codex") },
++        ConfigLayerSource::User {
++            file: path("work.config.toml"),
++            profile: Some("work".to_owned()),
++        },
++    ] {
++        let result = ConfigLayerStack::new(
++            vec![ConfigLayerEntry::new(source, value.clone())],
++            ConfigRequirements::default(),
++            ConfigRequirementsToml::default(),
++        );
++        assert!(result.unwrap_err().to_string().contains("base Codex home config.toml"));
++    }
++}
++
++#[test]
++fn inference_policy_validates_after_permitted_layer_merge_and_user_edits() {
++    let tmp = tempfile::tempdir().unwrap();
++    let path = |name| AbsolutePathBuf::from_absolute_path(tmp.path().join(name)).unwrap();
++    let system = ConfigLayerEntry::new(
++        ConfigLayerSource::System { file: path("system.toml") },
++        toml::from_str("[inference]\nmax_in_flight = 12\nreserved_interactive = 8").unwrap(),
++    );
++    let file = path("config.toml");
++    let user = ConfigLayerEntry::new(
++        ConfigLayerSource::User { file: file.clone(), profile: None },
++        toml::from_str("[inference]\nbackground_limit = 4").unwrap(),
++    );
++    let stack = ConfigLayerStack::new(
++        vec![system, user],
++        ConfigRequirements::default(),
++        ConfigRequirementsToml::default(),
++    )
++    .unwrap();
++    let config = ConfigToml::try_from(stack.effective_config()).unwrap();
++    let policy = config.resolve_inference().unwrap();
++    assert_eq!(policy.max_in_flight(), 12);
++    assert_eq!(policy.reserved_interactive(), 8);
++    assert_eq!(policy.background_limit(), 4);
++    let invalid = stack.with_user_config(
++        &file,
++        toml::from_str("[inference]\nbackground_limit = 5").unwrap(),
++    );
++    assert!(invalid.unwrap_err().to_string().contains("inference.background_limit"));
++}
++
++#[test]
++fn schema_contains_inference_and_adaptive_priority_tables() {
++    let schema = serde_json::to_value(crate::schema::config_schema()).unwrap();
++    assert!(schema.pointer("/properties/inference").is_some());
++    let properties = schema
++        .pointer("/definitions/InferenceToml/properties")
++        .and_then(serde_json::Value::as_object)
++        .expect("inference properties");
++    let defaults = InferenceConfig::default();
++    for (key, expected) in [
++        ("enabled", serde_json::json!(defaults.enabled())),
++        ("max_in_flight", serde_json::json!(defaults.max_in_flight())),
++        (
++            "reserved_interactive",
++            serde_json::json!(defaults.reserved_interactive()),
++        ),
++        ("background_limit", serde_json::json!(defaults.background_limit())),
++        ("queue_limit", serde_json::json!(defaults.queue_limit())),
++        (
++            "congestion_threshold_ms",
++            serde_json::json!(defaults.congestion_threshold().as_millis()),
++        ),
++    ] {
++        assert_eq!(
++            properties.get(key).and_then(|property| property.get("default")),
++            Some(&expected),
++            "schema default for inference.{key} differs from runtime"
++        );
++    }
++    assert!(properties.contains_key("adaptive_priority"));
++    assert_eq!(
++        schema.pointer("/definitions/AdaptivePriorityToml/properties/enabled/default"),
++        Some(&serde_json::json!(defaults.adaptive_priority_enabled()))
++    );
++}
+diff --git a/codex-rs/config/src/schema.rs b/codex-rs/config/src/schema.rs
+--- a/codex-rs/config/src/schema.rs
++++ b/codex-rs/config/src/schema.rs
+@@ -268,7 +268,55 @@
+         .into_generator()
+         .into_root_schema_for::<ConfigToml>();
+     add_shell_environment_policy_constraints(&mut schema);
++    add_inference_defaults(&mut schema);
+     schema
++}
++
++// Publish the runtime defaults without injecting them into partially merged
++// TOML layers. Conditional capacity bounds are enforced by InferenceToml::resolve.
++fn add_inference_defaults(schema: &mut RootSchema) {
++    let defaults = crate::inference::InferenceConfig::default();
++    set_property_defaults(
++        schema,
++        "InferenceToml",
++        [
++            ("enabled", Value::from(defaults.enabled())),
++            ("max_in_flight", Value::from(defaults.max_in_flight())),
++            ("reserved_interactive", Value::from(defaults.reserved_interactive())),
++            ("background_limit", Value::from(defaults.background_limit())),
++            ("queue_limit", Value::from(defaults.queue_limit())),
++            (
++                "congestion_threshold_ms",
++                Value::from(defaults.congestion_threshold().as_millis() as u64),
++            ),
++        ],
++    );
++    set_property_defaults(
++        schema,
++        "AdaptivePriorityToml",
++        [("enabled", Value::from(defaults.adaptive_priority_enabled()))],
++    );
++}
++
++fn set_property_defaults(
++    schema: &mut RootSchema,
++    definition: &str,
++    defaults: impl IntoIterator<Item = (&'static str, Value)>,
++) {
++    let Some(Schema::Object(table)) = schema.definitions.get_mut(definition) else {
++        panic!("missing schema definition {definition}");
++    };
++    let properties = &mut table
++        .object
++        .as_mut()
++        .expect("inference table must have object properties")
++        .properties;
++    for (key, value) in defaults {
++        let Some(Schema::Object(property)) = properties.get_mut(key) else {
++            panic!("missing schema property {definition}.{key}");
++        };
++        property.metadata.get_or_insert_default().default = Some(value);
++    }
+ }
+ 
+ fn add_shell_environment_policy_constraints(schema: &mut RootSchema) {

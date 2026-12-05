@@ -156,3 +156,57 @@ regression that also protects the original framing and dependency manifests.
 The Rust validation script explicitly checks and tests the three affected
 packages. Full source-checkout application, Rust compilation, Rust tests,
 TLS/QUIC negotiation and final release linking still require the target host.
+
+## December 5, 2026: compilation diagnostics and inference admission
+
+Authored base: `184c173bd1248747ae1f7489bee39a6c1df8f4b8`.
+Upstream mirror: `0192da5b9ba0973d6582a93de1a396e46d449cc4`.
+The supplied codex-errors.log and codex-warning.log report the missing
+instruction_overrides initializer in thread-manager-sample, app-server and
+queue library recursion limits, and the unused snapshot store_path accessor.
+Patch 0014 fixes those diagnostics; patches 0015 and 0016 implement inference
+admission, congestion-aware opt-in priority, and queued steering cancellation.
+
+Exact forward/reverse hunk contexts for the three new patches were checked
+against the two pinned source revisions, including preceding patches where
+needed. The source contract and disposable-index regression now cover the
+new recursion roots and inference wiring, and the Rust validator explicitly
+checks the sample, app-server and queue extension. Six focused Rust tests
+cover reservation, fairness, bounded admission, adaptive tier selection,
+queued steering cancellation and raw stream permit lifecycle. They are
+added test cases, not executed results.
+
+Full-tree Git-index integration, Rust compilation/testing, live multi-agent
+and provider behavior, and load/latency measurement remain target-host
+obligations. No successful Rust build or throughput improvement is claimed.
+No dependency pins, lockfiles, generated schemas or build parallelism were
+changed by these three new patches.
+
+## Continuation: native inference configuration
+
+The former environment-variable scheduler patches have been superseded by
+the consolidated ordered 0015 (typed inference config and schema), 0016
+(resolved runtime Config), and 0017 (shared configured scheduling).
+The base user/system/managed configuration owns one live admission domain
+per resolved Codex home in the process. Project/profile/session inference
+overrides are rejected by the normal layer loader. Runtime settings are
+captured at startup and require restart. The thread-manager sample, session
+clients, delegates and detached memory clients are wired into the policy.
+
+The replacement patch contexts were checked forward and reverse against
+the two pinned source revisions, after preceding patches where needed.
+The consolidated overlapping sections were checked to reproduce the exact
+sequential results. Added tests cover defaults, partial tables, malformed
+values, capacity relationships, layer ownership, strict configuration load,
+schema-default equivalence, shared runtime policy, disabled/default
+routing and early cancellation. Release regression coverage checks the
+native source wiring, generated TOML example and absence of scheduler
+environment lookup. These new test cases are not executed results.
+
+The release build already regenerates the schema with the trusted Rust
+generator and then emits the completed TOML. The Rust validator now
+regenerates the disposable checkout fixture before tests, while retaining
+the later independent derivation comparison. No generated schema output
+was fabricated or committed. Full-tree strict Git-index application, Rust
+compilation, schema generation, Python/Rust test execution and provider
+runtime/load testing remain target-host obligations.
