@@ -43,7 +43,8 @@ python3 "${SCRIPT_DIR}/rust_toolchain.py" --repo-root "${REPO_ROOT}" --check --c
   -p codex-cli -p codex-state -p codex-models-manager -p codex-prompts -p codex-config \
   -p codex-memories-write -p codex-mcp-extension \
   -p codex-code-mode-runtime -p codex-plugin-host -p codex-tcp-tunnel \
-  -p codex-thread-manager-sample -p codex-app-server -p codex-queue-extension
+  -p codex-thread-manager-sample -p codex-app-server -p codex-queue-extension \
+  -p codex-guardian-v2 -p codex-agent-message-board-host -p codex-tui
 # Like the release build, use the trusted generator inside the disposable
 # checkout. Do this before schema fixture tests so they exercise the schema
 # actually shipped by the patched runtime, not the pre-generation upstream

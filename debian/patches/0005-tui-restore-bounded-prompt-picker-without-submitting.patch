@@ -406,33 +406,32 @@ index ab236aec0f..5d2e604606 100644
      buffer
          .content()
 diff --git a/codex-rs/tui/src/app/thread_title.rs b/codex-rs/tui/src/app/thread_title.rs
-index bae603c008..cffac4f752 100644
 --- a/codex-rs/tui/src/app/thread_title.rs
 +++ b/codex-rs/tui/src/app/thread_title.rs
-@@ -19,6 +19,7 @@ use codex_app_server_protocol::ServerNotification;
+@@ -19,6 +19,7 @@
  use codex_app_server_protocol::ThreadItemPayload;
  use codex_app_server_protocol::Turn;
  use codex_app_server_protocol::UserInput;
-+use codex_core::config::InstructionOverrides;
++use crate::legacy_core::config::InstructionOverrides;
  use codex_protocol::ThreadId;
  use codex_protocol::models::MessagePhase;
  use codex_protocol::openai_models::ReasoningEffort;
-@@ -95,7 +96,13 @@ impl App {
+@@ -95,7 +96,13 @@
                      self.chat_widget
                          .display_thread_name(thread_id, title.clone());
                  }
 -                (thread_title_prompt(source_text), fallback)
 +                (
-+                    thread_title_prompt_with_optional_overrides(
++                    thread_title_prompt_with_overrides(
 +                        source_text,
-+                        Some(&self.chat_widget.config_ref().instruction_overrides),
++                        &self.chat_widget.config_ref().instruction_overrides,
 +                    ),
 +                    fallback,
 +                )
              }
              ThreadTitleDestination::RenameSuggestion { .. } => {
                  (recent_conversation_thread_title_prompt(source_text), None)
-@@ -333,16 +340,15 @@ pub(super) fn thread_title_output_schema() -> Value {
+@@ -333,16 +340,15 @@
      })
  }
  
@@ -458,9 +457,10 @@ index bae603c008..cffac4f752 100644
  }
  
  /// Desktop shows a single line from the first message until a generated title is available.
-@@ -376,7 +382,21 @@ fn fallback_thread_title(message: &str) -> Option<String> {
+@@ -376,7 +382,22 @@
  
  /// Build a bounded title request without truncating a Unicode character.
++#[cfg(test)]
  pub(super) fn thread_title_prompt(user_message: &str) -> String {
 -    let instructions = thread_title_instructions();
 +    thread_title_prompt_with_optional_overrides(user_message, None)
@@ -482,10 +482,9 @@ index bae603c008..cffac4f752 100644
      let remaining_bytes = THREAD_TITLE_PROMPT_MAX_BYTES.saturating_sub(prefix.len());
      let user_message = user_message
 diff --git a/codex-rs/tui/src/app/thread_title_tests.rs b/codex-rs/tui/src/app/thread_title_tests.rs
-index fb40d7e987..b9da376868 100644
 --- a/codex-rs/tui/src/app/thread_title_tests.rs
 +++ b/codex-rs/tui/src/app/thread_title_tests.rs
-@@ -5,6 +5,7 @@ use super::parse_thread_title;
+@@ -5,6 +5,7 @@
  use super::recent_conversation_messages;
  use super::recent_conversation_thread_title_prompt;
  use super::thread_title_prompt;
@@ -493,15 +492,15 @@ index fb40d7e987..b9da376868 100644
  use crate::app::session_lifecycle::ThreadAttachPresentation;
  use crate::app::test_support::make_test_app;
  use crate::app::thread_events::ThreadBufferedEvent;
-@@ -28,6 +29,7 @@ use codex_app_server_protocol::UserInput;
+@@ -28,6 +29,7 @@
  use codex_model_provider_info::ModelProviderInfo;
  use codex_protocol::ThreadId;
  use codex_protocol::models::MessagePhase;
-+use codex_core::config::InstructionOverrides;
++use crate::legacy_core::config::InstructionOverrides;
  use core_test_support::responses;
  use crossterm::event::KeyCode;
  use crossterm::event::KeyEvent;
-@@ -57,6 +59,18 @@ fn trims_user_message_in_title_prompt() {
+@@ -57,6 +59,18 @@
      );
  }
  
@@ -670,10 +669,9 @@ index ed5326b3b9..ada0b5f2fb 100644
      }
 diff --git a/codex-rs/tui/src/chatwidget/prompt_menu.rs b/codex-rs/tui/src/chatwidget/prompt_menu.rs
 new file mode 100644
-index 0000000000..79d2e4fe39
 --- /dev/null
 +++ b/codex-rs/tui/src/chatwidget/prompt_menu.rs
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,288 @@
 +//! Selection and text-entry views for project-scoped saved prompts.
 +
 +use super::*;
@@ -838,26 +836,15 @@ index 0000000000..79d2e4fe39
 +        let items = prompts
 +            .into_iter()
 +            .map(|prompt| {
-+                let file_name = prompt.file_name.clone();
-+                let disabled_reason = prompt.disabled_reason.clone();
-+                let action = if delete {
-+                    AppEvent::ConfirmDeleteProjectPrompt {
-+                        thread_id,
-+                        file_name,
-+                    }
-+                } else {
-+                    AppEvent::LoadProjectPrompt {
-+                        thread_id,
-+                        file_name,
-+                    }
-+                };
++                let file_name = prompt.file_name;
++                let disabled_reason = prompt.disabled_reason;
 +                SelectionItem {
 +                    name: prompt.name,
 +                    description: Some(prompt.description),
 +                    actions: if disabled_reason.is_some() {
 +                        Vec::new()
 +                    } else {
-+                        vec![Box::new(move |tx| tx.send(action))]
++                        vec![project_prompt_selection_action(thread_id, file_name, delete)]
 +                    },
 +                    is_disabled: disabled_reason.is_some(),
 +                    disabled_reason,
@@ -902,7 +889,7 @@ index 0000000000..79d2e4fe39
 +                    actions: vec![Box::new(move |tx| {
 +                        tx.send(AppEvent::DeleteProjectPrompt {
 +                            thread_id,
-+                            file_name,
++                            file_name: file_name.clone(),
 +                        });
 +                    })],
 +                    dismiss_on_select: true,
@@ -912,11 +899,71 @@ index 0000000000..79d2e4fe39
 +            ..SelectionViewParams::confirmation()
 +        });
 +    }
++}
++
++fn project_prompt_selection_action(
++    thread_id: ThreadId,
++    file_name: String,
++    delete: bool,
++) -> SelectionAction {
++    Box::new(move |tx| {
++        let event = if delete {
++            AppEvent::ConfirmDeleteProjectPrompt {
++                thread_id,
++                file_name: file_name.clone(),
++            }
++        } else {
++            AppEvent::LoadProjectPrompt {
++                thread_id,
++                file_name: file_name.clone(),
++            }
++        };
++        tx.send(event);
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn prompt_selection_actions_are_reusable_and_thread_scoped() {
++        let thread_id = ThreadId::new();
++        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
++        let sender = AppEventSender::new(sender);
++        for delete in [false, true] {
++            let action = project_prompt_selection_action(
++                thread_id,
++                "prompt.md".to_string(),
++                delete,
++            );
++            for _ in 0..2 {
++                action(&sender);
++                match receiver.try_recv().unwrap() {
++                    AppEvent::LoadProjectPrompt {
++                        thread_id: id,
++                        file_name,
++                    } if !delete => {
++                        assert_eq!(id, thread_id);
++                        assert_eq!(file_name, "prompt.md");
++                    }
++                    AppEvent::ConfirmDeleteProjectPrompt {
++                        thread_id: id,
++                        file_name,
++                    } if delete => {
++                        assert_eq!(id, thread_id);
++                        assert_eq!(file_name, "prompt.md");
++                    }
++                    event => panic!("unexpected prompt selection event: {event:?}"),
++                }
++            }
++        }
++    }
++}
 diff --git a/codex-rs/tui/src/chatwidget/slash_dispatch.rs b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
-index afa4345333..2ac4345134 100644
 --- a/codex-rs/tui/src/chatwidget/slash_dispatch.rs
 +++ b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
-@@ -49,7 +49,7 @@ impl ChatWidget {
+@@ -49,7 +49,7 @@
      /// rule as normal text.
      pub(super) fn handle_slash_command_dispatch(&mut self, cmd: SlashCommand) {
          self.dispatch_command(cmd);
@@ -925,7 +972,7 @@ index afa4345333..2ac4345134 100644
              self.bottom_pane.drain_pending_submission_state();
          }
          self.bottom_pane.record_pending_slash_command_history();
-@@ -372,9 +372,21 @@ impl ChatWidget {
+@@ -372,9 +372,21 @@
                  self.app_event_tx
                      .send(AppEvent::OpenDesktopThread { thread_id });
              }
@@ -948,7 +995,7 @@ index afa4345333..2ac4345134 100644
              }
              SlashCommand::Compact => {
                  if self.blocks_direct_input {
-@@ -730,7 +742,7 @@ impl ChatWidget {
+@@ -730,7 +742,7 @@
              return;
          }
  
@@ -957,7 +1004,7 @@ index afa4345333..2ac4345134 100644
              self.dispatch_prepared_command_with_args(
                  cmd,
                  PreparedSlashCommandArgs {
-@@ -1200,7 +1212,9 @@ impl ChatWidget {
+@@ -1200,7 +1212,9 @@
              }
              _ => self.dispatch_command_from_source(cmd, source),
          }
@@ -968,15 +1015,7 @@ index afa4345333..2ac4345134 100644
              self.bottom_pane.drain_pending_submission_state();
          }
      }
-@@ -1389,6 +1403,7 @@ impl ChatWidget {
-                 }
-             }
-             SlashCommand::Feedback
-+            | SlashCommand::Prompt
-             | SlashCommand::Warnings
-             | SlashCommand::Export
-             | SlashCommand::New
-@@ -1404,6 +1419,7 @@ impl ChatWidget {
+@@ -1404,6 +1418,7 @@
              | SlashCommand::Presets
              | SlashCommand::Plan
              | SlashCommand::Goal
@@ -998,10 +1037,9 @@ index 1dc54cbcb3..ce848de235 100644
  mod oss_selection;
 diff --git a/codex-rs/tui/src/prompt_files.rs b/codex-rs/tui/src/prompt_files.rs
 new file mode 100644
-index 0000000000..ca523929b5
 --- /dev/null
 +++ b/codex-rs/tui/src/prompt_files.rs
-@@ -0,0 +1,407 @@
+@@ -0,0 +1,441 @@
 +//! Project-scoped prompt storage for the TUI.
 +//!
 +//! Prompts live below `$CODEX_HOME/.prompt/<project>/`. The app-server filesystem
@@ -1267,12 +1305,21 @@ index 0000000000..ca523929b5
 +    project_root: &AppServerPath,
 +) -> Result<Vec<ProjectPrompt>> {
 +    let (root, project) = server_prompts_root(codex_home, project_root)?;
-+    file_system.fs_create_directory_all_path(&root).await?;
-+    let metadata = file_system.fs_get_metadata_path(&root).await?;
++    file_system
++        .fs_create_directory_all_path(&root)
++        .await
++        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
++    let metadata = file_system
++        .fs_get_metadata_path(&root)
++        .await
++        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
 +    if metadata.is_symlink || !metadata.is_directory {
 +        bail!("persistent prompt directory is not a non-symlink directory: {root}");
 +    }
-+    let entries = file_system.fs_read_directory_path(&root).await?;
++    let entries = file_system
++        .fs_read_directory_path(&root)
++        .await
++        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
 +    if entries.len() > MAX_PROMPT_ENTRIES {
 +        bail!("persistent prompt directory exceeds the {MAX_PROMPT_ENTRIES}-entry limit");
 +    }
@@ -1290,7 +1337,10 @@ index 0000000000..ca523929b5
 +            continue;
 +        }
 +        let path = root.join(&entry.file_name);
-+        let metadata = file_system.fs_get_metadata_path(&path).await?;
++        let metadata = file_system
++            .fs_get_metadata_path(&path)
++            .await
++            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
 +        if metadata.is_symlink || !metadata.is_file {
 +            prompts.push(disabled_prompt(
 +                &entry.file_name,
@@ -1299,7 +1349,10 @@ index 0000000000..ca523929b5
 +            ));
 +            continue;
 +        }
-+        let bytes = file_system.fs_read_file_path(&path).await?;
++        let bytes = file_system
++            .fs_read_file_path(&path)
++            .await
++            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
 +        match parse_prompt(&entry.file_name, &bytes, &project) {
 +            Ok(prompt) => prompts.push(prompt),
 +            Err(error) => prompts.push(disabled_prompt(
@@ -1322,15 +1375,18 @@ index 0000000000..ca523929b5
 +    let (root, project) = server_prompts_root(codex_home, project_root)?;
 +    validate_prompt_file_name(file_name)?;
 +    let path = root.join(file_name);
-+    let metadata = file_system.fs_get_metadata_path(&path).await?;
++    let metadata = file_system
++        .fs_get_metadata_path(&path)
++        .await
++        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
 +    if metadata.is_symlink || !metadata.is_file {
 +        bail!("persistent prompt is not a regular file: {path}");
 +    }
-+    parse_prompt(
-+        file_name,
-+        &file_system.fs_read_file_path(&path).await?,
-+        &project,
-+    )
++    let bytes = file_system
++        .fs_read_file_path(&path)
++        .await
++        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
++    parse_prompt(file_name, &bytes, &project)
 +}
 +
 +pub(crate) async fn create_server_prompt(
@@ -1342,8 +1398,14 @@ index 0000000000..ca523929b5
 +    content: &str,
 +) -> Result<ProjectPrompt> {
 +    let (root, project) = server_prompts_root(codex_home, project_root)?;
-+    file_system.fs_create_directory_all_path(&root).await?;
-+    let root_metadata = file_system.fs_get_metadata_path(&root).await?;
++    file_system
++        .fs_create_directory_all_path(&root)
++        .await
++        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
++    let root_metadata = file_system
++        .fs_get_metadata_path(&root)
++        .await
++        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
 +    if root_metadata.is_symlink || !root_metadata.is_directory {
 +        bail!("persistent prompt directory is not safe: {root}");
 +    }
@@ -1357,7 +1419,10 @@ index 0000000000..ca523929b5
 +        bail!("persistent prompt already exists: {path}");
 +    }
 +    let bytes = encode_prompt(&file_name, description, &project, content)?;
-+    file_system.fs_write_file_path(&path, bytes.clone()).await?;
++    file_system
++        .fs_write_file_path(&path, bytes.clone())
++        .await
++        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
 +    parse_prompt(&file_name, &bytes, &project)
 +}
 +
@@ -1370,11 +1435,17 @@ index 0000000000..ca523929b5
 +    let (root, _) = server_prompts_root(codex_home, project_root)?;
 +    validate_prompt_file_name(file_name)?;
 +    let path = root.join(file_name);
-+    let metadata = file_system.fs_get_metadata_path(&path).await?;
++    let metadata = file_system
++        .fs_get_metadata_path(&path)
++        .await
++        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
 +    if metadata.is_symlink || !metadata.is_file {
 +        bail!("persistent prompt is not a regular file: {path}");
 +    }
-+    file_system.fs_remove_path(&path).await
++    file_system
++        .fs_remove_path(&path)
++        .await
++        .map_err(|error| anyhow::anyhow!("{error:#}"))
 +}
 +
 +#[cfg(test)]
@@ -1409,11 +1480,11 @@ index 0000000000..ca523929b5
 +        let oversized = "x".repeat(MAX_USER_INPUT_TEXT_CHARS + 1);
 +        assert!(encode_prompt("large.md", "Large", "codex", &oversized).is_err());
 +    }
++}
 diff --git a/codex-rs/tui/src/slash_command.rs b/codex-rs/tui/src/slash_command.rs
-index 87036b0300..a639bfc033 100644
 --- a/codex-rs/tui/src/slash_command.rs
 +++ b/codex-rs/tui/src/slash_command.rs
-@@ -38,6 +38,7 @@ pub enum SlashCommand {
+@@ -38,6 +38,7 @@
      Worktree,
      App,
      Init,
@@ -1421,7 +1492,7 @@ index 87036b0300..a639bfc033 100644
      Compact,
      Config,
      Recap,
-@@ -98,6 +99,7 @@ impl SlashCommand {
+@@ -98,6 +99,7 @@
              SlashCommand::Feedback => "send logs to maintainers or save a ZIP",
              SlashCommand::New => "start a new chat during a conversation",
              SlashCommand::Init => "create an AGENTS.md file with instructions for Codex",
@@ -1429,3 +1500,14 @@ index 87036b0300..a639bfc033 100644
              SlashCommand::Compact => "summarize conversation to prevent hitting the context limit",
              SlashCommand::Recap => "summarize the current conversation now",
              SlashCommand::Review => "review my current changes and find issues",
+@@ -310,4 +312,5 @@
+             | SlashCommand::App
+             | SlashCommand::Goal
++            | SlashCommand::Prompt
+             | SlashCommand::Voice
+             | SlashCommand::Mcp
+@@ -375,3 +378,4 @@
+     fn certain_commands_are_available_during_task() {
+         assert!(SlashCommand::Goal.available_during_task());
++        assert!(SlashCommand::Prompt.available_during_task());
+         assert!(SlashCommand::Ide.available_during_task());

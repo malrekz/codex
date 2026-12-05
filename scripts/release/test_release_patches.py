@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "patches/release"))
 from verify_rust_release_source_contract import (
     RECURSION_LIMIT_LIBRARIES,
     verify_release_library_recursion_limits,
+    verify_saved_prompt_module_boundaries,
 )
 SLASH_COMMAND = "codex-rs/tui/src/slash_command.rs"
 SLASH_DISPATCH = "codex-rs/tui/src/chatwidget/slash_dispatch.rs"
@@ -260,6 +261,47 @@ class ReleasePatchTests(unittest.TestCase):
             b'            SlashCommand::Prompt => "manage project prompts under $CODEX_HOME/.prompt/<project>",\n',
             after,
         )
+
+    def test_prompt_modules_are_complete_before_compilation(self) -> None:
+        self.apply(self.before_patch("0005-"))
+        paths = (
+            "codex-rs/tui/src/chatwidget/prompt_menu.rs",
+            "codex-rs/tui/src/prompt_files.rs",
+        )
+        for relative in paths:
+            target = self.temp / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(self.git("show", f":{relative}").stdout)
+        errors: list[str] = []
+        verify_saved_prompt_module_boundaries(self.temp, errors)
+        self.assertEqual(errors, [])
+        for relative in paths:
+            with self.subTest(relative=relative):
+                target = self.temp / relative
+                original = target.read_text(encoding="utf-8")
+                self.assertTrue(original.endswith("\n}\n"))
+                target.write_text(original[:-2], encoding="utf-8")
+                errors = []
+                verify_saved_prompt_module_boundaries(self.temp, errors)
+                self.assertEqual(len(errors), 1)
+                self.assertIn("final top-level delimiter", errors[0])
+                for invalid in ("", " \n\t\n"):
+                    target.write_text(invalid, encoding="utf-8")
+                    errors = []
+                    verify_saved_prompt_module_boundaries(self.temp, errors)
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn("final top-level delimiter", errors[0])
+                target.write_text(original, encoding="utf-8")
+        menu = self.temp / paths[0]
+        original = menu.read_text(encoding="utf-8")
+        menu.write_text(
+            original.replace("\n}\n\nfn project_prompt_selection_action(", "\n\nfn project_prompt_selection_action(", 1),
+            encoding="utf-8",
+        )
+        errors = []
+        verify_saved_prompt_module_boundaries(self.temp, errors)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("impl is not closed", errors[0])
 
     def test_stale_prompt_context_fails_atomically(self) -> None:
         patch = self.before_patch("0005-")
