@@ -296,3 +296,47 @@ corrected inventory, and continued to reject a neighboring unregistered
 constant. The fixture did not use the report writer or a complete checkout.
 The full inventory, full Git patch integration, Rust compilation, generated
 schema artifacts, and release build remain to be verified on the target host.
+
+## December 5, 2026: Core runtime API and preemption initializer repair
+
+Baseline: `d9c8980b4be314027c606b1b735005e1d27d06b0` (merged upstream and
+previous work). The supplied compile log reports six Rust errors in core:
+E0050/E0053/two E0308 in the tool instruction adapter and two E0063 in
+sampling results. Patch 0002 matches the current two-parameter Code Mode
+cache API and borrowed hook invocation returning ToolPayload. It preserves
+cache invalidation rather than delegating potentially shared description
+caches. Patch 0017 sets worker_self_stop to false in both admission-preempted
+follow-up results, preserving cancellation and mailbox semantics. Patch 0009
+still applies to the corrected adapter. Exact forward/reverse contexts were
+checked against the pinned source; no new dependencies or build flags changed.
+The existing pre-compilation Rust source contract now compares the two
+runtime signatures and checks both admission-preemption initializers. The
+existing full-queue scheduler regression checks these guards and injects
+stale signatures and omitted fields to ensure rejection. Rust compilation,
+full disposable-index queue execution, and runtime tests remain pending.
+
+## Continuation: complete ordered patch-context audit
+
+Pinned main baseline: `d9c8980b4be314027c606b1b735005e1d27d06b0`.
+Audited work revision: `67dcd101516eaac4469b31087cbca0be02ad6c5e`.
+All 21 patches were inspected against their original source paths at this
+revision. Exact ordered forward/reverse hunk contexts and declared line counts
+were checked for 198 file sections across 136 distinct paths, including the
+no-final-newline schema hunk and repeated memory-test contexts (resolved by
+the recorded positions). Every checked transformation reversed to its
+original input. This was an in-memory text-context audit using connector
+reads, not execution of Git's complete patch-queue test or a compiler.
+
+Eight focused local Python tests exercised the exact new signature and
+preemption guards on reduced source fixtures: valid signatures, renamed
+parameters, stale cache arity, stale hook borrow and return type, omission
+of worker_self_stop in each of the two preemption paths, and incorrect
+worker-self-stop semantics. All eight passed. The full disposable-index
+integration tests remain to be executed against a real checkout.
+
+Makefile verification now forwards the same selectable base as make test,
+while preserving HEAD as the CI default and the explicit patch-only override.
+Added dry-run regression coverage for default, pinned, and override cases.
+No runtime code, patch ordering, dependency pins, or release optimization
+settings are changed in this validation increment. Complete Cargo/Bazel
+builds, schema generation, and runtime tests remain unverified.

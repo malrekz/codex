@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "patches/release"))
 from verify_rust_release_source_contract import (
     RECURSION_LIMIT_LIBRARIES,
+    verify_core_tool_runtime_adapter_signatures,
+    verify_sampling_admission_preemption,
     verify_release_library_recursion_limits,
     verify_saved_prompt_module_boundaries,
 )
@@ -297,6 +299,58 @@ class ReleasePatchTests(unittest.TestCase):
         self.assertIn(b"track_provider_stream(self.stream, sampling_turn, self.admission)", client)
         self.assertIn(b"self.admit_class(class, preemption)", client)
         self.assertIn(b"open_model_response_with_preemption", turn)
+        # Reuse the already fully patched disposable index; no extra queue
+        # application or compiler invocation is needed for these guards.
+        registry = self.git("show", f":{REGISTRY}").stdout.decode("utf-8")
+        adapter = self.git(
+            "show", ":codex-rs/core/src/tools/instruction_overrides.rs",
+        ).stdout.decode("utf-8")
+        errors: list[str] = []
+        verify_core_tool_runtime_adapter_signatures(registry, adapter, errors)
+        verify_sampling_admission_preemption(turn.decode("utf-8"), errors)
+        self.assertEqual(errors, [])
+
+        stale_cache = adapter.replace(
+            "_schema_options: codex_tools::CodeModeSchemaOptions,\n"
+            "        _catalog_format: codex_code_mode::ToolCatalogFormat,",
+            "_limit: Option<usize>,",
+            1,
+        )
+        self.assertNotEqual(stale_cache, adapter)
+        errors = []
+        verify_core_tool_runtime_adapter_signatures(registry, stale_cache, errors)
+        self.assertTrue(any("cached_code_mode_definitions" in error for error in errors), errors)
+        stale_hook = adapter.replace(
+            "invocation: &ToolInvocation,\n        updated_input: Value,",
+            "invocation: ToolInvocation,\n        updated_input: Value,",
+            1,
+        ).replace(
+            ") -> Result<ToolPayload, FunctionCallError> {",
+            ") -> Result<ToolInvocation, FunctionCallError> {",
+            1,
+        )
+        self.assertNotEqual(stale_hook, adapter)
+        errors = []
+        verify_core_tool_runtime_adapter_signatures(registry, stale_hook, errors)
+        self.assertTrue(any("with_updated_hook_input" in error for error in errors), errors)
+
+        turn_source = turn.decode("utf-8")
+        for indent, mailbox in ((20, "false"), (32, "*draining_for_mailbox")):
+            with self.subTest(preemption_mailbox=mailbox):
+                fields = (
+                    f"{' ' * indent}worker_self_stop: false,\n"
+                    f"{' ' * indent}mailbox_preempted: {mailbox},"
+                )
+                marker = turn_source.index("admission_preempted.load(Ordering::Relaxed)")
+                if mailbox != "false":
+                    marker = turn_source.index("admission_preempted.load(Ordering::Relaxed)", marker + 1)
+                stale_turn = turn_source[:marker] + turn_source[marker:].replace(
+                    fields, f"{' ' * indent}mailbox_preempted: {mailbox},", 1,
+                )
+                self.assertNotEqual(stale_turn, turn_source)
+                errors = []
+                verify_sampling_admission_preemption(stale_turn, errors)
+                self.assertTrue(any("worker_self_stop: false" in error for error in errors), errors)
         config = self.git("show", ":codex-rs/config/src/inference.rs").stdout
         config_toml = self.git("show", ":codex-rs/config/src/config_toml.rs").stdout
         schema = self.git("show", ":codex-rs/config/src/schema.rs").stdout

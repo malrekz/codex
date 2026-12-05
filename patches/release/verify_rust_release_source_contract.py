@@ -169,6 +169,71 @@ def core_tool_runtime_methods(registry: str, errors: list[str]) -> set[str]:
     return methods
 
 
+def core_tool_runtime_signature(source: str, method: str) -> tuple[tuple[str, ...], str] | None:
+    """Compare the two simple, non-generic signatures that recently drifted.
+
+    Ignore parameter names, formatting and trailing commas. Unsupported syntax
+    fails closed so a future API change requires review rather than a false pass.
+    Rust compilation remains the authoritative type check.
+    """
+    matches = list(re.finditer(
+        rf"\bfn\s+{re.escape(method)}\s*\(([^()]*)\)\s*->\s*([^{{}};]+?)\s*(?:\{{|;)",
+        source,
+    ))
+    if len(matches) != 1:
+        return None
+    parameters, result = matches[0].groups()
+    types = []
+    for parameter in parameters.split(","):
+        parameter = parameter.strip()
+        if not parameter:
+            continue
+        _, separator, annotation = parameter.partition(":")
+        types.append(re.sub(r"\s+", "", annotation if separator else parameter))
+    return tuple(types), re.sub(r"\s+", "", result)
+
+
+def verify_core_tool_runtime_adapter_signatures(
+    registry: str, adapter: str, errors: list[str]
+) -> None:
+    trait_start = registry.find("pub(crate) trait CoreToolRuntime")
+    trait_end = registry.find("\n}", trait_start)
+    impl_start = adapter.find("impl CoreToolRuntime for InstructionOverrideRuntime")
+    impl_end = adapter.find("\n}", impl_start)
+    if trait_start < 0 or trait_end <= trait_start or impl_start < 0 or impl_end <= impl_start:
+        errors.append("missing CoreToolRuntime trait or instruction adapter implementation")
+        return
+    trait = registry[trait_start:trait_end]
+    implementation = adapter[impl_start:impl_end]
+    for method in ("cached_code_mode_definitions", "with_updated_hook_input"):
+        expected = core_tool_runtime_signature(trait, method)
+        actual = core_tool_runtime_signature(implementation, method)
+        if expected is None or actual != expected:
+            errors.append(
+                f"CoreToolRuntime adapter signature mismatch for {method}: "
+                f"expected {expected!r}, found {actual!r}"
+            )
+
+
+def verify_sampling_admission_preemption(turn: str, errors: list[str]) -> None:
+    """Admission preemption is a follow-up, never an explicit worker self-stop."""
+    results = re.findall(
+        r"admission_preempted\.load\(Ordering::Relaxed\)\s*"
+        r"&&\s*!cancellation_token\.is_cancelled\(\)\s*(?:=>\s*)?"
+        r"\{\s*(?:return|break)\s+Ok\(\s*SamplingRequestResult\s*\{([^{}]*)\}",
+        turn,
+    )
+    if len(results) != 2:
+        errors.append(
+            f"expected two sampling admission preemption result initializers, found {len(results)}"
+        )
+        return
+    for index, fields in enumerate(results, start=1):
+        for name, value in (("needs_follow_up", "true"), ("worker_self_stop", "false")):
+            if not re.search(rf"\b{name}\s*:\s*{value}\s*,", fields):
+                errors.append(f"sampling admission preemption path {index} must set {name}: {value}")
+
+
 def verify_instruction_override_wiring(repo_root: Path, errors: list[str]) -> tuple[int, int]:
     inventory = json.loads(read_text(repo_root / "scripts/release/instruction_inventory.json", errors))
     typed_path = repo_root / "codex-rs/config/src/instruction_overrides.rs"
@@ -186,6 +251,7 @@ def verify_instruction_override_wiring(repo_root: Path, errors: list[str]) -> tu
     for method in sorted(methods):
         if not re.search(rf'\bfn {method}\b', adapter):
             errors.append(f"tool adapter does not preserve new CoreToolRuntime method: {method}")
+    verify_core_tool_runtime_adapter_signatures(registry, adapter, errors)
     for path in (repo_root / "codex-rs/state").rglob("*.sql"):
         if "memory_hardening" not in str(path):
             continue
@@ -227,6 +293,10 @@ def main() -> int:
     verify_release_library_recursion_limits(repo_root, errors)
     verify_saved_prompt_module_boundaries(repo_root, errors)
     verify_memory_write_io_features(repo_root, errors)
+    verify_sampling_admission_preemption(
+        read_text(repo_root / "codex-rs/core/src/session/turn.rs", errors),
+        errors,
+    )
     override_binding_count, override_field_count = verify_instruction_override_wiring(
         repo_root,
         errors,
