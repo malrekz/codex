@@ -20,6 +20,8 @@ RECURSION_LIMIT_LIBRARIES = {
     "ext/mcp": 256,
     "app-server": 512,
     "ext/queue": 256,
+    "ext/guardian-v2": 256,
+    "agent-message-board-host": 256,
 }
 MEMORY_WRITE_MANIFEST = Path("codex-rs/memories/write/Cargo.toml")
 
@@ -95,6 +97,29 @@ def verify_release_library_recursion_limits(repo_root: Path, errors: list[str]) 
                 f"codex {crate} library must declare exactly one recursion_limit "
                 f"of at least {minimum}: {path}"
             )
+
+
+def verify_saved_prompt_module_boundaries(repo_root: Path, errors: list[str]) -> None:
+    """Catch the specific truncated-file regression before invoking Cargo.
+
+    This is a cheap source-integrity check, not a Rust parser. Cargo remains
+    responsible for complete syntax, type and ownership validation.
+    """
+    for relative in (
+        "codex-rs/tui/src/chatwidget/prompt_menu.rs",
+        "codex-rs/tui/src/prompt_files.rs",
+    ):
+        path = repo_root / relative
+        error_count = len(errors)
+        text = read_text(path, errors)
+        if len(errors) != error_count:
+            continue
+        lines = text.rstrip().splitlines()
+        if not lines or lines[-1] != "}":
+            errors.append(f"saved prompt module is missing its final top-level delimiter: {path}")
+            continue
+        if path.name == "prompt_menu.rs" and "\n}\n\nfn project_prompt_selection_action(" not in text:
+            errors.append(f"saved prompt menu impl is not closed before the selection helper: {path}")
 
 
 def verify_memory_write_io_features(repo_root: Path, errors: list[str]) -> None:
@@ -197,6 +222,7 @@ def main() -> int:
     verify_release_binary_recursion_limits(repo_root, errors)
     verify_atomic_update_api(repo_root, errors)
     verify_release_library_recursion_limits(repo_root, errors)
+    verify_saved_prompt_module_boundaries(repo_root, errors)
     verify_memory_write_io_features(repo_root, errors)
     override_binding_count, override_field_count = verify_instruction_override_wiring(
         repo_root,

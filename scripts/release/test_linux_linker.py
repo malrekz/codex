@@ -168,6 +168,30 @@ class LinuxLinkerTest(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(linker.LinkerError):
                 linker.configure_environment(self.env | {"RUSTFLAGS": value})
 
+    def test_cargo_output_naming_flags_cannot_be_overridden(self) -> None:
+        for flags in (
+            ["-o", "/tmp/output"],
+            ["-o/tmp/output"],
+            ["--out-dir", "/tmp/output"],
+            ["--out-dir=/tmp/output"],
+            ["-C", "extra-filename=-custom"],
+            ["-Cextra-filename=-custom"],
+            ["--codegen=extra-filename=-custom"],
+            ["--codegen", "extra-filename=-custom"],
+        ):
+            for key, value in (
+                ("RUSTFLAGS", " ".join(flags)),
+                ("CARGO_ENCODED_RUSTFLAGS", linker.SEPARATOR.join(flags)),
+            ):
+                with self.subTest(flags=flags, key=key), self.assertRaisesRegex(
+                    linker.LinkerError, "Cargo-managed artifacts"
+                ):
+                    linker.configure_environment(self.env | {key: value})
+        # The scanner must not mistake a native linker argument for a rustc
+        # output path override.
+        env = linker.configure_environment(self.env | {"RUSTFLAGS": "-Clink-arg=-Wl,--as-needed"})
+        self.assertIn("-Clink-arg=-Wl,--as-needed", linker.inherited_flags(env))
+
     def test_lto_is_not_injected_globally_into_schema_or_host_tools(self) -> None:
         env = linker.configure_environment(self.env)
         flags = linker.inherited_flags(env)

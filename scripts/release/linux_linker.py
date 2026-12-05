@@ -181,6 +181,10 @@ def configure_environment(inherited: dict[str, str]) -> dict[str, str]:
     index = 0
     while index < len(flags):
         flag = flags[index]
+        # Cargo owns output paths and filenames. Ambient overrides can make
+        # rustc ignore its extra-filename metadata or overwrite artifacts.
+        if flag.startswith("-o") or flag == "--out-dir" or flag.startswith("--out-dir="):
+            raise LinkerError("raw Rust output path flags conflict with Cargo-managed artifacts")
         consumed = 1
         value = None
         if flag in {"-C", "--codegen"}:
@@ -198,6 +202,8 @@ def configure_environment(inherited: dict[str, str]) -> dict[str, str]:
                 # These selectors are authoritative, not append-only overrides.
                 index += consumed
                 continue
+            if key == "extra-filename":
+                raise LinkerError("raw -Cextra-filename conflicts with Cargo-managed artifacts")
             if key in {"opt-level", "lto", "codegen-units", "debuginfo", "incremental", "embed-bitcode"}:
                 raise LinkerError(f"raw -C{key} conflicts with release profiles; use Cargo profile settings instead")
             if key == "linker-plugin-lto" and argument not in {"no", "off", "false", "n", "0"}:

@@ -210,3 +210,28 @@ the later independent derivation comparison. No generated schema output
 was fabricated or committed. Full-tree strict Git-index application, Rust
 compilation, schema generation, Python/Rust test execution and provider
 runtime/load testing remain target-host obligations.
+
+## December 5, 2026: 0.174.0 TUI compilation failure
+
+Authored base: `5cd797813861c82bcb5906aec8104663c10320ee`.
+Mirror base: `0192da5b9ba0973d6582a93de1a396e46d449cc4`.
+The supplied fan.log reports an unclosed ChatWidget impl in prompt_menu.rs,
+two future-incompatible recursion overflows in guardian-v2 and the
+agent-message-board host, and a nonfatal extra-filename/-o warning.
+
+The owning prompt patch now closes both prompt modules. Adjacent source
+review found and corrected non-reusable callback captures, RPC error type
+mismatches, the undeclared direct Core import in title code, a missing
+exhaustive Prompt match arm, and duplicate dispatch matching. The two
+library roots declare the compiler-recommended recursion limit of 256.
+Source-level guards and regression tests protect the module endings, callback
+reuse, goal path validation and Cargo-managed output naming. Exact changed
+hunk contexts were checked forward and reverse at both pinned revisions.
+The new Rust tests and full release suite are not executed results.
+
+The release flags do not themselves set a rustc output path or extra filename.
+Ambient output-name/path overrides are now rejected. The log does not include
+the complete rustc/sccache invocation, so the precise origin of that nonfatal
+warning cannot be verified; sccache and optimization settings are preserved.
+Full Rust compilation, full-tree Git-index validation and regression test
+execution remain target-host obligations.

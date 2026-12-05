@@ -23,7 +23,7 @@ The series is applied in this order and each patch depends on the previous one:
 | `0011` | Bounds memory snapshot reads, avoids baseline I/O for unchanged files, uses crash-released locks, and makes generation recovery deterministic. |
 | `0012` | Makes UI plugin IPC frame types explicit in production, transport tests, and the plugin helper fixture. |
 | `0013` | Uses the workspace AWS-LC TLS provider for the TCP tunnel and shares the production client builder with its HTTP/2 and QUIC tests. |
-| `0014` | Completes the sample Config initializer, raises app-server and queue library recursion limits, and restricts a snapshot accessor to tests. |
+| `0014` | Completes the sample Config initializer, raises app-server, queue, Guardian V2 and message-board host library recursion limits, and restricts a snapshot accessor to tests. |
 | `0015` | Typed native inference configuration, validated capacity relationships, user/managed scope, and Rust-generated schema defaults. |
 | `0016` | Resolves inference policy into the runtime Config and sample initializer, with strict-config load coverage. |
 | `0017` | Shares configured admission across sessions and detached work, with weighted FIFO fairness, reserved slots, congestion-aware opt-in priority and cancellation/stream lifecycle tests. |
@@ -86,6 +86,18 @@ Rustls provider rather than the deprecated Ring provider. Native trust roots,
 certificate checks, protocol configuration, and dependency features are
 preserved. Existing HTTP/2 and QUIC tests use the shared production TLS
 client builder.
+
+## TUI build integrity
+
+Patches 0004 and 0005 use the app-server filesystem RPC boundary with explicit
+error conversion, reusable selection callbacks, and the existing TUI Core
+facade. The prompt command has an explicit task-availability match arm.
+The release source check detects truncated prompt modules before compilation;
+the Rust validator checks the TUI and the newly guarded library roots.
+
+Cargo owns its compiler output paths and filenames. The release Rust flag
+validator rejects ambient `-o`, `--out-dir` and `-Cextra-filename` overrides.
+The existing sccache integration and release optimization profile are unchanged.
 
 ## Inference scheduling and priority
 
