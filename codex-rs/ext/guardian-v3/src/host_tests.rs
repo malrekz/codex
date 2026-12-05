@@ -220,7 +220,7 @@ async fn activity_routes_committed_posts_in_source_order(in_memory: bool) -> any
     let _seed_route = mount_sse_once(
         &server,
         sse(vec![
-            ev_assistant_message("seed", r#"{"routes":[["release","releases-copy"]],"descriptions":[{"channel":"release","description":"Release policy"},{"channel":"releases-copy","description":"Release copy"}]}"#),
+            ev_assistant_message("seed", r#"{"routes":[{"id":1,"channels":["release","releases-copy"]}],"descriptions":[{"channel":"release","description":"Release policy"},{"channel":"releases-copy","description":"Release copy"}]}"#),
             ev_completed("seed"),
         ]),
     ).await;
@@ -248,7 +248,7 @@ async fn activity_routes_committed_posts_in_source_order(in_memory: bool) -> any
         sse(vec![
             ev_assistant_message(
                 "route1",
-                r#"{"routes":[["release","releases-copy"]],"descriptions":[]}"#,
+                r#"{"routes":[{"id":2,"channels":["release","releases-copy"]}],"descriptions":[]}"#,
             ),
             ev_completed("route1"),
         ]),
@@ -265,7 +265,10 @@ async fn activity_routes_committed_posts_in_source_order(in_memory: bool) -> any
     let _second_route = mount_sse_once(
         &server,
         sse(vec![
-            ev_assistant_message("route2", r#"{"routes":[["release"]],"descriptions":[]}"#),
+            ev_assistant_message(
+                "route2",
+                r#"{"routes":[{"id":3,"channels":["release"]}],"descriptions":[]}"#,
+            ),
             ev_completed("route2"),
         ]),
     )
@@ -506,6 +509,44 @@ async fn committed_posts_reach_current_subscribers_once_across_channel_retries()
     Ok(())
 }
 
+#[test]
+fn inbox_trims_only_the_largest_serialized_text_in_tool_calls_and_results() -> anyhow::Result<()> {
+    use codex_protocol::protocol::TruncationPolicy;
+    use serde_json::json;
+
+    let log = "building…\n".repeat(100);
+    let call = json!({
+        "type": "function_call", "call_id": "build", "name": "shell",
+        "arguments": json!({"cmd": log}).to_string()
+    });
+    // The quotes are shorter than the build log in memory but larger after JSON escaping.
+    let result = json!({
+        "type": "function_call_output", "call_id": "build", "output": [
+            {"type": "input_text", "text": "Build failed with exit code 1"},
+            {"type": "input_text", "text": "\"".repeat(1000)},
+            {"type": "input_text", "text": log}
+        ]
+    });
+    for (mut payload, path) in [(call, "/arguments"), (result, "/output/1/text")] {
+        let id = json!({"ordinal": 1});
+        let message_id = uuid::Uuid::new_v4();
+        let original = json!({"type": "response_item", "payload": payload});
+        let post = json!({"id": id, "original": original}).to_string();
+
+        // Leave exactly enough room for the marker in the large field.
+        *payload.pointer_mut(path).context("large tool field")? = json!("…[truncated]…");
+        let expected = json!({"sources": [{
+            "id": id, "message_id": message_id,
+            "message": {"type": "response_item", "payload": payload}, "truncated": true
+        }]});
+        let policy = TruncationPolicy::Bytes(expected.to_string().len());
+        let posts = std::iter::once((1, message_id, post.as_str()));
+        let item = crate::sampling::context_input("guardian_original_evidence", &expected, policy)?;
+        assert_eq!(crate::delivery::evidence_batch(posts, policy)?, (item, 1));
+    }
+    Ok(())
+}
+
 #[test_case::test_case(None; "capture_failure_and_reenrollment")]
 #[test_case::test_case(Some((20, 1)); "two_copies_exceed_the_limit")]
 #[test_case::test_case(Some((40, 0)); "one_copy_exceeds_the_limit_without_sampling")]
@@ -518,6 +559,7 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
     use codex_core::config::Config;
     use codex_core::config::LoaderOverrides;
     use codex_core::guardian_review::AttachedReviewer;
+    use codex_core::guardian_review::ShadowIntake;
     use codex_core::guardian_review::ShadowReviewer;
     use codex_extension_api::ExtensionData;
     use codex_extension_api::ExtensionRegistryBuilder;
@@ -586,15 +628,10 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
         })
         .with_history_mode(ThreadHistoryMode::Paginated);
     if overflow.is_some() {
-        builder = builder
-            .with_config(|config| {
-                Arc::make_mut(config.guardian_v3.get_or_insert_with(Arc::default))
-                    .shadow_board_limit_mib = std::num::NonZeroU32::new(1);
-            })
-            .with_model_info_override("gpt-5.6-luna", |model| {
-                model.truncation_policy =
-                    codex_protocol::openai_models::TruncationPolicyConfig::bytes(64 * 1024);
-            });
+        builder = builder.with_config(|config| {
+            Arc::make_mut(config.guardian_v3.get_or_insert_with(Arc::default))
+                .shadow_board_limit_mib = std::num::NonZeroU32::new(1);
+        });
     }
     let test = builder.build_with_auto_env(&server).await?;
     let root = test.session_configured.thread_id;
@@ -674,7 +711,6 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
         assert_eq!(thread.get::<crate::host::RootWorker>().is_some(), expected);
         assert!(thread.get::<Arc<dyn AttachedReviewer>>().is_none());
     }
-    let old_worker = thread.get::<super::RootWorker>().context("first board")?;
     let old_reviewer = thread.get::<ShadowReviewer>().context("first reviewer")?;
     let mut options = test.start_thread_options().await;
     options
@@ -743,7 +779,7 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
             .iter()
             .map(|name| json!({"channel": name, "description": "Seed"}))
             .collect();
-        let seed = json!({"routes": [channels], "descriptions": descriptions});
+        let seed = json!({"routes": [{"id":1,"channels":channels}], "descriptions": descriptions});
         let seed_request = mount_sse_once(
             &server,
             sse(vec![
@@ -776,7 +812,7 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
             sse(vec![
                 ev_assistant_message(
                     "overflow",
-                    r#"{"routes":[["topic-0","new"]],"descriptions":[{"channel":"new","description":"New topic"}]}"#,
+                    r#"{"routes":[{"id":2,"channels":["topic-0","new"]}],"descriptions":[{"channel":"new","description":"New topic"}]}"#,
                 ),
                 ev_completed("overflow"),
             ]),
@@ -784,10 +820,11 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
         append(/*order*/ 2, message_kib).await?;
         tokio::time::timeout(
             Duration::from_secs(10),
-            old_reviewer.intake_stopped.cancelled(),
+            old_reviewer.cancellation.cancelled(),
         )
         .await?;
-        assert!(child_reviewer.intake_stopped.is_cancelled());
+        let intake = child_store.get::<ShadowIntake>().context("child intake")?;
+        assert!(intake.is_stopped());
         assert_eq!(route.requests().len(), expected_calls);
         // Channel summaries include post counts and the last message ID.
         assert_eq!(board.list_channels(root, query).await?, before);
@@ -802,23 +839,9 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
         return Ok(());
     }
 
-    // A terminal capture error closes admission for the whole board, even without metrics.
-    test.thread_store
-        .append_items(AppendThreadItemsParams {
-            thread_id: root,
-            items: vec![RolloutItem::ResponseItem(ResponseItemEnvelope::new(
-                user_message_item("Missing provenance"),
-            ))],
-        })
-        .await?;
-    test.thread_store.flush_thread(root).await?;
-    super::wake_worker(thread);
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        old_reviewer.intake_stopped.cancelled(),
-    )
-    .await?;
-    assert!(child_reviewer.intake_stopped.is_cancelled());
+    let enrollment = thread
+        .get::<super::shadow::Enrollment>()
+        .context("enrollment")?;
     assert!(!old_reviewer.cancellation.is_cancelled());
     assert!(!child_reviewer.cancellation.is_cancelled());
 
@@ -857,9 +880,6 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
     test.thread_store
         .persist_thread(root, PersistContext::Standard)
         .await?;
-    let enrollment = thread
-        .get::<super::shadow::Enrollment>()
-        .context("enrollment")?;
     let disabled = test.codex.config().await;
     let settings = &registry.config_contributors()[0];
     // A delayed Auto Review notification must not override the root's live settings.
@@ -887,10 +907,89 @@ async fn shadow_intake_enrolls_only_new_opted_in_roots(
     enrollment.drain().await;
     let new_worker = thread.get::<super::RootWorker>().context("fresh board")?;
     let new_reviewer = thread.get::<ShadowReviewer>().context("fresh reviewer")?;
-    assert!(!Arc::ptr_eq(&old_worker.reader, &new_worker.reader));
     assert!(!Arc::ptr_eq(&old_reviewer.reviewer, &new_reviewer.reviewer));
     assert!(!new_reviewer.cancellation.is_cancelled());
-    assert!(!new_reviewer.intake_stopped.is_cancelled());
+
+    // The same child rejoins the fresh board on its next turn.
+    turns
+        .on_turn_start(codex_extension_api::TurnStartInput {
+            thread_store: child_store,
+            ..start()
+        })
+        .await;
+    let new_child = child_store
+        .get::<ShadowReviewer>()
+        .context("fresh child reviewer")?;
+    assert!(!new_child.cancellation.is_cancelled());
+    let reader = Arc::downgrade(&new_worker.reader);
+    let binding = child_store
+        .get::<crate::ActorReviewer>()
+        .context("child actor")?
+        .binding(Arc::clone(&new_worker.reader))?;
+    let inbox = Arc::downgrade(&binding.inbox);
+    drop(binding);
+    drop(new_worker);
+
+    // A terminal capture error retires the board while the root and child stay loaded.
+    test.thread_store
+        .append_items(AppendThreadItemsParams {
+            thread_id: root,
+            items: vec![RolloutItem::ResponseItem(ResponseItemEnvelope::new(
+                user_message_item("Missing provenance"),
+            ))],
+        })
+        .await?;
+    test.thread_store.flush_thread(root).await?;
+    super::wake_worker(thread);
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        new_reviewer.cancellation.cancelled(),
+    )
+    .await?;
+    turns.on_turn_start(start()).await;
+    enrollment.drain().await;
+    assert!(new_reviewer.cancellation.is_cancelled());
+    assert!(new_child.cancellation.is_cancelled());
+    assert!(thread.get::<super::RootWorker>().is_none());
+    assert!(reader.upgrade().is_none());
+    assert!(inbox.upgrade().is_none());
+
+    // Both a surviving actor and one that never had a reviewer report the root's failure.
+    turns
+        .on_turn_start(codex_extension_api::TurnStartInput {
+            thread_store: child_store,
+            ..start()
+        })
+        .await;
+    let late_child = ExtensionData::new(codex_protocol::ThreadId::new().to_string());
+    lifecycle
+        .on_thread_ready(ThreadReadyInput {
+            config: &config,
+            session_source: &source,
+            history_initialization: HistoryInitialization::WarmFork,
+            history_mode: ThreadHistoryMode::Paginated,
+            session_store: &session,
+            thread_store: &late_child,
+        })
+        .await;
+    let actors = [thread, child_store, &late_child];
+    for actor in actors {
+        assert!(actor.get::<ShadowReviewer>().is_none());
+        assert!(actor.get::<crate::ActorReviewer>().is_none());
+        let intake = actor.get::<ShadowIntake>().context("intake status")?;
+        assert!(intake.is_stopped());
+    }
+
+    // Re-enroll after failure so thread shutdown still exercises a running board.
+    settings.on_config_changed(&session, thread, &config, &disabled);
+    for actor in actors {
+        let intake = actor.get::<ShadowIntake>().context("intake status")?;
+        assert!(!intake.is_stopped());
+    }
+    settings.on_config_changed(&session, thread, &disabled, &config);
+    turns.on_turn_start(start()).await;
+    enrollment.drain().await;
+    assert!(thread.get::<super::RootWorker>().is_some());
     lifecycle
         .on_thread_stop(ThreadStopInput {
             thread_store: thread,

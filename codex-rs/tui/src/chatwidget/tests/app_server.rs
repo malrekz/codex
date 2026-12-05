@@ -8,7 +8,7 @@ use pretty_assertions::assert_eq;
 
 const SAFETY_BUFFERING_HEADER_TEXT: &str = "Giving this request a little extra thought";
 
-fn thread_settings_for_test(
+pub(super) fn thread_settings_for_test(
     model: &str,
     thread_id: ThreadId,
 ) -> codex_app_server_protocol::ThreadSettingsUpdatedNotification {
@@ -61,7 +61,7 @@ pub(super) fn configured_thread_session(
                 roots: vec![test_path_buf("/tmp/thread-settings").abs().into()],
             },
         )),
-        primary_environment_cwd: None,
+        default_environment_cwd: None,
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
         thread_id,
@@ -125,16 +125,10 @@ async fn permission_status_follows_the_displayed_thread() {
     let (mut chat, _rx, _ops) = make_chatwidget_manual(Some("gpt-5.2")).await;
     chat.local_settings.tui.status_line = Some(vec!["permissions".into(), "approval-mode".into()]);
     let rendered = |chat: &mut ChatWidget| {
-        chat.add_status_output(
-            /*refreshing_rate_limits*/ false, /*request_id*/ None,
-        );
-        let card = chat
-            .transcript
-            .last_status_copy_targets
-            .as_ref()
-            .unwrap()
-            .handle
-            .copy_text();
+        chat.show_status(/*quota_request*/ None);
+        chat.handle_key_event(KeyCode::Right.into());
+        let card = render_bottom_popup(chat, /*width*/ 120);
+        chat.handle_key_event(KeyCode::Esc.into());
         let permissions = card
             .lines()
             .find_map(|line| line.split_once("Permissions:"))
@@ -190,15 +184,10 @@ async fn session_and_settings_sync_server_provider_id() {
     chat.refresh_status_line();
     assert_eq!(status_line_text(&chat), None);
     let status = |chat: &mut ChatWidget| {
-        chat.add_status_output(
-            /*refreshing_rate_limits*/ false, /*request_id*/ None,
-        );
-        chat.transcript
-            .last_status_copy_targets
-            .as_ref()
-            .expect("status")
-            .handle
-            .copy_text()
+        chat.show_status(/*quota_request*/ None);
+        let report = chat.active_status.upgrade().expect("status").copy_text();
+        chat.handle_key_event(KeyCode::Esc.into());
+        report
     };
     assert!(!status(&mut chat).contains("Model provider:"));
 
@@ -753,20 +742,20 @@ async fn invalid_url_elicitation_is_declined() {
 }
 
 #[tokio::test]
-async fn statusline_workspace_follows_primary_executor_and_legacy_settings() {
+async fn statusline_workspace_follows_sole_executor_and_legacy_settings() {
     let (mut chat, _events, _ops) = make_chatwidget_manual(Some("gpt-5.2")).await;
     let id = ThreadId::new();
     chat.handle_thread_session(configured_thread_session(id));
     let mut update = thread_settings_for_test("gpt-5.2", id);
     let host = update.thread_settings.cwd.to_string();
     let remote = r"C:\executor\checkout";
-    let primary = codex_app_server_protocol::ThreadEnvironment {
+    let selection = codex_app_server_protocol::ThreadEnvironment {
         environment_id: "remote".into(),
         cwd: codex_utils_path_uri::LegacyAppPathString::from_string(remote),
         runtime_workspace_roots: Vec::new(),
     };
     for (environments, expected) in [
-        (Some(vec![primary]), remote),
+        (Some(vec![selection]), remote),
         (None, remote),
         (Some(vec![]), host.as_str()),
     ] {

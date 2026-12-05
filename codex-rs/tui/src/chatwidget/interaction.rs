@@ -120,8 +120,15 @@ impl ChatWidget {
     /// Held keys belong to the terminal input stream across conversation switches.
     pub(crate) fn inherit_view_transition_key_guard(&mut self, previous: &mut Self) {
         if let Some(guard) = previous.bottom_pane.view_transition_key_guard.take() {
-            self.bottom_pane.view_transition_key_guard = Some(guard);
+            self.set_view_transition_key_guard(guard);
         }
+    }
+
+    pub(crate) fn set_view_transition_key_guard(
+        &mut self,
+        guard: crate::activation_key_guard::ActivationKeyGuard,
+    ) {
+        self.bottom_pane.view_transition_key_guard = Some(guard);
     }
 
     pub(crate) fn protect_modal_from_held_activation_key(&mut self, now: Instant) {
@@ -437,6 +444,17 @@ impl ChatWidget {
         KeyEventAction::None
     }
 
+    pub(super) fn can_attach_clipboard_image(&mut self, context: ClipboardPasteContext) -> bool {
+        if context == ClipboardPasteContext::DraftHandoff || self.current_model_supports_images() {
+            return true;
+        }
+        self.add_to_history(history_cell::new_warning_event(
+            self.image_inputs_not_supported_message(),
+        ));
+        self.request_redraw();
+        false
+    }
+
     /// Attach a local image, deferring model validation while the draft awaits its destination.
     ///
     /// Ordinary paste still checks the active model. Handoff only retains the attachment locally;
@@ -446,11 +464,7 @@ impl ChatWidget {
         png: &[u8],
         context: ClipboardPasteContext,
     ) -> Result<(), PasteImageError> {
-        if context == ClipboardPasteContext::Composer && !self.current_model_supports_images() {
-            self.add_to_history(history_cell::new_warning_event(
-                self.image_inputs_not_supported_message(),
-            ));
-            self.request_redraw();
+        if !self.can_attach_clipboard_image(context) {
             return Ok(());
         }
         let path = self
@@ -597,14 +611,7 @@ impl ChatWidget {
     }
 
     pub(crate) fn show_copy_result(&mut self, label: &str, result: CopyResult) {
-        if let Ok(CopyStatus::Pending(id)) = result {
-            self.pending_clipboard = Some(PendingCopy::Message(id, label.into()));
-        }
-        match result {
-            Ok(status) => self.add_info_message(status.message(label), /*hint*/ None),
-            Err(error) => self.add_error_message(format!("Copy failed: {error}")),
-        }
-        self.request_redraw();
+        self.report_copy_result(label, &result, /*feedback*/ None);
     }
 
     #[cfg(test)]
@@ -697,10 +704,23 @@ impl ChatWidget {
         self.bottom_pane.is_in_paste_burst()
     }
 
-    // Returns true if caller should skip rendering this frame (a future frame is scheduled).
+    pub(crate) fn flush_pending_composer_input(&mut self) {
+        self.bottom_pane.flush_pending_composer_input();
+    }
+
+    // True defers the regular draw and schedules another tick. A preview may still paint.
     pub(crate) fn handle_paste_burst_tick(&mut self, frame_requester: FrameRequester) -> bool {
         let flushed = self.bottom_pane.flush_paste_burst_if_due();
         self.finish_paste_burst_tick(frame_requester, flushed)
+    }
+
+    pub(crate) fn prepare_typing_preview(&mut self) -> bool {
+        self.external_editor_state == ExternalEditorState::Closed
+            && self.bottom_pane.prepare_typing_preview()
+    }
+
+    pub(crate) fn finish_typing_preview(&mut self) {
+        self.bottom_pane.finish_typing_preview();
     }
 
     pub(crate) fn handle_handoff_paste_tick(&mut self, frame_requester: FrameRequester) -> bool {
@@ -712,7 +732,7 @@ impl ChatWidget {
         if flushed {
             self.refresh_startup_recovery();
         }
-        // Paint the flushed input on this frame unless an editor is still buffering.
+        // Keep the classification timer running even when this draw can preview a single key.
         if self.is_in_paste_burst() {
             frame_requester.schedule_frame_in(
                 crate::bottom_pane::ChatComposer::recommended_paste_flush_delay(),

@@ -1561,6 +1561,7 @@ pub(crate) async fn make_rmcp_client(
             McpServerTransportConfig::StreamableHttp {
                 env_http_headers,
                 http_headers_helper: None,
+                http_headers_helper_env_vars: None,
                 ..
             } if env_http_headers.as_ref().is_none_or(HashMap::is_empty)
         );
@@ -1569,6 +1570,20 @@ pub(crate) async fn make_rmcp_client(
                 "executor-discovered MCP server '{server_name}' requires a remote HTTP transport without host environment headers or helpers"
             )));
         }
+    }
+    let has_hook = server.request_hook().is_some();
+    if has_hook
+        && (!matches!(
+            config.transport,
+            McpServerTransportConfig::StreamableHttp { .. }
+        ) || !config.is_local_environment()
+            || resolved_environment
+                .as_ref()
+                .is_ok_and(|env| env.as_ref().is_some_and(|env| env.is_remote())))
+    {
+        return Err(StartupOutcomeError::from(anyhow!(
+            "MCP request preparation requires host-local HTTP"
+        )));
     }
     let has_request_auth_provider = server.request_auth_provider().is_some();
     if has_request_auth_provider {
@@ -1640,6 +1655,14 @@ pub(crate) async fn make_rmcp_client(
             env_vars,
             cwd,
         } => {
+            if let Some(socket) = server.parent_socket.as_ref() {
+                let mode = server.stdio_protocol_mode(protocol_mode).ok_or_else(|| {
+                    StartupOutcomeError::from(anyhow!("invalid parent socket protocol mode"))
+                })?;
+                return RmcpClient::new_parent_socket_client(socket.clone(), mode)
+                    .await
+                    .map_err(|err| StartupOutcomeError::from(anyhow!(err)));
+            }
             let command_os: OsString = command.into();
             let args_os: Vec<OsString> = args.into_iter().map(Into::into).collect();
             let env_os = env.map(|env| {
@@ -1683,7 +1706,7 @@ pub(crate) async fn make_rmcp_client(
             http_headers,
             env_http_headers,
             bearer_token_env_var,
-            http_headers_helper: _,
+            ..
         } => {
             let (runtime_auth_provider, runtime_context) = match runtime_auth_provider {
                 Some(provider) => {
@@ -1764,7 +1787,7 @@ pub(crate) async fn make_rmcp_client(
                 .map(StreamableHttpBearerToken::Resolved);
                 (http_client, token)
             };
-            let redirect_mode = if has_request_auth_provider {
+            let redirect_mode = if has_request_auth_provider || has_hook {
                 StreamableHttpRedirectMode::Disabled
             } else if server.is_agent_plugin() {
                 StreamableHttpRedirectMode::AgentPluginV1
@@ -1785,6 +1808,7 @@ pub(crate) async fn make_rmcp_client(
                 protocol_mode,
                 redirect_mode,
                 oauth_refresh_mode,
+                server.request_hook().cloned(),
             )
             .await
             .map_err(StartupOutcomeError::from)

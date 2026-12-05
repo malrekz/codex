@@ -59,18 +59,18 @@ fn layouts_refresh_for_width_animation_and_mutable_frames() {
                 || TextLayout::new(history.transcript_hyperlink_lines(width), width),
             )
         };
-        cache.begin_frame();
+        cache.begin_frame(/*viewport_height*/ 24);
         get(&mut cache, /*width*/ 20);
         get(&mut cache, /*width*/ 20);
         assert_eq!(cell.renders.load(Ordering::Relaxed), 1);
-        cache.begin_frame();
+        cache.begin_frame(/*viewport_height*/ 24);
         get(&mut cache, /*width*/ 20);
         assert_eq!(
             cell.renders.load(Ordering::Relaxed),
             1 + usize::from(mutable)
         );
         cell.tick.store(/*val*/ 2, Ordering::Relaxed);
-        cache.begin_frame();
+        cache.begin_frame(/*viewport_height*/ 24);
         let next = get(&mut cache, /*width*/ 20);
         assert_eq!(next.text(), "tick 2");
         get(&mut cache, /*width*/ 10);
@@ -96,7 +96,7 @@ fn layouts_refresh_for_width_animation_and_mutable_frames() {
                 bg: (65, 43, 21),
             },
             || {
-                cache.begin_frame();
+                cache.begin_frame(/*viewport_height*/ 24);
                 get(&mut cache, /*width*/ 10);
                 assert_eq!(
                     cell.renders.load(Ordering::Relaxed),
@@ -111,7 +111,7 @@ fn layouts_refresh_for_width_animation_and_mutable_frames() {
 fn recent_entries_are_reused_and_old_entries_are_evicted() {
     let cells: Vec<_> = (0..100).map(|_| Arc::new(Cell::default())).collect();
     let mut cache = LayoutCache::default();
-    cache.begin_frame();
+    cache.begin_frame(/*viewport_height*/ 88);
     for cell in &cells {
         let history = cell.clone() as Arc<dyn HistoryCell>;
         cache.get(
@@ -136,6 +136,7 @@ fn recent_entries_are_reused_and_old_entries_are_evicted() {
             },
         );
     }
+    cache.begin_frame(/*viewport_height*/ 24);
     for index in [99, 98, 0] {
         let history = cells[index].clone() as Arc<dyn HistoryCell>;
         cache.get(
@@ -272,8 +273,40 @@ async fn local_markdown_images_appear_at_their_labels_in_compact_replies() {
     insta::assert_snapshot!("inline_markdown_images", displayed.trim_end());
 }
 
-#[test]
-fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces() {
+#[tokio::test]
+async fn inspected_photo_requires_its_own_local_workspace_even_with_a_cached_namesake() {
+    use crate::history_cell::new_view_image_tool_call;
+    use crate::pets::ImageProtocol;
+    use codex_utils_path_uri::LegacyAppPathString;
+
+    let dir = tempfile::tempdir().unwrap();
+    let photo = dir.path().join("photo.jpg");
+    image::RgbImage::new(16, 16).save(&photo).unwrap();
+    let (frames, mut rx) = crate::tui::FrameRequester::test_channel();
+    let area = Rect::new(0, 0, 48, 12);
+    let mut buf = Buffer::empty(area);
+    let mut view = TranscriptView {
+        detailed: true,
+        image_protocol: Some(ImageProtocol::Kitty),
+        ..Default::default()
+    };
+    // Two threads on the same daemon inspect the same path on different executors.
+    for (local, expected) in [(true, 1), (false, 0)] {
+        let cells: [Arc<dyn HistoryCell>; 1] = [Arc::new(new_view_image_tool_call(
+            "view-call".into(),
+            LegacyAppPathString::from_string(photo.to_string_lossy().into_owned()),
+        ))];
+        view.render(area, &mut buf, &cells);
+        assert!(view.image_placements().is_empty());
+        view.request_visible_images(&frames, async move { local }, /*streaming*/ None);
+        rx.recv().await.unwrap();
+        view.render(area, &mut buf, &cells);
+        assert_eq!(view.image_placements().len(), expected);
+    }
+}
+
+#[tokio::test]
+async fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces() {
     use crate::history_cell::new_image_generation_call;
     use crate::history_cell::new_view_image_tool_call;
     use crate::pets::ImageProtocol;
@@ -285,8 +318,9 @@ fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces() {
     image::RgbaImage::from_pixel(480, 160, image::Rgba([255, 0, 0, 255]))
         .save(&path)
         .unwrap();
-    let square_path = dir.path().join("generated.png");
-    image::RgbImage::new(768, 768).save(&square_path).unwrap();
+    // The square needs 36 MiB at full resolution, above the preview budget.
+    let square_path = dir.path().join("generated.jpg");
+    image::RgbImage::new(3584, 3584).save(&square_path).unwrap();
     let cells: Vec<Arc<dyn HistoryCell>> = vec![
         Arc::new(new_view_image_tool_call(
             "view-call".to_string(),
@@ -329,6 +363,10 @@ fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces() {
     view.render(area, &mut buf, &cells);
     view.sync_turn_details(&cells, /*enabled*/ true, /*active*/ None);
     view.render(area, &mut buf, &cells);
+    let (frames, mut rx) = crate::tui::FrameRequester::test_channel();
+    view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+    rx.recv().await.unwrap();
+    view.render(area, &mut buf, &cells);
     let collapsed = frame(&buf);
     let collapsed_areas: Vec<_> = view.image_placements().iter().map(|p| p.area).collect();
     assert_eq!(collapsed_areas.len(), 1);
@@ -355,6 +393,9 @@ fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces() {
         .map(|index| view.layout(&cells, index).unwrap().text().to_string())
         .collect();
     view.image_protocol = Some(ImageProtocol::Kitty);
+    view.render(area, &mut buf, &cells);
+    view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+    rx.recv().await.unwrap();
     view.render(area, &mut buf, &cells);
     let expanded_areas: Vec<_> = view.image_placements().iter().map(|p| p.area).collect();
     insta::assert_snapshot!(
@@ -417,11 +458,16 @@ fn fullscreen_image_previews_follow_layout_without_entering_text_surfaces() {
     assert_eq!(buf, text_only);
     assert!(view.image_placements().is_empty());
 
-    // A tiny compressed file with a large decoded raster must also fall back to text.
-    image::RgbImage::new(4000, 3000).save(&path).unwrap();
+    // Only JPEG gets the scaled fallback. An oversized PNG keeps the text label.
+    image::RgbImage::new(4000, 3000)
+        .save_with_format(&square_path, image::ImageFormat::Png)
+        .unwrap();
     view.image_protocol = None;
     view.render(area, &mut buf, &cells);
     view.image_protocol = Some(ImageProtocol::Kitty);
+    view.render(area, &mut buf, &cells);
+    view.request_visible_images(&frames, async { true }, /*streaming*/ None);
+    rx.recv().await.unwrap();
     view.render(area, &mut buf, &cells);
     assert_eq!(buf, text_only);
     assert!(view.image_placements().is_empty());

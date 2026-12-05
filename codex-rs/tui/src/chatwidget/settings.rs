@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app_event::AppEvent;
+use crate::branch_summary::PullRequestLookup;
 use crate::chatwidget::rate_limits::RATE_LIMIT_SWITCH_PROMPT_VIEW_ID;
 
 impl ChatWidget {
@@ -277,14 +278,8 @@ impl ChatWidget {
         self.rate_limit_switch_prompt = RateLimitSwitchPromptState::Idle;
         self.bottom_pane
             .dismiss_view_by_id(RATE_LIMIT_SWITCH_PROMPT_VIEW_ID);
-        let had_refreshing_status_outputs = !self.refreshing_status_outputs.is_empty();
-        let now = Local::now();
-        for (_, handle) in self.refreshing_status_outputs.drain(..) {
-            handle.finish_rate_limit_refresh(&[], /*quota_plan*/ None, now);
-        }
-        if had_refreshing_status_outputs {
-            self.request_redraw();
-        }
+        self.dismiss_status_view();
+        self.pending_status_quota.clear();
         self.status_line_workspace_headline = None;
         self.status_line_workspace_headline_pending_request_id = None;
         self.status_line_workspace_headline_last_requested_at = None;
@@ -542,10 +537,6 @@ impl ChatWidget {
 
         let mut settings = notification.thread_settings;
         self.invalidate_permission_discovery();
-        if let Some(environments) = &settings.environments {
-            self.primary_environment_cwd =
-                crate::session_state::primary_environment_cwd(environments);
-        }
         let Ok(cwd) = crate::app_server_session::decode_thread_cwd(
             &settings.cwd,
             self.app_server_path_convention,
@@ -560,6 +551,10 @@ impl ChatWidget {
                 return;
             }
         };
+        if let Some(environments) = &settings.environments {
+            self.default_environment_cwd =
+                crate::session_state::default_environment_cwd(environments);
+        }
         // Transcript replay follows restoration of the latest cached session.
         if replay_kind.is_none() {
             self.confirmed_permissions =
@@ -590,7 +585,6 @@ impl ChatWidget {
         self.current_cwd = cwd;
         self.set_model_provider(&settings.model_provider);
         self.set_daybreak_enabled(self.daybreak_enabled);
-        self.set_service_tier(settings.service_tier.clone());
         if let Err(err) = self
             .config
             .permissions
@@ -601,7 +595,6 @@ impl ChatWidget {
             self.config.permissions.approval_policy =
                 Constrained::allow_only(settings.approval_policy.to_core());
         }
-        self.set_approvals_reviewer(settings.approvals_reviewer.to_core());
 
         let permission_snapshot = PermissionProfileSnapshot::from_session_snapshot(
             crate::session_state::display_profile_for_roots(
@@ -610,6 +603,13 @@ impl ChatWidget {
             ),
             settings.active_permission_profile.take().map(Into::into),
         );
+        // Reselecting an edited profile can change permissions without changing its ID.
+        if let Some((_, _, PullRequestLookup::Profile(_))) = &self.status_line_git_summary_context
+            && self.config.permissions.permission_profile()
+                != permission_snapshot.permission_profile()
+        {
+            self.status_line_git_summary_context = None;
+        }
         if let Err(err) = self
             .config
             .permissions
@@ -628,6 +628,11 @@ impl ChatWidget {
             }
         }
 
+        self.thread_settings_confirmed = true;
+        // These setters refresh the footer. Install the new workspace and its
+        // permissions together before they can start any background commands.
+        self.set_service_tier(settings.service_tier.clone());
+        self.set_approvals_reviewer(settings.approvals_reviewer.to_core());
         if self.current_model() != settings.model {
             self.queue_unavailable_daybreak_disable(&settings.model);
         }
@@ -639,7 +644,6 @@ impl ChatWidget {
                 .set_active_reasoning_effort_baseline(settings.effort.as_ref());
         }
         settings.collaboration_mode.settings.reasoning_effort = settings.effort;
-        self.thread_settings_confirmed = true;
         self.set_effective_collaboration_mode(settings.collaboration_mode);
         self.refresh_effective_service_tier();
         self.refresh_status_surfaces();

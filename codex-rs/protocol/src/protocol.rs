@@ -250,6 +250,10 @@ pub struct RealtimeAttachmentOptions {
     pub start_before: Option<SystemTime>,
     /// Applies only to existing calls; external headers require an explicit host-selected URL.
     pub existing_call_auth: RealtimeExistingCallAuth,
+    /// Let host extensions attribute accepted handoffs to this existing media call.
+    /// Set only when the host selected a trusted endpoint that authenticates the
+    /// attachment to the exact call. Never opt in from public request parameters.
+    pub attest_realtime_origin: bool,
 }
 
 /// A caller-owned realtime sideband. Dropping either direction seals input and ends
@@ -703,8 +707,9 @@ pub enum Op {
     /// Interrupt a spawned agent, respecting its configured sampling boundary.
     InterruptAgent,
 
-    /// Interrupt the named turn only if no input is queued for it.
-    /// The decision is acknowledged before cancellation finishes.
+    /// Interrupt the named turn only if no input is queued for it. This emits `TurnAborted`
+    /// without adding a synthetic `<turn_aborted>` message to the next model request. The
+    /// decision is acknowledged before cancellation finishes.
     #[debug("InterruptIfNoPendingInput {{ turn_id: {turn_id:?} }}")]
     InterruptIfNoPendingInput {
         turn_id: String,
@@ -1061,13 +1066,21 @@ impl InterAgentCommunication {
     }
 
     pub fn to_model_input_item(&self) -> ResponseItem {
+        if self.trigger_turn {
+            self.render_model_input_item("NEW_TASK")
+        } else {
+            self.to_model_input_item_as_message()
+        }
+    }
+
+    /// Render ordinary mail even when its delivery starts a turn.
+    pub fn to_model_input_item_as_message(&self) -> ResponseItem {
+        self.render_model_input_item("MESSAGE")
+    }
+
+    fn render_model_input_item(&self, message_type: &str) -> ResponseItem {
         let content = match &self.encrypted_content {
             Some(encrypted_content) => {
-                let message_type = if self.trigger_turn {
-                    "NEW_TASK"
-                } else {
-                    "MESSAGE"
-                };
                 vec![
                     AgentMessageInputContent::InputText {
                         text: format!(
@@ -2193,12 +2206,26 @@ pub enum PrivateSessionEventPayload {
     TurnAborted(TurnAbortedEvent),
 }
 
+/// Identifies the owner and model of a Guardian response in its parent's rollout.
+#[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema, PartialEq, Eq)]
+pub struct GuardianResponseAttribution {
+    pub parent_turn_id: String,
+    pub model: String,
+    /// Whether Core received an incomplete-response error with usage.
+    #[serde(default)]
+    pub incomplete_error: bool,
+}
+
 /// Exact usage and metadata reported by one upstream Responses API completion.
 ///
 /// Unlike TokenCountEvent, this is not accumulated, estimated, or replayed.
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema)]
 pub struct RawResponseCompletedEvent {
     pub response_id: String,
+    /// Rollout-only Guardian usage can come from completed or incomplete responses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub guardian: Option<GuardianResponseAttribution>,
     pub token_usage: Option<TokenUsage>,
     pub usage_metadata: Option<crate::ResponseUsageMetadata>,
 }
@@ -2618,6 +2645,9 @@ pub struct TokenUsageRecord {
     pub session_id: SessionId,
     pub root_turn_id: String,
     pub response_id: String,
+    /// Model selected for this sampling request. Compaction uses the model selected at turn start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub usage: TokenUsage,
     pub turn_token_usage: TokenUsage,
     pub thread_token_usage: TokenUsage,
@@ -2757,8 +2787,19 @@ pub struct CreditsSnapshot {
     pub balance: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/", rename_all = "camelCase")]
+pub enum SpendControlUnit {
+    #[default]
+    Credit,
+    Usd,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema, TS)]
 pub struct SpendControlLimitSnapshot {
+    #[serde(default)]
+    pub unit: SpendControlUnit,
     pub limit: String,
     pub used: String,
     pub remaining_percent: i32,
@@ -3504,6 +3545,14 @@ pub enum MultiAgentVersion {
     Disabled,
     V1,
     V2,
+    V3,
+}
+
+impl MultiAgentVersion {
+    /// Whether this version uses path-addressed workers with turn-scoped execution slots.
+    pub fn uses_v2_runtime(self) -> bool {
+        matches!(self, Self::V2 | Self::V3)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]

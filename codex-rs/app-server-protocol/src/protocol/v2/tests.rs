@@ -2234,6 +2234,7 @@ fn config_requirements_granular_allowed_approval_policy_is_marked_experimental()
             allow_browser_and_computer_use: None,
             allow_appshots: None,
             allow_remote_control: None,
+            allow_local: true,
             computer_use: None,
             browser_use: None,
             in_app_browser: None,
@@ -2253,6 +2254,21 @@ fn config_requirements_granular_allowed_approval_policy_is_marked_experimental()
         });
 
     assert_eq!(reason, Some("askForApproval.granular"));
+}
+
+#[test]
+fn config_requirements_read_defaults_allow_local_for_older_servers() {
+    let response: ConfigRequirementsReadResponse = serde_json::from_value(json!({
+        "requirements": { "allowRemoteControl": false }
+    }))
+    .expect("older requirements response should deserialize");
+
+    assert!(
+        response
+            .requirements
+            .expect("managed requirements")
+            .allow_local
+    );
 }
 
 #[test]
@@ -2582,9 +2598,9 @@ fn mcp_elicitation_schema_matches_mcp_2025_11_25_primitives() {
                         type_: McpElicitationNumberType::Integer,
                         title: Some("Count".to_string()),
                         description: Some("How many items to create".to_string()),
-                        minimum: Some(1.0),
-                        maximum: Some(5.0),
-                        default: Some(3.0),
+                        minimum: Some(1.into()),
+                        maximum: Some(5.into()),
+                        default: Some(3.into()),
                     }),
                 ),
                 (
@@ -2620,40 +2636,23 @@ fn mcp_elicitation_schema_matches_mcp_2025_11_25_primitives() {
 
 #[test]
 fn mcp_elicitation_preserves_integer_and_number_schema_wire_values() {
-    for (number_type, expected_type, expected_minimum, expected_maximum, expected_default) in [
+    let integers = json!({
+        "type": "integer",
+        "minimum": i64::MIN + 1,
+        "maximum": u64::MAX,
+        "default": 9_007_199_254_740_993_i64,
+    });
+    let numbers = json!({"type": "number", "minimum": 1.0, "maximum": 99.0, "default": 30.0});
+    for (input, expected) in [
+        (integers.clone(), integers),
+        (numbers.clone(), numbers),
         (
-            McpElicitationNumberType::Integer,
-            "integer",
-            json!(1),
-            json!(99),
-            json!(30),
-        ),
-        (
-            McpElicitationNumberType::Number,
-            "number",
-            json!(1.0),
-            json!(99.0),
-            json!(30.0),
+            json!({"type": "integer", "minimum": 1.5, "maximum": 99.0, "default": 30.0}),
+            json!({"type": "integer", "minimum": 1.5, "maximum": 99, "default": 30}),
         ),
     ] {
-        let schema = McpElicitationPrimitiveSchema::Number(McpElicitationNumberSchema {
-            type_: number_type,
-            title: None,
-            description: None,
-            minimum: Some(1.0),
-            maximum: Some(99.0),
-            default: Some(30.0),
-        });
-
-        assert_eq!(
-            serde_json::to_value(schema).expect("numeric elicitation schema must serialize"),
-            json!({
-                "type": expected_type,
-                "minimum": expected_minimum,
-                "maximum": expected_maximum,
-                "default": expected_default,
-            })
-        );
+        let schema: McpElicitationPrimitiveSchema = serde_json::from_value(input).unwrap();
+        assert_eq!(serde_json::to_value(schema).unwrap(), expected);
     }
 }
 

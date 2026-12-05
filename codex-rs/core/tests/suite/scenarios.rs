@@ -91,7 +91,6 @@ use codex_protocol::protocol::AdditionalContextEntry;
 use codex_protocol::protocol::AdditionalContextKind;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
-#[cfg(not(target_os = "windows"))]
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
@@ -186,6 +185,8 @@ mod catalog_apps_instructions;
 #[path = "scenarios_managed_human_approval_tests.rs"]
 mod managed_human_approval;
 
+#[path = "scenarios_code_mode_all_tools_tests.rs"]
+mod code_mode_all_tools;
 #[path = "scenarios_context_management_tools.rs"]
 mod context_management_tools;
 
@@ -741,6 +742,88 @@ async fn additional_context_tool_outputs(tool_outputs: bool) -> Result<()> {
             &ContextSnapshotOptions::default().rewrite_known_segments(),
         )
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn heartbeat_compaction_after_answered_user_turn() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let test = test_codex()
+        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+        .with_config(|config| {
+            configure_scenario_catalog(config);
+            config.model_auto_compact_token_limit = Some(2000);
+            config.update_plan_enabled = true;
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let mock = mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_assistant_message("reply", "Wednesday's report is ready."),
+                ev_completed_with_tokens("answered", /*total_tokens*/ 80),
+            ]),
+            sse(vec![
+                core_test_support::responses::ev_function_call(
+                    "plan",
+                    "update_plan",
+                    r#"{"plan":[{"step":"Check updates","status":"in_progress"}]}"#,
+                ),
+                ev_completed_with_tokens("heartbeat", /*total_tokens*/ 3000),
+            ]),
+            sse(vec![
+                json!({
+                    "type": "response.output_item.done",
+                    "item": {"type": "compaction", "encrypted_content": "CHECKPOINT"}
+                }),
+                ev_completed("compact"),
+            ]),
+            sse(vec![ev_completed("continued")]),
+        ],
+    )
+    .await;
+
+    test.submit_turn("Where is Wednesday's report?").await?;
+    let context = std::collections::BTreeMap::from([
+        (
+            "automation_run".to_owned(),
+            AdditionalContextEntry::new(
+                "<heartbeat>Prepare Monday's report.</heartbeat>".to_owned(),
+                AdditionalContextKind::Untrusted,
+            ),
+        ),
+        (
+            "heartbeat_instructions".to_owned(),
+            AdditionalContextEntry::new(
+                "Run the scheduled heartbeat.".to_owned(),
+                AdditionalContextKind::Application,
+            ),
+        ),
+    ]);
+    test.codex
+        .start_or_steer_turn(
+            TurnInputRequest::user_input(Vec::new())
+                .with_additional_context(context)
+                .on_start(codex_core::TurnStartOptions {
+                    turn_trigger: Some("automation_heartbeat_scheduled".to_owned()),
+                    ..Default::default()
+                }),
+        )
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 4);
+    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
+        "A context-only heartbeat compacts mid-turn after an answered user question.",
+        &requests,
+        &ContextSnapshotOptions::default().rewrite_known_segments(),
+    ));
     Ok(())
 }
 
@@ -1316,6 +1399,7 @@ async fn astra_switches_environments_for_the_rest_of_the_active_turn() -> Result
                 ev_assistant_message("next-turn", "I am back in the original workspace."),
                 ev_completed("next-turn"),
             ]),
+            sse(vec![ev_completed("reordered")]),
         ],
     )
     .await;
@@ -1391,7 +1475,7 @@ async fn astra_switches_environments_for_the_rest_of_the_active_turn() -> Result
                 environments: Some(
                     TurnEnvironmentSelections::new(
                         test.config.cwd.clone(),
-                        vec![first.clone(), original],
+                        vec![first.clone(), original.clone()],
                     )
                     .into_requests(),
                 ),
@@ -1409,7 +1493,7 @@ async fn astra_switches_environments_for_the_rest_of_the_active_turn() -> Result
         .submit(Op::TurnSettings {
             turn_id: request.turn_id.clone(),
             update: TurnSettingsUpdate {
-                environments: Some(vec![first.into_request(), other.into_request()]),
+                environments: Some(vec![first.clone().into_request(), other.into_request()]),
                 ..Default::default()
             },
             reply,
@@ -1439,9 +1523,29 @@ async fn astra_switches_environments_for_the_rest_of_the_active_turn() -> Result
     test.submit_text_turn("Which workspace are you using now?")
         .await?;
 
+    test.codex
+        .start_or_steer_turn(
+            TurnInputRequest::user_input(vec![text("Check the same workspaces again.")])
+                .with_thread_settings(ThreadSettingsOverrides {
+                    environments: Some(
+                        TurnEnvironmentSelections::new(
+                            test.config.cwd.clone(),
+                            vec![original, first],
+                        )
+                        .into_requests(),
+                    ),
+                    ..Default::default()
+                }),
+        )
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
     let requests = mock.requests();
+    assert!(requests[3].input().starts_with(&requests[2].input()));
     let snapshot = context_snapshot::format_request_history_snapshot(
-        "Astra sees two environments with different permissions. Only the second environment's workspace and permissions change for the next step; the original defaults return on the next turn.",
+        "Astra sees two environments with different permissions. One workspace changes for a step. Reordering the restored selection keeps its context and tool definitions.",
         &requests,
         &ContextSnapshotOptions::default(),
     )
@@ -2336,7 +2440,7 @@ async fn skill_read_recovers_omitted_installation_and_reads_selected_environment
         )?;
     let cwd = PathUri::from_host_native_path(&workspace_path)?;
     test.submit_turn_with_environments(
-        "Read the review and deployment instructions, find all deployment installations, then read the instructions from env-04.",
+        "Follow [$deploy](skill://executor-04/deploy/SKILL.md). Read the review and deployment instructions, find all deployment installations, then read the instructions from env-04.",
         Some(vec![TurnEnvironmentSelection {
             selected_capability_roots: Default::default(),
             environment_id: "env-04".to_string(),
@@ -2379,7 +2483,7 @@ async fn skill_read_recovers_omitted_installation_and_reads_selected_environment
     insta::assert_snapshot!(
         "skill_read_installation_recovery_request_history",
         context_snapshot::format_context_snapshot(
-            "Astra reads Cloud instructions, discovers an omitted deployment installation, and reads its instructions from env-04.",
+            "Astra loads the explicitly selected env-04 skill, reads Cloud instructions, discovers an omitted installation, and reads env-04 again.",
             &bodies.iter().map(SnapshotEntry::body).collect::<Vec<_>>(),
             &ContextSnapshotOptions::default().rewrite_known_segments(),
         )
@@ -2922,14 +3026,45 @@ async fn astra_continues_after_input_yields_a_code_mode_cell() -> Result<()> {
     Ok(())
 }
 
-#[test_case::test_case(false; "catalog")]
-#[test_case::test_case(true; "ranked_search")]
+#[test_case::test_case(false, false; "catalog")]
+#[test_case::test_case(true, false; "ranked_search_legacy_schema")]
+#[test_case::test_case(true, true; "ranked_search_composed_schema")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn code_mode_catalog_messages(ranked_search: bool) -> Result<()> {
+async fn code_mode_catalog_messages(ranked_search: bool, schema_composition: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
-    let apps =
-        core_test_support::apps_test_server::AppsTestServer::mount_searchable(&server).await?;
+    use core_test_support::apps_test_server::AppsTestServer;
+    let apps = if ranked_search {
+        AppsTestServer::mount_searchable_with_tool_schema(
+            &server,
+            "calendar_timezone_option_99",
+            json!({
+                "type": "object",
+                "properties": {
+                    "timezone": {
+                        "properties": { "name": { "type": "string" } },
+                        "required": ["name"],
+                        "anyOf": [{ "type": "string" }, { "type": "object" }]
+                    },
+                    "filter": {
+                        "anyOf": [{ "type": "null" }, { "type": "object" }],
+                        "allOf": [{ "properties": { "name": { "type": "string" } } }]
+                    },
+                    "objectFilter": {
+                        "anyOf": [{ "type": "null" }, { "type": "object" }],
+                        "allOf": [{
+                            "type": "object",
+                            "properties": { "name": { "type": "string" } }
+                        }]
+                    }
+                },
+                "additionalProperties": false
+            }),
+        )
+        .await?
+    } else {
+        AppsTestServer::mount_searchable(&server).await?
+    };
     let test = test_codex()
         .with_model("gpt-6-astra")
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
@@ -2939,6 +3074,9 @@ async fn code_mode_catalog_messages(ranked_search: bool) -> Result<()> {
             config.features.enable(Feature::Apps).expect("enable apps");
             config.features.set_enabled(Feature::CodeModeToolSearch, ranked_search)
                 .expect("set ranked tool search");
+            // Ranked search exposes the composed MCP declaration in the next model request.
+            config.features.set_enabled(Feature::CodeModeSchemaComposition, schema_composition)
+                .expect("set Code Mode schema composition");
             config.workspace_roots = vec![config.cwd.clone()];
             config.code_mode.disable_in_process_fallback = true;
             config.code_mode.default_exec_yield_time_ms = 1234;
@@ -2977,7 +3115,7 @@ async fn code_mode_catalog_messages(ranked_search: bool) -> Result<()> {
         .await?;
     let exec_code = if ranked_search {
         r#"const name = load("calendarToolName");
-text((await tools[name]({ timezone: "UTC" })).content[0].text);
+text((await tools[name]({ timezone: "UTC", filter: null, objectFilter: {} })).content[0].text);
 text('started'); yield_control(); text('finished');"#
     } else {
         "text('started'); yield_control(); text('finished');"
@@ -3035,11 +3173,29 @@ text(result.tools[0].description);"#,
     assert_eq!(requests.len(), if ranked_search { 4 } else { 3 });
     if ranked_search {
         assert!(requests[0].body_contains_text("await tools.tool_search("));
-        assert!(requests[1].body_contains_text("calendar_timezone_option_99(args:"));
+        // Compare the complete declaration from the same MCP tools/list response. The
+        // history snapshot below abbreviates long lines, including this declaration.
+        let search = requests[1].custom_tool_call_output("search-call");
+        let declaration = search["output"]
+            .as_array()
+            .expect("tool search output in the next model request")
+            .iter()
+            .filter_map(|item| item["text"].as_str())
+            .flat_map(str::lines)
+            .find(|line| line.starts_with("declare const tools:"))
+            .expect("TypeScript declaration for the discovered tool");
+        if schema_composition {
+            insta::assert_snapshot!("mcp_input_schema_composition", declaration);
+        } else {
+            insta::assert_snapshot!("mcp_input_schema_legacy", declaration);
+        }
         assert!(requests[2].body_contains_text("called calendar_timezone_option_99"));
     }
     assert!(requests[0].body_contains_text("Catalog discovery: find nested tools"));
     assert!(requests[0].body_contains_text("type CallToolResult<T = unknown>"));
+    if ranked_search && !schema_composition {
+        return Ok(());
+    }
     let (snapshot_name, scenario) = if ranked_search {
         (
             "code_mode_catalog_messages_ranked_search",
@@ -3923,6 +4079,7 @@ async fn compact_filesystem_context(per_environment: bool, snapshot_name: &str) 
 
 #[test_case::test_case(PermissionPathScenario::OmittedPaths; "omitted_paths")]
 #[test_case::test_case(PermissionPathScenario::DeniedReads; "denied_reads")]
+#[test_case::test_case(PermissionPathScenario::EmptyWritableRoots; "empty_writable_roots")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catalog_permission_paths_follow_selected_model(
     scenario: PermissionPathScenario,
@@ -3970,6 +4127,10 @@ async fn catalog_permission_paths_follow_selected_model(
         PermissionPathScenario::DeniedReads => (
             "catalog_denied_reads_follow_selected_model",
             "Catalog denied-read wording follows the selected model, appending changed permissions once while preserving prior input, denial facts, and mandatory policy warnings.",
+        ),
+        PermissionPathScenario::EmptyWritableRoots => (
+            "catalog_empty_writable_roots_follow_selected_model",
+            "Switching to empty root overrides appends permissions without the root sentence once, preserving automatic review, the ten-root filesystem profile, and earlier history.",
         ),
     };
     insta::assert_snapshot!(

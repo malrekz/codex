@@ -33,6 +33,7 @@ use codex_otel::SessionTelemetry;
 use codex_otel::current_span_w3c_trace_context;
 use codex_protocol::RequestCountry;
 use codex_protocol::ThreadId;
+use codex_protocol::ToolName;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::Personality;
@@ -174,16 +175,14 @@ impl ThreadConfigSnapshot {
         &self.environments.environments
     }
 
-    /// Whether the primary environment has resolved configuration, if one is selected.
-    pub fn is_primary_environment_configured(&self) -> bool {
-        self.environment_selections()
-            .first()
-            .is_none_or(|selection| {
-                matches!(
-                    selection.config,
-                    EnvironmentConfigState::FromThread | EnvironmentConfigState::Ready(_)
-                )
-            })
+    /// Whether every selected environment has resolved configuration.
+    pub fn are_environments_configured(&self) -> bool {
+        self.environment_selections().iter().all(|selection| {
+            matches!(
+                selection.config,
+                EnvironmentConfigState::FromThread | EnvironmentConfigState::Ready(_)
+            )
+        })
     }
 
     pub fn sandbox_policy(&self) -> SandboxPolicy {
@@ -361,6 +360,13 @@ impl CodexThread {
         self.submit_with_trace(op, /*trace*/ None).await
     }
 
+    /// Interrupt this V3 worker and wait for its execution slot to be released.
+    /// The thread can accept subsequent messages. Call from outside the worker's own tool.
+    pub async fn stop_worker(&self) -> CodexResult<()> {
+        self.session.ensure_stoppable_worker(&self.session_source)?;
+        self.io.stop_worker().await
+    }
+
     /// Returns the source used for registration and agent-reference resolution.
     /// Internal runtimes can have a different source in their captured session settings.
     pub fn session_source(&self) -> &SessionSource {
@@ -448,6 +454,12 @@ impl CodexThread {
         invocation: &crate::ToolInvocationContext,
     ) -> Result<crate::PreparedChildContext, crate::ThreadSpawnError> {
         crate::agent::host::prepare(self, invocation).await
+    }
+
+    /// The tool allowlist captured at startup, for hosts starting a child thread.
+    /// `None` leaves tool selection unrestricted by this policy. An empty list allows no tools.
+    pub fn allowed_tools(&self) -> Option<&[ToolName]> {
+        self.session.tool_policy.allowed_tools.as_deref()
     }
 
     /// Returns extension-owned data attached to this thread runtime.
@@ -735,7 +747,7 @@ impl CodexThread {
     /// Starts a new internal continuation turn when idle, including in Plan mode.
     /// Rejects if a newer task has started, even if it has already finished.
     /// Supply an internal response item, or empty input to wake on a result already
-    /// saved in history. An empty wake inherits the preceding turn's attribution
+    /// saved in history. An empty wake inherits the preceding turn's lineage
     /// and adds no message or user authorization.
     pub async fn continue_turn_if_idle(
         &self,
@@ -1291,7 +1303,8 @@ impl CodexThread {
                     self.selected_model_info().await.as_ref(),
                     &config,
                 ),
-            } == MultiAgentVersion::V2
+            }
+            .uses_v2_runtime()
         {
             // Keep capacity eviction out between individual submissions. Each
             // submission retains its own pin through dispatch after this batch returns.
@@ -1313,8 +1326,8 @@ impl CodexThread {
         self.inject_response_items_with_retention(items).await
     }
 
-    /// Inject Responses items with persisted retention policies. Ordinary native-root
-    /// agent mail can wake through the mailbox scheduler after the durable checkpoint.
+    /// Inject Responses items with persisted retention policies. After the durable checkpoint,
+    /// plaintext mail can wake native roots and hosted roots parked in durable sleep.
     pub async fn inject_response_items_with_retention(
         &self,
         items: Vec<impl Into<InjectedResponseItem>>,
@@ -1650,8 +1663,14 @@ impl CodexThread {
         (Arc::new(mcp_config), runtime_context)
     }
 
+    /// Returns the selected version, or V2 when configuration enables its runtime
+    /// and the first turn has yet to select a tool version.
     pub fn multi_agent_version(&self) -> Option<MultiAgentVersion> {
-        self.session.multi_agent_version()
+        self.session.multi_agent_version().or_else(|| {
+            self.session
+                .enabled(Feature::MultiAgentV2)
+                .then_some(MultiAgentVersion::V2)
+        })
     }
 
     /// Shares an immutable view of the live parent model context and retained host facts.

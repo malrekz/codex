@@ -42,6 +42,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
+pub(crate) use additional_context::ActiveInputContext;
 pub(crate) use additional_context::AdditionalContextState;
 pub(crate) use agents_md::AgentsMdState;
 pub(crate) use apps_instructions::AppsInstructionsState;
@@ -49,7 +50,6 @@ pub(crate) use collaboration_mode::CollaborationModeState;
 pub(crate) use command_sessions::CommandSession;
 pub(crate) use command_sessions::CommandSessionStatus;
 pub(crate) use command_sessions::CommandSessionsState;
-pub(crate) use command_sessions::DisabledCommandSessionsState;
 pub(crate) use compact_permissions::CompactPermissionsState;
 pub(crate) use context_window_guidance::ContextWindowGuidanceState;
 pub(crate) use environment::EnvironmentsState;
@@ -68,6 +68,7 @@ pub(crate) use permissions::PermissionsState;
 pub(crate) use persistent_mode::PersistentModeState;
 pub(crate) use plugins_instructions::PluginsInstructionsState;
 pub(crate) use realtime::RealtimeState;
+pub(crate) use tools::NamespaceFormat;
 pub(crate) use tools::ToolsState;
 pub(crate) use top_level_tools::IncrementalToolsUpdate;
 pub(crate) use top_level_tools::TopLevelToolsState;
@@ -593,9 +594,8 @@ enum RenderScope {
 }
 
 impl WorldState {
-    /// Read the roster only when rendering an environment fragment. If the read fails,
-    /// keep rendering the rest of the fragment.
-    pub(crate) async fn resolve_host_roster(&self, updates: &mut [WorldStateUpdate]) {
+    /// Attach the host roster before discarding empty environment updates.
+    pub(crate) async fn resolve_host_roster(&self, updates: &mut Vec<WorldStateUpdate>) {
         if let Some(reader) = &self.host_roster_reader
             && let Some(environment) =
                 updates
@@ -615,6 +615,10 @@ impl WorldState {
                 Err(_) => tracing::warn!("failed to read host agent roster for prompt context"),
             }
         }
+        updates.retain(|update| match &update.content {
+            WorldStateUpdateContent::Environment(environment) => !environment.is_empty(),
+            WorldStateUpdateContent::Fragment(_) | WorldStateUpdateContent::Item(_) => true,
+        });
     }
 
     pub(crate) fn full_context_excluded_section_ids(

@@ -553,10 +553,7 @@ async fn cloud_model_selection_waits_for_native_admission() -> Result<()> {
             while events.try_recv().is_ok() {}
             app.chat_widget
                 .dispatch_command(crate::slash_command::SlashCommand::Status);
-            let AppEvent::InsertHistoryCell(status) = events.try_recv()? else {
-                panic!("expected /status output");
-            };
-            let status = lines_to_single_string(&status.display_lines(/*width*/ 120));
+            let status = render_bottom_popup(&app.chat_widget, /*width*/ 120);
             let model = status
                 .lines()
                 .find_map(|line| line.split_once("Model:"))
@@ -768,7 +765,8 @@ async fn changing_cloud_environment_carries_staged_settings_to_first_turn() -> R
     );
     app.app_server_target = crate::AppServerTarget::Cloud;
     app.bind_backend_workspace(&cloud, app.config.cwd.to_path_buf());
-    app.agents_overview
+    app.threads
+        .overview
         .blank_sessions
         .insert(source, blank.clone());
     app.enqueue_primary_thread_session(blank.session, blank.turns)
@@ -829,11 +827,15 @@ async fn changing_cloud_environment_carries_staged_settings_to_first_turn() -> R
         &mut tui,
         &mut backends,
         owner,
-        NewBackendSession::ChangeCloudEnvironment(None),
+        NewBackendSession::ChangeCloudEnvironment {
+            source: owner.thread(source),
+            environment: None,
+        },
     ));
     tokio::time::timeout(std::time::Duration::from_secs(30), default_switch)
         .await?
         .expect("switch to Default");
+    let default_draft = app.current_displayed_thread_id().expect("Default draft");
     let saved = codex_app_server_client::SavedEnvironment {
         id: "asenvcfg_saved".into(),
         name: "Saved".into(),
@@ -843,14 +845,17 @@ async fn changing_cloud_environment_carries_staged_settings_to_first_turn() -> R
         &mut tui,
         &mut backends,
         owner,
-        NewBackendSession::ChangeCloudEnvironment(Some(saved)),
+        NewBackendSession::ChangeCloudEnvironment {
+            source: owner.thread(default_draft),
+            environment: Some(saved),
+        },
     ));
     tokio::time::timeout(std::time::Duration::from_secs(30), switch)
         .await?
         .expect("switch environment");
     let destination = app.chat_widget.thread_id().expect("new Cloud draft");
     assert_ne!(source, destination);
-    assert!(!app.agents_overview.removed_threads.contains(&source));
+    assert!(!app.threads.overview.removed_threads.contains(&source));
     assert_eq!(
         app.chat_widget.composer_text_with_pending(),
         "keep this draft"
@@ -895,7 +900,7 @@ async fn changing_cloud_environment_carries_staged_settings_to_first_turn() -> R
 }
 
 #[tokio::test]
-async fn cycling_cloud_draft_through_local_reuses_its_saved_environment() -> Result<()> {
+async fn cloud_environment_preference_falls_back_when_catalog_is_unavailable() -> Result<()> {
     use crate::app::backend_selection::NewBackendSession;
     use crate::app::backend_sessions::BackendSessions;
     use codex_app_server_client::EnvironmentSelection;
@@ -959,6 +964,13 @@ async fn cycling_cloud_draft_through_local_reuses_its_saved_environment() -> Res
                         .unwrap();
                     return;
                 }
+                CloudOperation::UnsubscribeIfIdle { .. } => {
+                    command
+                        .response
+                        .send(Ok(Ok(serde_json::Value::Null)))
+                        .unwrap();
+                    continue;
+                }
                 _ => panic!("unexpected Cloud operation for this draft"),
             };
             let _ = command.response.send(proxy.request(request).await);
@@ -967,7 +979,10 @@ async fn cycling_cloud_draft_through_local_reuses_its_saved_environment() -> Res
     for (owner, selection) in [
         (
             cloud_owner,
-            NewBackendSession::ChangeCloudEnvironment(Some(saved.clone())),
+            NewBackendSession::ChangeCloudEnvironment {
+                source: cloud_owner.thread(app.current_displayed_thread_id().expect("Cloud draft")),
+                environment: Some(saved.clone()),
+            },
         ),
         (local_owner, NewBackendSession::CarryDraft),
         (cloud_owner, NewBackendSession::CarryDraft),
@@ -980,6 +995,180 @@ async fn cycling_cloud_draft_through_local_reuses_its_saved_environment() -> Res
             assert_eq!(started_rx.try_recv()?, Some(saved.id.clone()));
         }
     }
+    let persisted: toml::Value = toml::from_str(&std::fs::read_to_string(
+        &app.local_settings.user_config_path,
+    )?)?;
+    let defaults = app.local_settings.tui.default_cloud_environments.clone();
+    assert!(!defaults.is_empty());
+    let saved_defaults: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, String>,
+    > = persisted["tui"]["default_cloud_environments"]
+        .clone()
+        .try_into()?;
+    assert_eq!(saved_defaults, defaults);
+    let reloaded = crate::legacy_core::config::ConfigBuilder::default()
+        .codex_home(app.local_settings.codex_home.to_path_buf())
+        .fallback_cwd(Some(app.launch_cwd.clone()))
+        .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
+        .build()
+        .await?;
+    app.local_settings = app.local_settings.reloaded(&reloaded.config_layer_stack)?;
+    assert_eq!(app.local_settings.tui.default_cloud_environments, defaults);
+    let original_project = app.backend_preference_context.local_cwd.clone();
+    let other_project = tempfile::tempdir()?;
+    app.backend_preference_context.local_cwd = Some(other_project.path().to_path_buf());
+    let cloud_slot = backends.displayed;
+    assert_eq!(
+        app.preferred_cloud_environment(&app.local_settings, backends.session_at_mut(cloud_slot))
+            .await,
+        None
+    );
+    app.backend_preference_context.local_cwd = original_project;
+    for event in [
+        AppEvent::NewSession { name: None },
+        AppEvent::NewAgentsOverviewSession {
+            backend_id: Some(cloud_owner),
+            cwd: None,
+        },
+    ] {
+        Box::pin(app.handle_event(&mut tui, backends.session_at_mut(cloud_slot), event)).await?;
+        // This fixture has no native catalog, so the saved ID must not be reused.
+        assert_eq!(started_rx.try_recv()?, None);
+        let thread_id = app.current_displayed_thread_id().expect("new Cloud draft");
+        assert!(
+            !app.threads
+                .overview
+                .draft_cloud_environments
+                .contains_key(&thread_id)
+        );
+    }
+
+    app.backend_preference_context.cli_cloud_environment = Some("asenvcfg_cli".into());
+    Box::pin(app.handle_event(
+        &mut tui,
+        backends.session_at_mut(cloud_slot),
+        AppEvent::NewAgentsOverviewSession {
+            backend_id: Some(cloud_owner),
+            cwd: None,
+        },
+    ))
+    .await?;
+    assert_eq!(started_rx.try_recv()?, Some("asenvcfg_cli".into()));
+    let draft = app.current_displayed_thread_id().expect("CLI Cloud draft");
+    assert_eq!(
+        app.threads.overview.draft_cloud_environments[&draft].1.name,
+        "asenvcfg_cli"
+    );
+    app.backend_preference_context.cli_cloud_environment = None;
+
+    for (owner, reset_environment) in [
+        (local_owner, false),
+        (cloud_owner, false),
+        (cloud_owner, true),
+        (cloud_owner, false),
+    ] {
+        let selection = if reset_environment {
+            NewBackendSession::ChangeCloudEnvironment {
+                source: owner.thread(app.current_displayed_thread_id().expect("Cloud draft")),
+                environment: None,
+            }
+        } else {
+            NewBackendSession::Fresh { name: None }
+        };
+        Box::pin(app.start_new_session_on_other_backend(&mut tui, &mut backends, owner, selection))
+            .await
+            .expect("start conversation");
+        if owner == cloud_owner {
+            assert_eq!(started_rx.try_recv()?, None);
+        }
+    }
+
+    let cloud_slot = backends.displayed;
+    Box::pin(app.handle_event(
+        &mut tui,
+        backends.session_at_mut(cloud_slot),
+        AppEvent::NewAgentsOverviewSession {
+            backend_id: Some(cloud_owner),
+            cwd: None,
+        },
+    ))
+    .await?;
+    assert_eq!(started_rx.try_recv()?, None);
+    let thread_id = app
+        .current_displayed_thread_id()
+        .expect("new Default draft");
+    assert!(
+        !app.threads
+            .overview
+            .draft_cloud_environments
+            .contains_key(&thread_id)
+    );
+
+    assert!(
+        app.local_settings
+            .tui
+            .default_cloud_environments
+            .values()
+            .all(std::collections::BTreeMap::is_empty)
+    );
+    let persisted: toml::Value = toml::from_str(&std::fs::read_to_string(
+        &app.local_settings.user_config_path,
+    )?)?;
+    assert!(
+        persisted
+            .get("tui")
+            .and_then(|tui| tui.get("default_cloud_environments"))
+            .and_then(toml::Value::as_table)
+            .is_none_or(|projects| projects
+                .values()
+                .all(|users| users.as_table().is_some_and(toml::map::Map::is_empty)))
+    );
+    // Another TUI updates the shared user config while this instance still has Default cached.
+    let (project, user) = app
+        .backend_preference_context
+        .scope()
+        .await
+        .expect("project scope");
+    ConfigEditsBuilder::for_config_path(app.local_settings.user_config_path.as_path())
+        .with_edits([crate::legacy_core::config::edit::ConfigEdit::SetPath {
+            segments: vec![
+                "tui".into(),
+                "default_cloud_environments".into(),
+                project,
+                user,
+            ],
+            value: toml_edit::value(saved.id.clone()),
+        }])
+        .apply()
+        .await
+        .expect("external config edit");
+    assert!(
+        app.local_settings
+            .tui
+            .default_cloud_environments
+            .values()
+            .all(std::collections::BTreeMap::is_empty)
+    );
+    app.backend_preference_context.test_cloud_environments = Some(vec![saved.clone()]);
+    Box::pin(app.handle_event(
+        &mut tui,
+        backends.session_at_mut(cloud_slot),
+        AppEvent::NewSession { name: None },
+    ))
+    .await?;
+    assert_eq!(started_rx.try_recv()?, Some(saved.id.clone()));
+    let thread_id = app
+        .current_displayed_thread_id()
+        .expect("first new Cloud draft");
+    assert_eq!(
+        app.threads
+            .overview
+            .draft_cloud_environments
+            .get(&thread_id),
+        Some(&(cloud_owner, saved))
+    );
+
     backends.shutdown().await?;
     worker.await?;
     Ok(())

@@ -19,6 +19,17 @@ pub(super) struct BackendSettings {
     pub(super) config: Config,
     pub(super) local_settings: crate::local_settings::LocalSettings,
     pub(super) target: AppServerTarget,
+    pub(super) runtime: RuntimeOverrides,
+}
+
+/// Interactive overrides belong to the backend where they were selected. Launch flags
+/// remain on App. Stage a snapshot so a failed switch leaves the current choices intact.
+#[derive(Clone, Default)]
+pub(super) struct RuntimeOverrides {
+    pub(super) working_directory: Option<PathBuf>,
+    pub(super) approval_policy: Option<RuntimeApprovalPolicyOverride>,
+    pub(super) approvals_reviewer: Option<ApprovalsReviewer>,
+    pub(super) permission_profile: Option<RuntimePermissionProfileOverride>,
 }
 
 /// The settings source for a resume attempt.
@@ -29,6 +40,15 @@ pub(super) struct BackendSettings {
 pub(super) enum ResumeSource<'a> {
     Active,
     Backend(&'a BackendSettings),
+}
+
+impl ResumeSource<'_> {
+    pub(super) fn runtime_overrides(self, app: &App) -> RuntimeOverrides {
+        match self {
+            Self::Active => app.runtime_overrides(),
+            Self::Backend(settings) => settings.runtime.clone(),
+        }
+    }
 }
 
 pub(super) struct PreparedResume {
@@ -81,11 +101,38 @@ pub(super) type CloudResumeOutcome = Result<(
     Box<(
         AppServerStartedThread,
         crate::app_server_session::AttachmentMetadata,
+        std::collections::HashSet<String>,
     )>,
     Option<CloudRecoveryRelease>,
 )>;
 
 impl App {
+    pub(super) fn runtime_overrides(&self) -> RuntimeOverrides {
+        RuntimeOverrides {
+            working_directory: self.runtime_working_directory_override.clone(),
+            approval_policy: self.runtime_approval_policy_override,
+            approvals_reviewer: self.runtime_approvals_reviewer_override,
+            permission_profile: self.runtime_permission_profile_override.clone(),
+        }
+    }
+
+    pub(super) fn adopt_runtime_overrides(&mut self, runtime: RuntimeOverrides) {
+        self.runtime_working_directory_override = runtime.working_directory;
+        self.runtime_approval_policy_override = runtime.approval_policy;
+        self.runtime_approvals_reviewer_override = runtime.approvals_reviewer;
+        self.runtime_permission_profile_override = runtime.permission_profile;
+    }
+
+    fn interrupted_replies(&self) -> impl Iterator<Item = ((&str, &str), &str)> {
+        self.transcript_cells.iter().filter_map(|cell| {
+            let agent = cell
+                .as_any()
+                .downcast_ref::<history_cell::AgentMarkdownCell>()?;
+            let (turn, id) = agent.interrupted_item.as_ref()?;
+            Some(((turn.as_str(), id.as_str()), cell.copy_source()?))
+        })
+    }
+
     pub(super) fn start_cloud_resume(&mut self, app_server: &AppServerSession) {
         let backend_id = app_server.backend_id();
         let Some(thread_id) = self.current_displayed_thread_id() else {
@@ -96,16 +143,18 @@ impl App {
         }
         let (AppServerRequestHandle::Cloud(handle), Some(channel)) = (
             app_server.request_handle(),
-            self.thread_event_channels.get(&thread_id),
+            self.threads.thread_event_channels.get(&thread_id),
         ) else {
             return;
         };
         if self.chat_widget.is_user_turn_pending_or_running() {
             return;
         }
-        if self.chat_widget.needs_question_answer_history() {
-            return;
-        }
+        let partials = self
+            .interrupted_replies()
+            .map(|((_, id), _)| (id.to_owned(), None))
+            .collect::<HashMap<_, _>>();
+        let require_history = self.chat_widget.needs_question_answer_history();
         let mut view = app_server.attachment_view(thread_id);
         let config = self.config.clone();
         let local_settings = self.local_settings.clone();
@@ -117,45 +166,92 @@ impl App {
             _input_hold: self.chat_widget.pause_input_for_resume_handoff(),
             phase: ResumePhase::Preparing,
             task: AbortOnDropHandle::new(tokio::spawn(async move {
-                let (session, latest, terminal, anchor, evidence) = {
+                let (session, latest, terminal, ended, order, seen, anchor, evidence, buffered) = {
                     let store = tokio::time::timeout(CLOUD_REQUEST_TIMEOUT, store.lock())
                         .await
                         .map_err(|_| CloudHistoryCheck::LockTimedOut)?;
+                    let terminal = store.active_turn_id.is_none();
                     let saved = store.turns.iter().flat_map(|turn| {
                         turn.items.iter().map(move |item| {
                             (
                                 item.id(),
+                                turn.id.as_str(),
                                 Some(item),
+                                true,
                                 item.completed_at_ms.is_some()
                                     || (item.started_at_ms.is_none()
                                         && turn.status == TurnStatus::Completed),
                             )
                         })
                     });
+                    // Only completed items with a terminal header can survive a buffer rebase
+                    // outside the recovered page. Keep unfinished updates mandatory.
+                    let mut buffered = HashMap::new();
+                    for event in &store.buffer {
+                        if let ThreadBufferedEvent::Notification(n) = event
+                            && let ServerNotification::TurnCompleted(n) = n.as_ref()
+                            && n.turn.status != TurnStatus::InProgress
+                        {
+                            buffered.insert(
+                                n.turn.id.clone(),
+                                (n.turn.clone(), std::collections::BTreeMap::new()),
+                            );
+                        }
+                    }
                     let live = store.buffer.iter().filter_map(|event| {
                         let ThreadBufferedEvent::Notification(event) = event else {
                             return None;
                         };
                         match event.as_ref() {
-                            ServerNotification::ItemStarted(n) => {
-                                Some((n.item.id(), Some(&n.item), false))
-                            }
+                            ServerNotification::ItemStarted(n) => Some((
+                                n.item.id(),
+                                n.turn_id.as_str(),
+                                Some(&n.item),
+                                !matches!(&n.item.payload, ThreadItemPayload::UserMessage { .. }),
+                                false,
+                            )),
                             ServerNotification::ItemCompleted(n) => {
-                                Some((n.item.id(), Some(&n.item), true))
+                                Some((n.item.id(), n.turn_id.as_str(), Some(&n.item), true, true))
                             }
                             ServerNotification::AgentMessageDelta(n) => {
-                                Some((n.item_id.as_str(), None, false))
+                                Some((n.item_id.as_str(), n.turn_id.as_str(), None, true, false))
                             }
                             _ => None,
                         }
                     });
                     let mut order = HashMap::new();
-                    let mut evidence = HashMap::new();
+                    let mut seen = std::collections::HashSet::new();
+                    let mut evidence = partials;
                     let mut anchor = None;
-                    for (id, item, finished) in saved.chain(live) {
+                    for (saved, (id, turn_id, item, rendered, finished)) in saved
+                        .map(|row| (true, row))
+                        .chain(live.map(|row| (false, row)))
+                    {
+                        if rendered {
+                            seen.insert(id.to_owned());
+                        }
                         let next = order.len();
-                        let rank = *order.entry(id.to_owned()).or_insert(next);
-                        let Some(item) = item else { continue };
+                        let (rank, _, retained, originally_saved) =
+                            order.entry(id.to_owned()).or_insert_with(|| {
+                                (next, turn_id.to_owned(), !evidence.contains_key(id), saved)
+                            });
+                        *retained &= saved;
+                        let rank = *rank;
+                        let Some(item) = item else {
+                            // The cell insertion may still be queued behind the disconnect.
+                            if store.active_turn_id.is_none() {
+                                evidence.entry(id.to_owned()).or_insert(None);
+                            }
+                            continue;
+                        };
+                        // Updates to existing saved rows still require confirmation in the page.
+                        if !*originally_saved
+                            && finished
+                            && let Some((_, items)) = buffered.get_mut(turn_id)
+                        {
+                            items.insert(rank, item.clone());
+                            *retained = true;
+                        }
                         let reply = matches!(&item.payload, ThreadItemPayload::AgentMessage { .. });
                         if reply || rank == next {
                             anchor = anchor.max(Some((reply, rank, id)));
@@ -174,15 +270,26 @@ impl App {
                             .clone()
                             .ok_or_else(|| color_eyre::eyre::eyre!(REOPEN_CLOUD_THREAD))?,
                         store.latest_turn_id.clone(),
-                        store.active_turn_id.is_none(),
+                        terminal,
+                        // Live completion clears the active ID but can leave the saved header
+                        // in progress. Recover its terminal status before merging the prefix.
+                        store
+                            .turns
+                            .iter()
+                            .filter(|turn| terminal && turn.status == TurnStatus::InProgress)
+                            .map(|turn| turn.id.clone())
+                            .collect::<Vec<_>>(),
+                        order,
+                        seen,
                         anchor.map(|(_, _, id)| id.to_owned()),
                         evidence,
+                        buffered,
                     )
                 };
                 let (response, release) = handle
                     .resume_disconnected_thread(
                         thread_id.to_string(),
-                        /*require_history*/ false,
+                        require_history,
                         CLOUD_REQUEST_TIMEOUT,
                     )
                     .await?;
@@ -204,10 +311,16 @@ impl App {
                         /*item_cursor*/ None,
                         Some(&config),
                         Some(&local_settings),
-                        HistoryHydrationScope::CloudRecovery,
+                        HistoryHydrationScope::CloudRecovery(
+                            ended.first().or(latest.as_ref()).map(String::as_str),
+                        ),
                     )
                     .await?;
-                    if !view.recovery_history_complete(thread_id) {
+                    let exhausted = view.recovery_history_complete(thread_id);
+                    if !exhausted
+                        && (!local_settings.transcript_mode.is_owned()
+                            || !view.has_older_history(thread_id))
+                    {
                         // A remaining item cursor means we spent the scan budget.
                         // Starting again at the newest item would repeat the same work.
                         if view.has_older_history(thread_id) {
@@ -216,7 +329,8 @@ impl App {
                         continue;
                     }
                     let turns = &mut thread.turns;
-                    if latest.as_ref().is_some_and(|id| {
+                    let mut required = latest.iter().chain(ended.iter().filter(|_| !exhausted));
+                    if required.any(|id| {
                         !turns.iter().any(|t| {
                             &t.id == id && (!terminal || t.status != TurnStatus::InProgress)
                         })
@@ -238,19 +352,60 @@ impl App {
                         .flat_map(Turn::item_payloads)
                         .map(|item| (item.id(), item))
                         .collect();
-                    if anchor
-                        .as_ref()
-                        .is_some_and(|id| !loaded.contains_key(id.as_str()))
-                        || evidence.iter().any(|(id, known)| match (known, loaded.get(id.as_str())) {
+                    // All turns after the first item-bearing turn fall inside the item window.
+                    let covered: std::collections::HashSet<_> = turns
+                        .iter()
+                        .skip_while(|turn| turn.items.is_empty())
+                        .skip(1)
+                        .map(|turn| turn.id.as_str())
+                        .collect();
+                    let first = loaded
+                        .keys()
+                        .filter_map(|id| order.get(*id))
+                        .map(|v| v.0)
+                        .min();
+                    let inside = |id: &str| {
+                        let Some((rank, turn_id, retained, _)) = order.get(id) else {
+                            // A flushed reply may have outlived its buffered events.
+                            return true;
+                        };
+                        exhausted
+                            || !retained
+                            || covered.contains(turn_id.as_str())
+                            || first.is_some_and(|first| *rank >= first)
+                    };
+                    if anchor.as_ref().is_some_and(|id| {
+                        !loaded.contains_key(id.as_str()) && (first.is_none() || inside(id))
+                    }) || evidence.iter().any(|(id, known)| match (known, loaded.get(id.as_str())) {
                             (None, Some(_)) => false,
                             (Some(known), Some(ThreadItemPayload::AgentMessage { text, .. })) => {
                                 matches!(&known.payload, ThreadItemPayload::AgentMessage {text: prior,..}
                                     if prior != text && prior.starts_with(text.as_str()))
                             }
-                            _ => true,
+                            _ => inside(id),
                         })
                     {
                         continue;
+                    }
+                    // Attach cannot replay a competing answer committed before subscription.
+                    // Give partial question history one more sample before restoring local drafts.
+                    if !exhausted && require_history && delay_ms == 0 {
+                        continue;
+                    }
+                    if !exhausted {
+                        let mut prefix = Vec::new();
+                        for (mut turn, items) in buffered.into_values() {
+                            turn.items = items
+                                .into_values()
+                                .filter(|item| !inside(item.id()))
+                                .collect();
+                            if !turn.items.is_empty() {
+                                turn.items_view = codex_app_server_protocol::TurnItemsView::Summary;
+                                prefix.push(turn);
+                            }
+                        }
+                        prefix.sort_by_key(|turn| order[turn.items[0].id()].0);
+                        super::history_pagination::merge_older_turns(turns, prefix);
                     }
                     let started = AppServerStartedThread {
                         session,
@@ -258,7 +413,7 @@ impl App {
                         turns: thread.turns,
                         task_tools_available: view.task_tools_available(thread_id),
                     };
-                    let resume = (started, view.take_attachment_metadata(thread_id));
+                    let resume = (started, view.take_attachment_metadata(thread_id), seen);
                     return Ok((Box::new(resume), Some(release)));
                 }
                 Err(CloudHistoryCheck::Unavailable.into())
@@ -293,6 +448,7 @@ impl App {
             || !self.chat_widget.thread_stream_disconnected
             || self.reconnect.offline
             || self
+                .threads
                 .thread_event_channels
                 .get(&thread_id)
                 .is_none_or(|channel| {
@@ -349,9 +505,88 @@ impl App {
             }
             return Ok(AppRunControl::Continue);
         }
-        let (thread, metadata) = result?;
+        let (mut thread, mut metadata, seen) = result?;
+        self.chat_widget.awaiting_cloud_turn = false;
+        let mut trimmed_complete = false;
+        if !self.chat_widget.is_user_turn_pending_or_running()
+            && app_server.has_older_history(thread_id)
+            && self.local_settings.transcript_mode.is_owned()
+        {
+            let store = attempt.store.lock().await;
+            trimmed_complete = app_server.preserve_rendered_history_boundary(
+                thread_id,
+                &store.turns,
+                &seen,
+                &mut thread.turns,
+                &mut metadata,
+            );
+        }
         app_server
             .install_attachment_metadata(thread_id, metadata, /*observed_receipt*/ false);
+        if !self.chat_widget.is_user_turn_pending_or_running() {
+            // A flushed reply can outlive its deltas. Preserve a longer visible
+            // prefix in the store, or replay a longer final to correct its cell.
+            let partials: HashMap<_, _> = self.interrupted_replies().collect();
+            let mut corrected = std::collections::HashSet::new();
+            for turn in &mut thread.turns {
+                for item in &mut turn.items {
+                    if let ThreadItemPayload::AgentMessage { id, text, .. } = &mut item.payload
+                        && let Some(&prior) = partials.get(&(turn.id.as_str(), id.as_str()))
+                    {
+                        if item.completed_at_ms.is_none() && prior.starts_with(text.as_str()) {
+                            *text = prior.to_owned();
+                        } else if text.as_str() != prior
+                            && (item.completed_at_ms.is_some()
+                                || (item.started_at_ms.is_none()
+                                    && turn.status != TurnStatus::InProgress))
+                        {
+                            corrected.insert(id.clone());
+                        }
+                    }
+                }
+            }
+            let partial = app_server.has_older_history(thread_id);
+            self.scrollback_has_older_history = partial;
+            self.transcript_view.history = if partial {
+                crate::pager_overlay::TranscriptHistoryState::Partial
+            } else {
+                crate::pager_overlay::TranscriptHistoryState::Complete
+            };
+            let channel = self.ensure_thread_channel(thread_id);
+            channel.mark_live();
+            channel.recovered_cloud_history = true;
+            channel.history_may_be_incomplete = false;
+            let (latest, turns) = {
+                let mut store = channel.store.lock().await;
+                let latest = store.latest_turn_id.clone();
+                // The existing cells stay visible. Keep the saved prefix so paging across
+                // the new cursor cannot render them a second time.
+                if partial && !trimmed_complete {
+                    super::history_pagination::merge_older_turns(
+                        &mut thread.turns,
+                        std::mem::take(&mut store.turns),
+                    );
+                }
+                store.set_turns(thread.turns);
+                store.rebase_buffer_after_session_refresh();
+                (latest, store.snapshot().turns)
+            };
+            self.chat_widget
+                .set_task_mentions_enabled(thread.task_tools_available);
+            if thread.blocks_direct_input {
+                self.chat_widget.set_parent_owned_thread();
+            }
+            self.chat_widget.reconcile_recovered_messages(
+                &super::thread_events::confirmed_user_message_ids(&turns, std::iter::empty()),
+            );
+            self.chat_widget.prepare_automatic_question_recovery(&turns);
+            self.chat_widget
+                .replay_idle_recovery(turns, latest.as_deref(), &seen, &corrected);
+            // ThreadStreamReconnected follows the held events and opens the input gate.
+            return Ok(AppRunControl::Continue);
+        }
+        self.chat_widget
+            .prepare_automatic_question_recovery(&thread.turns);
         let accepted_model = self.chat_widget.cloud_picker_selection.clone();
         let service_tier = self.chat_widget.configured_service_tier();
         let control = self
@@ -383,6 +618,7 @@ impl App {
             config: self.config.clone(),
             local_settings: self.local_settings.clone(),
             target: self.app_server_target.clone(),
+            runtime: self.runtime_overrides(),
         }
     }
 
@@ -393,10 +629,22 @@ impl App {
         thread_id: ThreadId,
         thread: &codex_app_server_protocol::Thread,
     ) -> Option<AppServerStartedThread> {
-        if !matches!(thread.status, codex_app_server_protocol::ThreadStatus::Idle) {
+        // Admission can precede the first turn notification and history page.
+        // A parked turn needs a live resume even if readback still looks blank.
+        if !matches!(thread.status, codex_app_server_protocol::ThreadStatus::Idle)
+            || self
+                .threads
+                .parked_stores
+                .contains_key(&app_server.backend_id().thread(thread_id))
+        {
             return None;
         }
-        let mut blank = self.agents_overview.blank_sessions.get(&thread_id)?.clone();
+        let mut blank = self
+            .threads
+            .overview
+            .blank_sessions
+            .get(&thread_id)?
+            .clone();
 
         // A turn can start while this backend is parked, without the TUI seeing it.
         let paginated = matches!(
@@ -443,6 +691,38 @@ impl App {
         Some(blank)
     }
 
+    pub(super) async fn resume_for_navigation(
+        &mut self,
+        tui: &mut tui::Tui,
+        app_server: &mut AppServerSession,
+        (config, local_settings): (&Config, &crate::local_settings::LocalSettings),
+        thread_id: ThreadId,
+        model: crate::app_server_session::ResumeModelSettings,
+        permissions: crate::resume_permissions::ResumePermissions,
+    ) -> Result<AppServerStartedThread> {
+        let key = app_server.backend_id().thread(thread_id);
+        let parked_pagination = self
+            .threads
+            .parked_stores
+            .contains_key(&key)
+            .then(|| app_server.history_pagination(thread_id));
+        let resume = crate::boxed_future!(app_server.resume_thread_for_navigation(
+            local_settings,
+            config.clone(),
+            thread_id,
+            model,
+            permissions,
+        ));
+        let resumed = self.wait_for_opening_task(tui, resume).await?;
+        if resumed.replaced_stream {
+            self.threads.parked_stores.remove(&key);
+        } else if let Some(page) = parked_pagination {
+            // Page backwards from the transcript that will actually be replayed.
+            app_server.restore_history_pagination(thread_id, page);
+        }
+        Ok(resumed.thread)
+    }
+
     pub(super) async fn prepare_target_session(
         &mut self,
         tui: &mut tui::Tui,
@@ -451,7 +731,8 @@ impl App {
         source: ResumeSource<'_>,
     ) -> std::result::Result<PreparedResume, AppRunControl> {
         if self
-            .agents_overview
+            .threads
+            .overview
             .pending_archives
             .contains_key(&target_session.thread_id)
         {
@@ -467,23 +748,23 @@ impl App {
         let (mut resume_config, local_settings) = self
             .resume_config_for_target(tui, app_server, target_session, source)
             .await?;
-        if let Err(error) = self.apply_runtime_policy_overrides(
+        let runtime = source.runtime_overrides(self);
+        let reviewer = match source {
+            ResumeSource::Active => self.config.approvals_reviewer,
+            ResumeSource::Backend(settings) => settings.config.approvals_reviewer,
+        };
+        if let Err(error) = self.apply_runtime_policy_overrides_from(
             &mut resume_config,
             RuntimePolicyOverrideScope::ExplicitOnly,
+            reviewer,
+            &runtime,
         ) {
             self.add_session_picker_error(format!("{error:#}"));
             return Err(AppRunControl::Continue);
         }
-        let permission_overrides = self.resume_permission_overrides(&resume_config);
-        let model_settings = match source {
-            ResumeSource::Active => self.resume_model_settings(),
-            ResumeSource::Backend(_) => {
-                super::config_persistence::resume_model_settings_for_overrides(
-                    &resume_config,
-                    &self.harness_overrides,
-                )
-            }
-        };
+        let permission_overrides =
+            runtime.resume_permissions(&resume_config, &self.harness_overrides);
+        let model_settings = self.resume_model_settings(&resume_config);
 
         if let Some(history_mode) = target_session.history_mode {
             app_server.remember_thread_history_mode(target_session.thread_id, history_mode);
@@ -491,7 +772,11 @@ impl App {
         let thread_id = target_session.thread_id;
         let live_blank = if matches!(source, ResumeSource::Backend(_))
             && self.backend_registry.owner(thread_id) == Some(app_server.backend_id())
-            && self.agents_overview.blank_sessions.contains_key(&thread_id)
+            && self
+                .threads
+                .overview
+                .blank_sessions
+                .contains_key(&thread_id)
             && let Ok(thread) = self
                 .wait_for_opening_task(
                     tui,
@@ -508,14 +793,15 @@ impl App {
         let resumed = match live_blank {
             Some(thread) => Ok(thread),
             None => {
-                let resume = crate::boxed_future!(app_server.resume_thread_for_navigation(
-                    &local_settings,
-                    resume_config.clone(),
+                crate::boxed_future!(self.resume_for_navigation(
+                    tui,
+                    app_server,
+                    (&resume_config, &local_settings),
                     thread_id,
                     model_settings,
                     permission_overrides,
-                ));
-                self.wait_for_opening_task(tui, resume).await
+                ))
+                .await
             }
         };
         let mut history_notice = None;
