@@ -416,7 +416,7 @@ diff --git a/codex-rs/tui/src/app/thread_title.rs b/codex-rs/tui/src/app/thread_
  use codex_protocol::ThreadId;
  use codex_protocol::models::MessagePhase;
  use codex_protocol::openai_models::ReasoningEffort;
-@@ -95,7 +96,13 @@
+@@ -101,10 +102,22 @@
                      self.chat_widget
                          .display_thread_name(thread_id, title.clone());
                  }
@@ -430,8 +430,35 @@ diff --git a/codex-rs/tui/src/app/thread_title.rs b/codex-rs/tui/src/app/thread_
 +                )
              }
              ThreadTitleDestination::RenameSuggestion { .. } => {
-                 (recent_conversation_thread_title_prompt(source_text), None)
-@@ -333,16 +340,15 @@
+-                (recent_conversation_thread_title_prompt(source_text), None)
++                (
++                    recent_conversation_thread_title_prompt_with_overrides(
++                        source_text,
++                        Some(&self.chat_widget.config_ref().instruction_overrides),
++                    ),
++                    None,
++                )
+             }
+         };
+         let model = if (matches!(&request_handle, AppServerRequestHandle::Cloud(_))
+@@ -303,7 +316,7 @@
+             let store = channel.store.lock().await;
+             let mut seen = std::collections::HashSet::new();
+ 
+-            recent_conversation_messages(
++            recent_conversation_messages_with_overrides(
+                 store
+                     .turns
+                     .iter()
+@@ -321,6 +334,7 @@
+                         Some(&notification.item.payload)
+                     }))
+                     .filter(|item| seen.insert(item.id().to_string())),
++                Some(&self.chat_widget.config_ref().instruction_overrides),
+             )
+         };
+ 
+@@ -356,16 +370,15 @@
      })
  }
  
@@ -457,7 +484,8 @@ diff --git a/codex-rs/tui/src/app/thread_title.rs b/codex-rs/tui/src/app/thread_
  }
  
  /// Desktop shows a single line from the first message until a generated title is available.
-@@ -376,7 +382,22 @@
+@@ -398,8 +411,23 @@
+ }
  
  /// Build a bounded title request without truncating a Unicode character.
 +#[cfg(test)]
@@ -481,18 +509,100 @@ diff --git a/codex-rs/tui/src/app/thread_title.rs b/codex-rs/tui/src/app/thread_
      let prefix = format!("{instructions}\n\nUser prompt:\n");
      let remaining_bytes = THREAD_TITLE_PROMPT_MAX_BYTES.saturating_sub(prefix.len());
      let user_message = user_message
+@@ -426,12 +454,24 @@
+     (!text.trim().is_empty()).then_some(text)
+ }
+ 
+-/// Format recent substantive messages chronologically without trusting their markup.
++#[cfg(test)]
+ pub(super) fn recent_conversation_messages<'a, I>(items: I) -> Option<String>
+ where
+     I: IntoIterator<Item = &'a ThreadItemPayload>,
+     I::IntoIter: DoubleEndedIterator,
+ {
++    recent_conversation_messages_with_overrides(items, None)
++}
++
++/// Format recent substantive messages chronologically without trusting their markup.
++fn recent_conversation_messages_with_overrides<'a, I>(
++    items: I,
++    overrides: Option<&InstructionOverrides>,
++) -> Option<String>
++where
++    I: IntoIterator<Item = &'a ThreadItemPayload>,
++    I::IntoIter: DoubleEndedIterator,
++{
+     let mut messages = items
+         .into_iter()
+         .rev()
+@@ -476,7 +516,7 @@
+     messages.reverse();
+ 
+     let conversation_bytes = THREAD_TITLE_PROMPT_MAX_BYTES
+-        .saturating_sub(recent_conversation_thread_title_prompt("").len());
++        .saturating_sub(recent_conversation_title_prefix(overrides).len());
+     let markup_bytes = "<conversation>\n".len()
+         + "\n</conversation>".len()
+         + messages.len().saturating_sub(/*rhs*/ 1)
+@@ -484,7 +524,10 @@
+             .iter()
+             .map(|(role, _)| "<message role=\"\"></message>".len() + role.len())
+             .sum::<usize>();
+-    let message_bytes = conversation_bytes.saturating_sub(markup_bytes) / messages.len();
++    if markup_bytes >= conversation_bytes {
++        return None;
++    }
++    let message_bytes = (conversation_bytes - markup_bytes) / messages.len();
+     let content_bytes = messages.iter().map(|(_, text)| text.len()).sum::<usize>();
+     let should_truncate = content_bytes > conversation_bytes.saturating_sub(markup_bytes);
+     let messages = messages
+@@ -513,14 +556,26 @@
+     ))
+ }
+ 
+-/// Bound the entire suggestion prompt while preserving complete Unicode characters.
++#[cfg(test)]
+ pub(super) fn recent_conversation_thread_title_prompt(conversation: &str) -> String {
+-    let instructions = thread_title_instructions();
+-    let prefix = format!(
++    recent_conversation_thread_title_prompt_with_overrides(conversation, None)
++}
++
++fn recent_conversation_title_prefix(overrides: Option<&InstructionOverrides>) -> String {
++    let instructions = thread_title_instructions_with_overrides(overrides);
++    format!(
+         "{instructions}\n\
+ Prioritize the current task and latest substantive user request.\n\n\
+ Recent conversation messages:\n"
+-    );
++    )
++}
++
++/// Bound the entire suggestion prompt while preserving complete Unicode characters.
++fn recent_conversation_thread_title_prompt_with_overrides(
++    conversation: &str,
++    overrides: Option<&InstructionOverrides>,
++) -> String {
++    let prefix = recent_conversation_title_prefix(overrides);
+     let conversation = conversation.trim();
+     let remaining_bytes = THREAD_TITLE_PROMPT_MAX_BYTES.saturating_sub(prefix.len());
+     let mut start = conversation.len().saturating_sub(remaining_bytes);
 diff --git a/codex-rs/tui/src/app/thread_title_tests.rs b/codex-rs/tui/src/app/thread_title_tests.rs
 --- a/codex-rs/tui/src/app/thread_title_tests.rs
 +++ b/codex-rs/tui/src/app/thread_title_tests.rs
-@@ -5,6 +5,7 @@
+@@ -3,8 +3,11 @@
+ use super::THREAD_TITLE_RECENT_MESSAGES;
+ use super::parse_thread_title;
  use super::recent_conversation_messages;
++use super::recent_conversation_messages_with_overrides;
  use super::recent_conversation_thread_title_prompt;
++use super::recent_conversation_thread_title_prompt_with_overrides;
  use super::thread_title_prompt;
 +use super::thread_title_prompt_with_overrides;
  use crate::app::session_lifecycle::ThreadAttachPresentation;
  use crate::app::test_support::make_test_app;
  use crate::app::thread_events::ThreadBufferedEvent;
-@@ -28,6 +29,7 @@
+@@ -29,6 +32,7 @@
  use codex_model_provider_info::ModelProviderInfo;
  use codex_protocol::ThreadId;
  use codex_protocol::models::MessagePhase;
@@ -500,11 +610,10 @@ diff --git a/codex-rs/tui/src/app/thread_title_tests.rs b/codex-rs/tui/src/app/t
  use core_test_support::responses;
  use crossterm::event::KeyCode;
  use crossterm::event::KeyEvent;
-@@ -57,6 +59,18 @@
-     );
+@@ -59,6 +63,58 @@
  }
  
-+#[test]
+ #[test]
 +fn thread_title_prompt_uses_the_session_instruction_snapshot() {
 +    let overrides = InstructionOverrides::from_values(std::collections::BTreeMap::from([(
 +        "tui.thread_title_instructions_file".to_owned(),
@@ -516,9 +625,50 @@ diff --git a/codex-rs/tui/src/app/thread_title_tests.rs b/codex-rs/tui/src/app/t
 +    );
 +}
 +
- #[test]
++#[test]
++fn recent_conversation_prompt_uses_override_and_preserves_bounded_markup() {
++    let policy = "Use the supplied title policy. ".repeat(14);
++    let overrides = InstructionOverrides::from_values(std::collections::BTreeMap::from([(
++        "tui.thread_title_instructions_file".to_owned(),
++        policy.clone(),
++    )]));
++    let items = vec![
++        title_user_message("user", "Fix <login> & retries"),
++        title_agent_message(
++            "assistant",
++            &"🚀<&>".repeat(THREAD_TITLE_PROMPT_MAX_BYTES),
++            Some(MessagePhase::FinalAnswer),
++        ),
++    ];
++    let conversation = recent_conversation_messages_with_overrides(&items, Some(&overrides))
++        .expect("substantive conversation fits the override budget");
++    let prompt =
++        recent_conversation_thread_title_prompt_with_overrides(&conversation, Some(&overrides));
++
++    assert!(prompt.starts_with(&policy));
++    assert!(prompt.len() <= THREAD_TITLE_PROMPT_MAX_BYTES);
++    assert!(prompt.contains("<message role=\"user\">Fix &lt;login&gt; &amp; retries</message>"));
++    assert!(prompt.contains("<message role=\"assistant\">"));
++    assert!(prompt.ends_with("</message>\n</conversation>"));
++}
++
++#[test]
++fn recent_conversation_with_no_markup_budget_does_not_send_a_request() {
++    let overrides = InstructionOverrides::from_values(std::collections::BTreeMap::from([(
++        "tui.thread_title_instructions_file".to_owned(),
++        "x".repeat(THREAD_TITLE_PROMPT_MAX_BYTES),
++    )]));
++    let items = vec![title_user_message("user", "Fix login")];
++    assert_eq!(
++        recent_conversation_messages_with_overrides(&items, Some(&overrides)),
++        None
++    );
++}
++
++#[test]
  fn truncates_title_prompt_without_splitting_unicode() {
      let user_message = "🚀".repeat(THREAD_TITLE_PROMPT_MAX_BYTES);
+     let prompt = thread_title_prompt(&user_message);
 diff --git a/codex-rs/tui/src/app_event.rs b/codex-rs/tui/src/app_event.rs
 index 2e6598a1d4..b2a5e5bbc7 100644
 --- a/codex-rs/tui/src/app_event.rs
